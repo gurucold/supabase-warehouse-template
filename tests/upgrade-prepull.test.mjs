@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, exis
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 
 // scripts/upgrade-prepull.sh, run by the target's preflight before the API is closed. Here it runs from a copy of a tree (the real script and
 // image-recipes.mjs, a docker-compose.yml of the test's own) with curl, docker and uname shims on the PATH that log what they were asked.
@@ -234,7 +234,9 @@ test('a release with no release-images.json (the download answers 404) is skippe
 
 // WH-116: the release images are signed (keyless cosign). The pre-pull checks the signatures first, before anything is pulled.
 const SIGNED = tree => { mkdirSync(join(tree, 'docker'), { recursive: true }); writeFileSync(join(tree, 'docker/images-signed'), ''); };
-const NO_COSIGN_PATH = bin => `${bin}:/usr/bin:/bin`;
+// node is found through its own folder too: on a hosted CI runner it is not in /usr/bin (the tool cache), and without it the
+// script stops at "node: command not found" before it ever looks for cosign.
+const NO_COSIGN_PATH = bin => `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`;
 
 test('a tree without docker/images-signed (an older release) is not checked: the cosign shim is never asked and the pull goes on', () => {
   const w = world();
