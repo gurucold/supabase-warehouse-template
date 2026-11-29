@@ -122,7 +122,7 @@ SET LOCAL ROLE authenticated;
 SELECT pg_temp.ow_assert(public.save_grn(
   p_sender_name => 'Fixture Sender', p_supervisor_id => :'admin_profile'::uuid, p_supervisor_name => 'Orders Waiting Admin',
   p_gr_no => 'OW440A', p_date => now(), p_customer_id => :'c_alpha'::uuid, p_customer_name => 'Ow440 Main Alpha',
-  p_idempotency_key => 'ow440-grn-alpha',
+  p_idempotency_key => 'ow440-a',
   p_items => jsonb_build_array(
     jsonb_build_object('item_id', :'item_id', 'item_name', 'Ow440 Onion', 'packaging', 'Bag', 'qty', 10, 'weight', 20, 'package_mark', 'M-A1', 'rack', 'R1'),
     jsonb_build_object('item_id', :'item_id', 'item_name', 'Ow440 Onion', 'packaging', 'Bag', 'qty', 10, 'weight', 20, 'package_mark', 'M-A2', 'rack', 'R2'),
@@ -131,42 +131,42 @@ SELECT pg_temp.ow_assert(public.save_grn(
 SELECT pg_temp.ow_assert(public.save_grn(
   p_sender_name => 'Fixture Sender', p_supervisor_id => :'admin_profile'::uuid, p_supervisor_name => 'Orders Waiting Admin',
   p_gr_no => 'OW440B', p_date => now(), p_customer_id => :'c_beta'::uuid, p_customer_name => 'Ow440 Main Beta',
-  p_idempotency_key => 'ow440-grn-beta',
+  p_idempotency_key => 'ow440-b',
   p_items => jsonb_build_array(
     jsonb_build_object('item_id', :'item_id', 'item_name', 'Ow440 Onion', 'packaging', 'Bag', 'qty', 10, 'weight', 20, 'package_mark', 'M-B1', 'rack', 'R1')
   ))->>'success' = 'true', 'GRN beta');
 SELECT pg_temp.ow_assert(public.save_grn(
   p_sender_name => 'Fixture Sender', p_supervisor_id => :'admin_profile'::uuid, p_supervisor_name => 'Orders Waiting Admin',
   p_gr_no => 'OW440G', p_date => now(), p_customer_id => :'c_gamma'::uuid, p_customer_name => 'Ow440 Main Gamma',
-  p_idempotency_key => 'ow440-grn-gamma',
+  p_idempotency_key => 'ow440-g',
   p_items => jsonb_build_array(
     jsonb_build_object('item_id', :'item_id', 'item_name', 'Ow440 Onion', 'packaging', 'Bag', 'qty', 10, 'weight', 20, 'package_mark', 'M-G1', 'rack', 'R1')
   ))->>'success' = 'true', 'GRN gamma');
 SELECT pg_temp.ow_assert(public.save_grn(
   p_sender_name => 'Fixture Sender', p_supervisor_id => :'admin_profile'::uuid, p_supervisor_name => 'Orders Waiting Admin',
   p_gr_no => 'OW440C', p_date => now(), p_customer_id => :'c_closed'::uuid, p_customer_name => 'Ow440 Main Closed',
-  p_idempotency_key => 'ow440-grn-closed',
+  p_idempotency_key => 'ow440-c',
   p_items => jsonb_build_array(
     jsonb_build_object('item_id', :'item_id', 'item_name', 'Ow440 Onion', 'packaging', 'Bag', 'qty', 10, 'weight', 20, 'package_mark', 'M-C1', 'rack', 'R1')
   ))->>'success' = 'true', 'GRN closed');
 SELECT pg_temp.ow_assert(public.save_grn(
   p_sender_name => 'Fixture Sender', p_supervisor_id => :'admin_profile'::uuid, p_supervisor_name => 'Orders Waiting Admin',
   p_gr_no => 'OW440T1', p_date => now(), p_customer_id => :'c_tie1'::uuid, p_customer_name => 'Ow440 Tie One',
-  p_idempotency_key => 'ow440-grn-tie1',
+  p_idempotency_key => 'ow440-t1',
   p_items => jsonb_build_array(
     jsonb_build_object('item_id', :'item_id', 'item_name', 'Ow440 Onion', 'packaging', 'Bag', 'qty', 10, 'weight', 20, 'package_mark', 'M-T1', 'rack', 'R1')
   ))->>'success' = 'true', 'GRN tie1');
 SELECT pg_temp.ow_assert(public.save_grn(
   p_sender_name => 'Fixture Sender', p_supervisor_id => :'admin_profile'::uuid, p_supervisor_name => 'Orders Waiting Admin',
   p_gr_no => 'OW440T2', p_date => now(), p_customer_id => :'c_tie2'::uuid, p_customer_name => 'Ow440 Tie Two',
-  p_idempotency_key => 'ow440-grn-tie2',
+  p_idempotency_key => 'ow440-t2',
   p_items => jsonb_build_array(
     jsonb_build_object('item_id', :'item_id', 'item_name', 'Ow440 Onion', 'packaging', 'Bag', 'qty', 10, 'weight', 20, 'package_mark', 'M-T2', 'rack', 'R1')
   ))->>'success' = 'true', 'GRN tie2');
 SELECT pg_temp.ow_assert(public.save_grn(
   p_sender_name => 'Fixture Sender', p_supervisor_id => :'admin_profile'::uuid, p_supervisor_name => 'Orders Waiting Admin',
   p_gr_no => 'OW440T3', p_date => now(), p_customer_id => :'c_tie3'::uuid, p_customer_name => 'Ow440 Tie Three',
-  p_idempotency_key => 'ow440-grn-tie3',
+  p_idempotency_key => 'ow440-t3',
   p_items => jsonb_build_array(
     jsonb_build_object('item_id', :'item_id', 'item_name', 'Ow440 Onion', 'packaging', 'Bag', 'qty', 10, 'weight', 20, 'package_mark', 'M-T3', 'rack', 'R1')
   ))->>'success' = 'true', 'GRN tie3');
