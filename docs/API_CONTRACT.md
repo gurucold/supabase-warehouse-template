@@ -344,11 +344,11 @@ is 4 since migration "replaced entries list and feed" (WH-303); it was 3 from mi
   dispatch_id, seen_at`); administrators and supervisors also every other person's held row as exactly `id, kind, state, needs_decision,
   lines`; staff also every other person's held `newDispatch` row as exactly `id, kind, state, lines`. A row that leaves a phone's set (decided,
   or seen) arrives as a delete.
-- **`get_sync_changes(p_position, p_copy, p_limit DEFAULT 2000)`** → `{success, format, position, as_of, more, reload_all, reload[], changes[]}`.
-  Changes come from finished transactions only, whole transactions per page, at most `p_limit` entries, one per entity and id, each the
+- **`get_sync_changes(p_position, p_copy, p_limit DEFAULT 2000, p_after_reload DEFAULT false)`** → `{success, format, position, as_of, more, reload_all, reload[], changes[]}`.
+  Changes come from finished transactions only, whole transactions per page, at most `p_limit` entries (plus any GRN-family closure below), one per entity and id, each the
   row as it is now: `{e, id, op: "upsert", v, row}`, `{e, id, op: "delete"}`, or `{e: "money", id: <customer>, op: "stale"}` (that
   customer's dues and statement are out of date). A changed GRN brings all its lots, photos and `grn_lock`; a dispatch its lines and
-  photos; an invoice its lines. A row the caller may no longer read arrives as a delete (a GRN moved to another customer, a customer
+  photos; an invoice its lines. **Atomic GRN closure (WH-418):** whenever a page includes any change for a GRN (including via `grn_images`, `grn_rates`, `grn_replacements`, `grn_lock`, or `lot_rate`), the server closes over all committed GRN-family changes (`goodsreceived`, `goodsreceived_trl`, `grn_images`, `grn_rates`, `grn_lock`, `grn_replacements`, filtered by role) visible in the call's snapshot at or after the page's end position without advancing `position` or `as_of` past the safe mark and without emitting premature `money` marks. When `p_after_reload` is `true` (used immediately after a first load or entity reload) and the page reaches the safe mark (`more: false`, empty `reload`), the server closes over all committed GRN-family changes visible at or after `position` in the same way so a GRN modified mid-load is reconciled before the copy opens. A row the caller may no longer read arrives as a delete (a GRN moved to another customer, a customer
   account's soft-deleted document). The phone applies a `delete` of `goodsreceived` to its lots, photos and `grn_lock`, of `dispatch` to
   its lines and photos, of `invoice` to its lines. A transaction larger than a page answers `reload: [entities]` (reload them with
   `get_sync_page`, then carry on from `position`; a reload of `invoice` also means every money figure is out of date). A change of the
