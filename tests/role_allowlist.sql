@@ -82,6 +82,8 @@ INSERT INTO ra_rpc(name,staff,customer) VALUES
  ('submit_connection_notes',true,'any'),('get_connection_history',false,'no'),
  -- WH-411: every signed-in account names its own session when it has no name yet (tests/session_device_name_411.sql)
  ('set_session_device_name',true,'any'),
+ -- WH-432: every signed-in account lists only its own unexpired sessions (tests/own_sessions_list_432.sql)
+ ('list_own_sessions',true,'any'),
  -- a customer's own documents, carts and reports; staff for every customer
  ('get_grn_details',true,'own'),('get_grn_item_dispatches',true,'own'),('get_grn_item_rates',true,'own'),('get_dispatch_details',true,'own'),
  ('get_invoice_data',true,'own'),('get_invoice_detail',true,'own'),('get_invoice_items_detailed',true,'own'),

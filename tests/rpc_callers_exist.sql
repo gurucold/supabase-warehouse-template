@@ -33,7 +33,7 @@ FROM unnest(ARRAY[
   'update_grn','update_item','update_order_item_quantity','update_user_role','update_user_status',
   'user_accessible_customers','save_invoice','update_invoice','get_sensor_polling_data','get_print_jobs','cancel_print_job','get_sensor_device',
   'update_sensor_device','suggest_document_number','get_document_numbering','set_document_numbering',
-  'cancel_invoice','get_sensor_hourly','list_user_sessions','revoke_session',
+  'cancel_invoice','get_sensor_hourly','list_user_sessions','list_own_sessions','revoke_session',
   -- functions/_shared/report-pdf.ts calls these by variable name (call.name of report-definitions.ts), with the caller's token.
   'get_customer_grn_activity','get_all_grn_activity','get_customer_dispatch_activity','get_all_dispatch_activity','get_customer_invoice_summary',
   'get_customer_stock_summary','get_all_stock_summary','get_stock_aging_report','get_customer_activity_detail',
