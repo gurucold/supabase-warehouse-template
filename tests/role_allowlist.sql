@@ -82,6 +82,8 @@ INSERT INTO ra_rpc(name,staff,customer) VALUES
  ('submit_connection_notes',true,'any'),('get_connection_history',false,'no'),
  -- WH-411: every signed-in account names its own session when it has no name yet (tests/session_device_name_411.sql)
  ('set_session_device_name',true,'any'),
+ -- WH-432: every signed-in account lists only its own unexpired sessions (tests/own_sessions_list_432.sql)
+ ('list_own_sessions',true,'any'),
  -- a customer's own documents, carts and reports; staff for every customer
  ('get_grn_details',true,'own'),('get_grn_item_dispatches',true,'own'),('get_grn_item_rates',true,'own'),('get_dispatch_details',true,'own'),
  ('get_invoice_data',true,'own'),('get_invoice_detail',true,'own'),('get_invoice_items_detailed',true,'own'),
@@ -123,7 +125,7 @@ INSERT INTO ra_rpc(name,staff,customer) VALUES
  ('get_customer_dues',false,'no'),('get_customer_dues_for',false,'no'),('get_customer_statement',false,'own'),
  ('get_accountant_ledgers',false,'no'),('set_accountant_ledgers',false,'no'),('get_accountant_pack',false,'no'),
  ('get_grn_prefixes_with_stock',true,'no'),('get_all_grn_activity',true,'no'),
- ('search_customers',true,'no'),('get_supervisors',true,'no'),('get_vehicle_suggestions',true,'no'),
+ ('search_customers',true,'no'),('get_supervisors',true,'no'),('get_vehicle_suggestions',true,'no'),('get_recent_vehicles',true,'no'),
  ('register_grn_image_upload',true,'no'),('confirm_grn_image_upload',true,'no'),
  -- WH-385: a photo of a saved GRN that could not be sent; the staff roles, never a customer account (tests/grn_missing_photos_385.sql)
  ('mark_grn_photo_missing',true,'no'),

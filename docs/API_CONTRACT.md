@@ -344,11 +344,11 @@ is 4 since migration "replaced entries list and feed" (WH-303); it was 3 from mi
   dispatch_id, seen_at`); administrators and supervisors also every other person's held row as exactly `id, kind, state, needs_decision,
   lines`; staff also every other person's held `newDispatch` row as exactly `id, kind, state, lines`. A row that leaves a phone's set (decided,
   or seen) arrives as a delete.
-- **`get_sync_changes(p_position, p_copy, p_limit DEFAULT 2000)`** → `{success, format, position, as_of, more, reload_all, reload[], changes[]}`.
-  Changes come from finished transactions only, whole transactions per page, at most `p_limit` entries, one per entity and id, each the
+- **`get_sync_changes(p_position, p_copy, p_limit DEFAULT 2000, p_after_reload DEFAULT false)`** → `{success, format, position, as_of, more, reload_all, reload[], changes[]}`.
+  Changes come from finished transactions only, whole transactions per page, at most `p_limit` entries (plus any GRN-family closure below), one per entity and id, each the
   row as it is now: `{e, id, op: "upsert", v, row}`, `{e, id, op: "delete"}`, or `{e: "money", id: <customer>, op: "stale"}` (that
   customer's dues and statement are out of date). A changed GRN brings all its lots, photos and `grn_lock`; a dispatch its lines and
-  photos; an invoice its lines. A row the caller may no longer read arrives as a delete (a GRN moved to another customer, a customer
+  photos; an invoice its lines. **Atomic GRN closure (WH-418):** whenever a page includes any change for a GRN (including via `grn_images`, `grn_rates`, `grn_replacements`, `grn_lock`, or `lot_rate`), the server closes over all committed GRN-family changes (`goodsreceived`, `goodsreceived_trl`, `grn_images`, `grn_rates`, `grn_lock`, `grn_replacements`, filtered by role) visible in the call's snapshot at or after the page's end position without advancing `position` or `as_of` past the safe mark and without emitting premature `money` marks. When `p_after_reload` is `true` (used immediately after a first load or entity reload) and the page reaches the safe mark (`more: false`, empty `reload`), the server closes over all committed GRN-family changes visible at or after `position` in the same way so a GRN modified mid-load is reconciled before the copy opens. A row the caller may no longer read arrives as a delete (a GRN moved to another customer, a customer
   account's soft-deleted document). The phone applies a `delete` of `goodsreceived` to its lots, photos and `grn_lock`, of `dispatch` to
   its lines and photos, of `invoice` to its lines. A transaction larger than a page answers `reload: [entities]` (reload them with
   `get_sync_page`, then carry on from `position`; a reload of `invoice` also means every money figure is out of date). A change of the
@@ -402,16 +402,20 @@ source address (`CF-Connecting-IP`, IPv4 or IPv6, else none), the user agent (cu
 
   ```json
   {"success": true, "data": {"sessions": [
-    {"id": "uuid", "user_agent": "WarehouseApp/1.2 (Android 15)",
+    {"id": "uuid", "user_agent": "WarehouseApp/1.2 (Android 15)", "device_name": "Samsung SM-A156E · 7F3A",
      "created_ip": "203.0.113.0/24", "created_at": "2026-11-01T10:00:00+00:00",
      "last_refreshed_at": "2026-11-01T10:30:00+00:00", "expires_at": "2026-12-01T10:30:00+00:00", "is_current": true}]}}
   ```
 
-  `created_ip` is masked (IPv4 to its /24 as `a.b.c.0/24`, IPv6 to its /48 as `x:y:z::/48`; the full address is never returned) and `null`
+  `device_name` is the phone's own name (migration 248) or `null` when none is stored. `created_ip` is masked (IPv4 to its /24 as `a.b.c.0/24`, IPv6 to its /48 as `x:y:z::/48`; the full address is never returned) and `null`
   when none was recorded. `last_refreshed_at` is the sign-in time for a session never refreshed. `is_current` is true for the session the
   request itself is signed in with (`session_id` of the access token), so for another person's list it is false everywhere. Refusals are
   `{success:false, error, message}`: `NOT_FOUND` (unknown or deleted person), `INVALID_INPUT` (null id), `PERMISSION_DENIED` (a supervisor
   asking for an administrator's sessions).
+- **`list_own_sessions()`** (no parameters; WH-432, topic `own_sessions_list`). Any signed-in active role (`admin`, `supervisor`, `staff`,
+  `customer`); inactive, soft-deleted, or unauthenticated callers are refused (`42501`). Reads `auth.uid()` and `auth.jwt()->>'session_id'`
+  (never accepts a user ID); `service_role` without a `sub` claim returns `{"success": true, "data": {"sessions": []}}`. Returns up to 10
+  newest unexpired sessions (`ORDER BY created_at DESC, id LIMIT 10`) in the exact same row shape as `list_user_sessions`.
 - **`revoke_session(p_session_id uuid)`** (`id` from the list). The session's owner (any role, customers included), an administrator, or a
   supervisor for a session of anyone but an administrator. Deletes the session and the tokens recorded for it; the access token of that device
   fails `check_session` (42501 `Session expired or revoked`) at once. Answer `{success:true, revoked_current:<bool>}`, where
@@ -420,8 +424,9 @@ source address (`CF-Connecting-IP`, IPv4 or IPv6, else none), the user agent (cu
   whether a session exists; to an administrator (or the service key) an unknown id is `{success:false, error:'NOT_FOUND', message}`. `null`
   is `INVALID_INPUT`. Each deletion is written to `audit_log` (`table_name='refresh_sessions'`, `action='REVOKE'`, `user_id` = the caller,
   `old_data` = session id and owner).
-- Both are granted to `authenticated` and the service role, guarded by `authorize_rpc` (`list_user_sessions` with the user-management
-  group, `revoke_session` for any signed-in account), and classified in `tests/role_allowlist.sql`. Tests: `tests/session_devices_140.sql`.
+- All three are granted to `authenticated` and the service role, guarded by `authorize_rpc` (`list_user_sessions` with the user-management
+  group, `list_own_sessions` and `revoke_session` for any signed-in active account), and classified in `tests/role_allowlist.sql`. Tests:
+  `tests/session_devices_140.sql`, `tests/own_sessions_list_432.sql`.
 
 ### The LAN address in `get-config` (`urls.lan`, 2026-10-26)
 
@@ -1010,6 +1015,7 @@ ever deleted.
 - `update_customer(..., p_active)` (migration 83): `p_active = true` also clears `deleted_at` / `deleted_by`, so a
   business is never active and deleted at once; `false` and NULL leave `deleted_at` untouched.
 - `get_orders_list` leaves out orders of a deleted business. Since migration 135 the page size `p_limit` is held to 1..200 (default 50; a larger value answers 200 rows, and `data.pagination.limit` and `offset` say what was used), `p_offset` below 0 is 0, and `p_user_id` counts only for `service_role` (an authenticated caller is always the session user; an unknown `p_user_id` no longer fails the call). For `service_role`, `p_user_id` only names the profile that must exist; it never chooses whose orders are listed. `p_limit => NULL` now means 50 (it used to mean every row). The list is built for the page only, so a screen that refreshes should ask for the rows it shows, not for the whole queue.
+- `get_orders_list` (WH-440, migration `orders_list_waiting_and_live_stock`) adds two fields to every order in `data.orders[]`. `waiting_since` (timestamptz) is the time the oldest line still pending was first added (`order_items.created_at`); changing a line's quantity does not restart it. `short_items` (integer) counts the pending lines whose `requested_quantity` is more than the stock on hand now, the figure `get_order_with_items` returns as `current_stock` (`goodsreceived_trl.stock`, else the line's own `current_stock`), not the stale `current_stock` inside `items[]`. Both are `null` for a customer account and for an order with nothing pending (`p_has_items=false`). Order of the list: administrator, supervisor and staff get the longest-waiting order first (`waiting_since` ascending, orders without one last, then the former order, then the order id); a customer account keeps the former order (latest change first). Paging by `p_offset` is stable under both. Old fields and the argument list are unchanged.
 - Five readers that no longer hide a deactivated business from staff and administrators (filter is
   `deleted_at IS NULL`): `get_invoices_list`, `get_all_stock_summary`, `get_item_wise_stock_list` (all
   customers), `get_all_customer_activity_summary`, `get_item_dispatch_records`.
@@ -2096,6 +2102,12 @@ rate for the days before it began. No figure is returned. `p_weights` (optional)
 At most 200 items in one dimension, and no more weights than items (`{success:false, message:'At most 200 items at a time, and no more weights than items'}`).
 
 `{success:true, data:{item_ids:[uuid,...], items:[{item_id, item_name},...]}, message:null}`, ordered by item name; both lists are empty when every item has a rate. An older backend answers PGRST202 (the app shows no notice).
+
+### `get_recent_vehicles(p_customer_id uuid)` (topic "dispatch recent vehicles", WH-444)
+
+For the Create dispatch form: a customer's last five different vehicle registrations from their own dispatches at this facility, most recent first (latest `disp_date`, else `created_at`). Deleted dispatches and blank registrations are left out; another customer's dispatches never count. Two registrations are the same after white space is collapsed to one space, trimmed and put in upper case (what the app saves), and each is answered in that form.
+
+`{success:true, data:["GJ01AB1234", ...]}`, at most five, `[]` for a customer with no dispatch. A NULL `p_customer_id` answers `{success:false, message:'Customer is required'}`. Administrators, supervisors and staff; a customer account is refused (`Staff access required`). `get_vehicle_suggestions` is unchanged. A server without this function answers a missing-function error, so the app falls back to `get_vehicle_suggestions` with one suggestion.
 
 ### Dispatch lists: packaging of each line (migration 133)
 
