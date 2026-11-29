@@ -115,15 +115,28 @@ CREATE FUNCTION pg_temp.ol_without_staff_keys(j jsonb) RETURNS jsonb LANGUAGE sq
     WHEN 'array' THEN COALESCE((SELECT jsonb_agg(pg_temp.ol_without_staff_keys(e.value) ORDER BY e.ord) FROM jsonb_array_elements(j) WITH ORDINALITY AS e(value, ord)), '[]'::jsonb)
     ELSE j END
 $$;
-CREATE FUNCTION pg_temp.ol_reference(p_name text DEFAULT 'Ol135', p_has_items boolean DEFAULT NULL, p_search text DEFAULT NULL, p_customers uuid[] DEFAULT NULL) RETURNS jsonb LANGUAGE sql AS $$
+CREATE FUNCTION pg_temp.ol_reference(p_name text DEFAULT 'Ol135', p_has_items boolean DEFAULT NULL, p_search text DEFAULT NULL, p_customers uuid[] DEFAULT NULL, p_oldest_first boolean DEFAULT true) RETURNS jsonb LANGUAGE sql AS $$
   SELECT COALESCE(jsonb_agg(obj ORDER BY ord),'[]') FROM (
-    SELECT row_number() OVER (ORDER BY CASE WHEN m.total_items=0 THEN m.dispatch_created_at ELSE m.updated_at END DESC NULLS LAST, m.created_at DESC, m.order_id) AS ord,
+    SELECT row_number() OVER (
+        ORDER BY CASE WHEN p_oldest_first THEN w.waiting_since END ASC NULLS LAST,
+                 CASE WHEN m.total_items=0 THEN m.dispatch_created_at ELSE m.updated_at END DESC NULLS LAST,
+                 m.created_at DESC, m.order_id
+      ) AS ord,
       jsonb_build_object('id',m.order_id,'customer_id',m.customer_id,
         'customer',jsonb_build_object('id',m.customer_id,'name',m.customer_name_detail,'active',(SELECT c.active FROM public.customers c WHERE c.id=m.customer_id),'city',m.customer_city,'mobile',m.customer_mobile),
         'status',m.status,'updated_by',m.updated_by,'updated_by_name',COALESCE(m.updated_by_display_name,m.updated_by_name),
         'item_count',m.total_items,'quantity_sum',m.total_quantity,'items',m.items_jsonb,'created_at',m.created_at,'updated_at',m.updated_at,
-        'dispatch_id',m.dispatch_id,'dispatch_no',m.dispatch_no,'dispatch_created_at',m.dispatch_created_at) AS obj
+        'dispatch_id',m.dispatch_id,'dispatch_no',m.dispatch_no,'dispatch_created_at',m.dispatch_created_at,
+        'waiting_since',CASE WHEN p_oldest_first THEN w.waiting_since END,
+        'short_items',CASE WHEN p_oldest_first AND m.total_items>0 THEN w.short_items END) AS obj
     FROM public.v_orders_list m
+    LEFT JOIN LATERAL (
+      SELECT min(oi.created_at) FILTER (WHERE oi.item_status='pending') AS waiting_since,
+             (count(*) FILTER (WHERE oi.item_status='pending' AND oi.requested_quantity > COALESCE(grt.stock, oi.current_stock)))::integer AS short_items
+      FROM public.order_items oi
+      LEFT JOIN public.goodsreceived_trl grt ON grt.id=oi.grn_items_id
+      WHERE oi.order_id=m.order_id
+    ) w ON true
     WHERE m.customer_name_detail ILIKE '%'||p_name||'%'
       AND NOT EXISTS (SELECT 1 FROM public.customers dc WHERE dc.id=m.customer_id AND dc.deleted_at IS NOT NULL)
       AND (p_customers IS NULL OR m.customer_id=ANY(p_customers))
@@ -139,9 +152,13 @@ CREATE FUNCTION pg_temp.ol_reference(p_name text DEFAULT 'Ol135', p_has_items bo
 SELECT pg_temp.ol_reference() AS ref_all \gset
 SELECT pg_temp.ol_assert(jsonb_array_length(:'ref_all'::jsonb)=7,'reference lists 7 orders (t1 t2 t3 t4 t5 t6 t7): '||jsonb_array_length(:'ref_all'::jsonb));
 SELECT pg_temp.ol_assert((SELECT array_agg(f.tag ORDER BY n) FROM jsonb_array_elements(:'ref_all'::jsonb) WITH ORDINALITY AS t(o,n) JOIN f135 f ON f.order_id=(o->>'id')::uuid)
-  = ARRAY['t1','t3','t7','t2','t4','t5','t6']
+  = ARRAY['t1','t7','t2','t3','t4','t5','t6']
   OR (SELECT array_agg(f.tag ORDER BY n) FROM jsonb_array_elements(:'ref_all'::jsonb) WITH ORDINALITY AS t(o,n) JOIN f135 f ON f.order_id=(o->>'id')::uuid)
-  = ARRAY['t1','t3','t2','t7','t4','t5','t6'],'the fixture sorts as designed (pending orders by updated_at mixed with empty ones by dispatch time, none last, ties by created_at then id)');
+  = ARRAY['t1','t2','t7','t3','t4','t5','t6'],'warehouse reference sorts pending orders first by waiting_since (then updated_at/created_at/id), then non-pending by dispatch time');
+SELECT pg_temp.ol_assert((SELECT array_agg(f.tag ORDER BY n) FROM jsonb_array_elements(pg_temp.ol_reference(p_oldest_first=>false)) WITH ORDINALITY AS t(o,n) JOIN f135 f ON f.order_id=(o->>'id')::uuid)
+  = ARRAY['t1','t3','t7','t2','t4','t5','t6']
+  OR (SELECT array_agg(f.tag ORDER BY n) FROM jsonb_array_elements(pg_temp.ol_reference(p_oldest_first=>false)) WITH ORDINALITY AS t(o,n) JOIN f135 f ON f.order_id=(o->>'id')::uuid)
+  = ARRAY['t1','t3','t2','t7','t4','t5','t6'],'customer reference keeps pending orders mixed with empty ones by updated_at/dispatch time');
 
 -- 2. As the administrator: same ids, same order, same objects, same count, for every filter.
 SELECT set_config('request.jwt.claims',:'admin_claims',true);
@@ -181,7 +198,7 @@ SELECT pg_temp.ol_assert(:'a_all'::jsonb->>'success'='true' AND (SELECT array_ag
   AND (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(:'a_all'::jsonb->'data') k)=ARRAY['orders','pagination']
   AND (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(:'a_all'::jsonb#>'{data,pagination}') k)=ARRAY['has_more','limit','offset','total_count'],'answer shape');
 SELECT pg_temp.ol_assert((SELECT bool_and((SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(o) k)=
-  ARRAY['created_at','customer','customer_id','dispatch_created_at','dispatch_id','dispatch_no','id','item_count','items','quantity_sum','status','updated_at','updated_by','updated_by_name'])
+  ARRAY['created_at','customer','customer_id','dispatch_created_at','dispatch_id','dispatch_no','id','item_count','items','quantity_sum','short_items','status','updated_at','updated_by','updated_by_name','waiting_since'])
   FROM jsonb_array_elements(:'a_all'::jsonb#>'{data,orders}') o),'every order object has the same keys');
 SELECT pg_temp.ol_assert((:'a_all'::jsonb#>>'{data,pagination,total_count}')::int=7 AND NOT (:'a_all'::jsonb#>>'{data,pagination,has_more}')::boolean
   AND (:'a_all'::jsonb#>>'{data,pagination,limit}')::int=50 AND (:'a_all'::jsonb#>>'{data,pagination,offset}')::int=0,'default pagination');
@@ -243,7 +260,7 @@ SELECT public.get_orders_list(p_customer_name=>'Ol135',p_user_id=>:'admin_user':
 SELECT public.get_orders_list(p_customer_id=>:'cust_t2'::uuid) AS r_foreign \gset
 RESET ROLE;
 SELECT pg_temp.ol_assert(:'s_all'::jsonb#>'{data,orders}'=:'ref_all'::jsonb AND EXISTS (SELECT 1 FROM jsonb_array_elements(:'s_all'::jsonb#>'{data,orders}') o WHERE o#>>'{customer,active}'='false'),'staff list equals the whole old list, the inactive customer''s order included');
-SELECT pg_temp.ol_assert(:'r_all'::jsonb#>'{data,orders}'=pg_temp.ol_without_staff_keys(pg_temp.ol_reference(p_customers=>ARRAY(SELECT customer_id FROM f135 WHERE tag IN ('t1','t3'))))
+SELECT pg_temp.ol_assert(:'r_all'::jsonb#>'{data,orders}'=pg_temp.ol_without_staff_keys(pg_temp.ol_reference(p_customers=>ARRAY(SELECT customer_id FROM f135 WHERE tag IN ('t1','t3')), p_oldest_first=>false))
   AND jsonb_array_length(:'r_all'::jsonb#>'{data,orders}')=2 AND (:'r_all'::jsonb#>>'{data,pagination,total_count}')::int=2,'a customer account sees only its two assigned customers, as the old list did: '||:'r_all');
 SELECT pg_temp.ol_assert(:'r_admin_id'::jsonb#>'{data,orders}'=:'r_all'::jsonb#>'{data,orders}','a customer account passing the administrator''s p_user_id still sees only its own');
 SELECT pg_temp.ol_assert(jsonb_array_length(:'r_foreign'::jsonb#>'{data,orders}')=0,'a customer account asking for a customer it is not assigned to gets nothing');
