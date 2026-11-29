@@ -26,7 +26,7 @@ BEGIN
   IF p_customer_id IS NULL THEN
     RETURN jsonb_build_object('success', false, 'message', 'Customer is required');
   END IF;
-  SELECT COALESCE(jsonb_agg(r.reg ORDER BY r.last_at DESC), '[]'::jsonb)
+  SELECT COALESCE(jsonb_agg(r.reg ORDER BY r.last_at DESC, r.reg), '[]'::jsonb)
     INTO v_data
     FROM (
       SELECT x.reg, max(x.at) AS last_at
@@ -37,8 +37,8 @@ BEGIN
            WHERE d.customer_id = p_customer_id
              AND d.deleted_at IS NULL
              AND d.registration IS NOT NULL
-             AND btrim(d.registration) <> ''
         ) x
+       WHERE x.reg <> ''
        GROUP BY x.reg
        ORDER BY max(x.at) DESC, x.reg
        LIMIT 5
@@ -48,7 +48,9 @@ END;
 $$;
 
 ALTER FUNCTION public.get_recent_vehicles(uuid) OWNER TO supabase_admin;
-REVOKE ALL ON FUNCTION public.get_recent_vehicles(uuid) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.get_recent_vehicles(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.get_recent_vehicles(uuid) TO authenticated, service_role;
+COMMENT ON FUNCTION public.get_recent_vehicles(uuid) IS
+  'WH-444: a customer''s last five different vehicle registrations from their own live dispatches, most recent first.';
 
 NOTIFY pgrst, 'reload schema';
