@@ -41,7 +41,7 @@ $m$    v_offset := GREATEST(COALESCE(p_offset, 0), 0);$m$,
 $m$CASE WHEN l.pending THEN o.updated_at ELSE ld.created_at END AS sort_key$m$,
 $m$COALESCE(bool_or(oi.item_status = 'pending'), false) AS pending$m$,
 $m$row_number() OVER (ORDER BY cand.sort_key DESC NULLS LAST, cand.created_at DESC, cand.order_id) AS rn$m$,
-$m$cand.order_id
+$m$ORDER BY cand.sort_key DESC NULLS LAST, cand.created_at DESC, cand.order_id
         LIMIT v_limit OFFSET v_offset$m$,
 $m$SELECT cand.order_id, row_number()$m$,
 $m$AS total_items,$m$,
@@ -58,7 +58,7 @@ $m$CASE WHEN l.pending THEN o.updated_at ELSE ld.created_at END AS sort_key, l.w
 $m$COALESCE(bool_or(oi.item_status = 'pending'), false) AS pending,
                    min(oi.created_at) FILTER (WHERE oi.item_status = 'pending') AS waiting_since$m$,
 $m$row_number() OVER (ORDER BY CASE WHEN v_oldest_first THEN cand.waiting_since END ASC NULLS LAST, cand.sort_key DESC NULLS LAST, cand.created_at DESC, cand.order_id) AS rn$m$,
-$m$cand.order_id
+$m$ORDER BY CASE WHEN v_oldest_first THEN cand.waiting_since END ASC NULLS LAST, cand.sort_key DESC NULLS LAST, cand.created_at DESC, cand.order_id
         LIMIT v_limit OFFSET v_offset$m$,
 $m$SELECT cand.order_id, cand.waiting_since, row_number()$m$,
 $m$AS total_items,
