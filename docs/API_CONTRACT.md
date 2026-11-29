@@ -2098,6 +2098,12 @@ At most 200 items in one dimension, and no more weights than items (`{success:fa
 
 `{success:true, data:{item_ids:[uuid,...], items:[{item_id, item_name},...]}, message:null}`, ordered by item name; both lists are empty when every item has a rate. An older backend answers PGRST202 (the app shows no notice).
 
+### `get_recent_vehicles(p_customer_id uuid)` (topic "dispatch recent vehicles", WH-444)
+
+For the Create dispatch form: a customer's last five different vehicle registrations from their own dispatches at this facility, most recent first (latest `disp_date`, else `created_at`). Deleted dispatches and blank registrations are left out; another customer's dispatches never count. Two registrations are the same after white space is collapsed to one space, trimmed and put in upper case (what the app saves), and each is answered in that form.
+
+`{success:true, data:["GJ01AB1234", ...]}`, at most five, `[]` for a customer with no dispatch. A NULL `p_customer_id` answers `{success:false, message:'Customer is required'}`. Administrators, supervisors and staff; a customer account is refused (`Staff access required`). `get_vehicle_suggestions` is unchanged. A server without this function answers a missing-function error, so the app falls back to `get_vehicle_suggestions` with one suggestion.
+
 ### Dispatch lists: packaging of each line (migration 133)
 
 `get_dispatch_list_with_items` (with `p_include_items`) and `get_recent_dispatched_orders` add `packaging` to each item object: the GRN item's current packaging text (`Bag`, `Box`, `Crate`, ...; `''` when none).
