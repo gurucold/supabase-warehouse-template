@@ -402,16 +402,20 @@ source address (`CF-Connecting-IP`, IPv4 or IPv6, else none), the user agent (cu
 
   ```json
   {"success": true, "data": {"sessions": [
-    {"id": "uuid", "user_agent": "WarehouseApp/1.2 (Android 15)",
+    {"id": "uuid", "user_agent": "WarehouseApp/1.2 (Android 15)", "device_name": "Samsung SM-A156E · 7F3A",
      "created_ip": "203.0.113.0/24", "created_at": "2026-11-01T10:00:00+00:00",
      "last_refreshed_at": "2026-11-01T10:30:00+00:00", "expires_at": "2026-12-01T10:30:00+00:00", "is_current": true}]}}
   ```
 
-  `created_ip` is masked (IPv4 to its /24 as `a.b.c.0/24`, IPv6 to its /48 as `x:y:z::/48`; the full address is never returned) and `null`
+  `device_name` is the phone's own name (migration 248) or `null` when none is stored. `created_ip` is masked (IPv4 to its /24 as `a.b.c.0/24`, IPv6 to its /48 as `x:y:z::/48`; the full address is never returned) and `null`
   when none was recorded. `last_refreshed_at` is the sign-in time for a session never refreshed. `is_current` is true for the session the
   request itself is signed in with (`session_id` of the access token), so for another person's list it is false everywhere. Refusals are
   `{success:false, error, message}`: `NOT_FOUND` (unknown or deleted person), `INVALID_INPUT` (null id), `PERMISSION_DENIED` (a supervisor
   asking for an administrator's sessions).
+- **`list_own_sessions()`** (no parameters; WH-432, topic `own_sessions_list`). Any signed-in active role (`admin`, `supervisor`, `staff`,
+  `customer`); inactive, soft-deleted, or unauthenticated callers are refused (`42501`). Reads `auth.uid()` and `auth.jwt()->>'session_id'`
+  (never accepts a user ID); `service_role` without a `sub` claim returns `{"success": true, "data": {"sessions": []}}`. Returns up to 10
+  newest unexpired sessions (`ORDER BY created_at DESC, id LIMIT 10`) in the exact same row shape as `list_user_sessions`.
 - **`revoke_session(p_session_id uuid)`** (`id` from the list). The session's owner (any role, customers included), an administrator, or a
   supervisor for a session of anyone but an administrator. Deletes the session and the tokens recorded for it; the access token of that device
   fails `check_session` (42501 `Session expired or revoked`) at once. Answer `{success:true, revoked_current:<bool>}`, where
@@ -420,8 +424,9 @@ source address (`CF-Connecting-IP`, IPv4 or IPv6, else none), the user agent (cu
   whether a session exists; to an administrator (or the service key) an unknown id is `{success:false, error:'NOT_FOUND', message}`. `null`
   is `INVALID_INPUT`. Each deletion is written to `audit_log` (`table_name='refresh_sessions'`, `action='REVOKE'`, `user_id` = the caller,
   `old_data` = session id and owner).
-- Both are granted to `authenticated` and the service role, guarded by `authorize_rpc` (`list_user_sessions` with the user-management
-  group, `revoke_session` for any signed-in account), and classified in `tests/role_allowlist.sql`. Tests: `tests/session_devices_140.sql`.
+- All three are granted to `authenticated` and the service role, guarded by `authorize_rpc` (`list_user_sessions` with the user-management
+  group, `list_own_sessions` and `revoke_session` for any signed-in active account), and classified in `tests/role_allowlist.sql`. Tests:
+  `tests/session_devices_140.sql`, `tests/own_sessions_list_432.sql`.
 
 ### The LAN address in `get-config` (`urls.lan`, 2026-10-26)
 
