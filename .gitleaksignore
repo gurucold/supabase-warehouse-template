@@ -5,3 +5,8 @@ e9f4ceb2700bfd48e977ebfdc0bc2115f9285e81:scripts/alert-rules-check.sh:slack-webh
 e9f4ceb2700bfd48e977ebfdc0bc2115f9285e81:tests/monitoring-config.test.mjs:slack-webhook-url:17
 dacd9f59a5383d7503382d173bd7521dc731ee6e:tests/alert-webhook.test.mjs:slack-webhook-url:16
 49b1b9c1b3db8c88b8fcaccea9163f40c3a16bf0:tests/backup-test-helpers.mjs:generic-api-key:18
+# Test idempotency labels (ow440-grn-closed, -tie1, -tie2, -tie3) in tests/orders_list_waiting_440.sql, shortened since; fixture labels, not keys (WH-440).
+393571eb0c0cee97ca73e54fb2abd52cfc5fc05e:tests/orders_list_waiting_440.sql:generic-api-key:148
+393571eb0c0cee97ca73e54fb2abd52cfc5fc05e:tests/orders_list_waiting_440.sql:generic-api-key:155
+393571eb0c0cee97ca73e54fb2abd52cfc5fc05e:tests/orders_list_waiting_440.sql:generic-api-key:162
+393571eb0c0cee97ca73e54fb2abd52cfc5fc05e:tests/orders_list_waiting_440.sql:generic-api-key:169
