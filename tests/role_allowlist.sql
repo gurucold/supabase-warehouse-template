@@ -125,7 +125,7 @@ INSERT INTO ra_rpc(name,staff,customer) VALUES
  ('get_customer_dues',false,'no'),('get_customer_dues_for',false,'no'),('get_customer_statement',false,'own'),
  ('get_accountant_ledgers',false,'no'),('set_accountant_ledgers',false,'no'),('get_accountant_pack',false,'no'),
  ('get_grn_prefixes_with_stock',true,'no'),('get_all_grn_activity',true,'no'),
- ('search_customers',true,'no'),('get_supervisors',true,'no'),('get_vehicle_suggestions',true,'no'),
+ ('search_customers',true,'no'),('get_supervisors',true,'no'),('get_vehicle_suggestions',true,'no'),('get_recent_vehicles',true,'no'),
  ('register_grn_image_upload',true,'no'),('confirm_grn_image_upload',true,'no'),
  -- WH-385: a photo of a saved GRN that could not be sent; the staff roles, never a customer account (tests/grn_missing_photos_385.sql)
  ('mark_grn_photo_missing',true,'no'),

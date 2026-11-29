@@ -26,7 +26,7 @@ FROM unnest(ARRAY[
   'get_next_grn_number','get_next_invoice_number','get_operations_dashboard','get_or_create_cart','get_order_change_log','get_customer_order','get_rack_presets','set_rack_presets',
   'get_order_with_items','get_orders_list','get_recent_dispatched_orders','get_sensor_history','get_standard_rate',
   'get_stock_aging_report','get_submission_result','get_supervisors','get_user_details','get_users_list',
-  'get_vehicle_suggestions','logout_session','operator_review_enrollment','refresh_jwt_token','register_dispatch_image_upload',
+  'get_vehicle_suggestions','get_recent_vehicles','logout_session','operator_review_enrollment','refresh_jwt_token','register_dispatch_image_upload',
   'register_grn_image_upload','remove_customer_assignment','remove_item_from_order','replace_item_rates','review_enrollment_again',
   'save_grn','search_customer_items_for_order','search_customers','search_items_autocomplete','set_customer_active',
   'set_my_language','set_standard_rate','undo_rate_change','update_customer','update_dispatch_smart',
