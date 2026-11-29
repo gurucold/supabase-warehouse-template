@@ -175,6 +175,7 @@ SELECT pg_temp.sf_assert(
 SELECT jsonb_build_array(jsonb_build_object('scope', 'grn', 'item_id', :'t418', 'weight_min', 0, 'weight_max', 100, 'unit_price', 5, 'labour_rate', 2, 'tax_percent', 5)) AS r418 \gset
 
 -- GRN for Case 418-1 (overlapping saves): 2 lines, 2 confirmed photos, 1 GRN rate, initial admin note mark.
+INSERT INTO storage.buckets(id, name, public) VALUES ('grn-images', 'grn-images', false) ON CONFLICT (id) DO NOTHING;
 SELECT pg_temp.sf_save_grn(:'sf_admin_claims'::jsonb, 'SR418A', :'n418'::uuid, pg_temp.sf_lines(:'t418'::uuid, 2, 'R418A', 10), :'r418'::jsonb) AS g_a \gset
 SELECT pg_temp.sf_as(:'sf_admin_claims'::jsonb, format('SELECT public.register_grn_image_upload(%L::uuid, %L, %L, 32, %L)', :'g_a', 'header', 'r418-keep.webp', 'image/webp')) AS rk \gset
 INSERT INTO storage.objects(bucket_id, name) VALUES ('grn-images', :'rk'::jsonb->>'storage_path');

@@ -104,6 +104,7 @@ SELECT pg_temp.sf_save_grn(:'sf_admin_claims'::jsonb, 'A418-1', :'north'::uuid, 
 SELECT id AS l_a1_1 FROM public.goodsreceived_trl WHERE gr_id = :'g_a1' AND package_mark = 'A1R1' \gset
 
 -- grn_images INSERT / UPDATE / DELETE -> grn_id = g_a1
+INSERT INTO storage.buckets(id, name, public) VALUES ('grn-images', 'grn-images', false) ON CONFLICT (id) DO NOTHING;
 BEGIN;
 SELECT pg_temp.sf_as(:'sf_admin_claims'::jsonb, format('SELECT public.register_grn_image_upload(%L::uuid, %L, %L, 32, %L)', :'g_a1', 'header', 'a1-1.webp', 'image/webp')) AS r_img1 \gset
 SELECT pg_current_xact_id()::text AS x_img1_i \gset
