@@ -10,7 +10,7 @@
     "@aws-sdk/s3-request-presigner": "^3.1070.0",
     "@fastify/accepts": "^5.0.7",
     "@fastify/multipart": "^10.1.8",
-    "@fastify/otel": "^0.21.2",
+    "@fastify/otel": "^1.0.2",
     "@fastify/rate-limit": "^11.2.0",
     "@fastify/swagger": "^9.9.1",
     "@fastify/swagger-ui": "^6.1.1",
