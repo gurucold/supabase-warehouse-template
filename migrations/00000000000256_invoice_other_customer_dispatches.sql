@@ -24,12 +24,19 @@
 --     the invoice being edited, is refused by name before anything is written: raised as 'rate_fail' (WH409), which both callers answer
 --     from the detail, as migration 165 does for DISPATCH_LINE_INVOICED:
 --     {success:false, error_code:'WH409', reason:'DISPATCH_LINE_CHANGED', error, message, dispatch_no, disp_trl_id} (the first such line
---     in the order sent). The existing refusals of claim_invoice_lines come first. A line that does not exist, a duplicate, a GRN that
---     is not found, and a line already on the edited invoice keep today's answer (assert_invoice_lines after the write).
+--     in the order sent). The existing refusals of claim_invoice_lines come first. A line that does not exist, a duplicate and a GRN
+--     that is not found keep today's answer (assert_invoice_lines after the write).
+--  5. An invoice that already holds a line of a dispatch for another customer keeps it, and its edits save (Product, WH-511: those bills
+--     were made on the live system and given to customers). update_invoice notes the lines the invoice holds before it rewrites them and
+--     passes them to warehouse_security.assert_invoice_lines(invoice, GRN, customer, expected, kept lines), a new overload; only the
+--     customer test is waived, and only for those lines. Every other guard stays: another GRN, a deleted dispatch, a missing or duplicate
+--     line, a line on another invoice, the rate, total and date checks. The four-argument assert_invoice_lines (save_invoice_internal:
+--     a new invoice holds no line yet) calls it with no kept lines, so it answers as before.
 --
 -- Patched by text with a marker count; a function that already carries this change (its 'WH-511' comment) is left alone, so a second
--- run changes nothing. CREATE OR REPLACE keeps each function's owner, grants, search_path and volatility. No role, table, column or
--- grant changes. The helper is dropped at the end (the runner applies every pending file in one session).
+-- run changes nothing. CREATE OR REPLACE keeps each function's owner, grants, search_path and volatility. One new function (the
+-- overload), owned by supabase_admin and revoked from PUBLIC, anon and authenticated like the four-argument one; no role, table, column
+-- or other grant changes. The helper is dropped at the end (the runner applies every pending file in one session).
 
 DROP FUNCTION IF EXISTS pg_temp.wh511_patch(regprocedure, text[], text[]);
 CREATE FUNCTION pg_temp.wh511_patch(p_function regprocedure, p_old text[], p_new text[]) RETURNS void
@@ -148,6 +155,63 @@ $m$      'A dispatch line is already on another invoice')::text;
       jsonb_build_object('dispatch_no', changed_dispatch, 'disp_trl_id', changed_line))::text;
   END IF;
 $m$
+]);
+
+-- 5. An edit keeps the lines the invoice already holds.
+CREATE OR REPLACE FUNCTION warehouse_security.assert_invoice_lines(p_invoice_id uuid, p_gr_id uuid, p_customer_id uuid, p_expected integer,
+                                                                   p_kept_lines uuid[]) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'public'
+    AS $$
+DECLARE saved integer; distinct_lines integer; unrelated integer;
+BEGIN
+  IF COALESCE(p_expected,0) < 1 THEN RAISE EXCEPTION 'Invoice requires at least one dispatch line'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.goodsreceived g WHERE g.id=p_gr_id AND g.customer_id=p_customer_id AND g.deleted_at IS NULL) THEN
+    RAISE EXCEPTION 'Invoice customer and GRN must match';
+  END IF;
+  -- WH-511: a line the invoice held before this edit (p_kept_lines) may be of a dispatch for another customer; every other test holds.
+  SELECT count(*), count(DISTINCT it.disp_trl_id),
+    count(*) FILTER (WHERE dt.gr_id IS DISTINCT FROM p_gr_id OR d.deleted_at IS NOT NULL
+                        OR (d.customer_id IS DISTINCT FROM p_customer_id AND NOT (it.disp_trl_id = ANY(COALESCE(p_kept_lines, '{}'::uuid[])))))
+    INTO saved, distinct_lines, unrelated
+  FROM public.invoice_trl it
+  JOIN public.dispatch_trl dt ON dt.id=it.disp_trl_id
+  JOIN public.dispatch d ON d.id=dt.disp_id
+  WHERE it.invoice_id=p_invoice_id;
+  IF saved <> p_expected OR distinct_lines <> saved OR unrelated > 0 THEN
+    RAISE EXCEPTION 'Invoice contains a missing, duplicate or unrelated dispatch line';
+  END IF;
+END $$;
+ALTER FUNCTION warehouse_security.assert_invoice_lines(uuid, uuid, uuid, integer, uuid[]) OWNER TO supabase_admin;
+REVOKE ALL ON FUNCTION warehouse_security.assert_invoice_lines(uuid, uuid, uuid, integer, uuid[]) FROM PUBLIC, anon, authenticated;
+
+-- The four-argument form (a new invoice: no kept lines) answers as before, through the one rule above.
+CREATE OR REPLACE FUNCTION warehouse_security.assert_invoice_lines(p_invoice_id uuid, p_gr_id uuid, p_customer_id uuid, p_expected integer) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'public'
+    AS $$
+BEGIN
+  -- WH-511: the rule is in the five-argument form; no line is kept.
+  PERFORM warehouse_security.assert_invoice_lines(p_invoice_id, p_gr_id, p_customer_id, p_expected, '{}'::uuid[]);
+END $$;
+
+SELECT pg_temp.wh511_patch('public.update_invoice(uuid, jsonb, jsonb[])'::regprocedure, ARRAY[
+$m$    v_detail text;
+$m$,
+$m$    DELETE FROM invoice_trl WHERE invoice_id = p_invoice_id;
+$m$,
+$m$    PERFORM warehouse_security.assert_invoice_lines(p_invoice_id, v_new_gr_id,
+        (p_invoice_data->>'customer_id')::uuid, COALESCE(array_length(p_invoice_items, 1), 0));$m$
+], ARRAY[
+$m$    v_detail text;
+    v_kept_lines uuid[];  -- WH-511: the lines this invoice held before the edit.
+$m$,
+$m$    v_kept_lines := ARRAY(SELECT kt.disp_trl_id FROM invoice_trl kt WHERE kt.invoice_id = p_invoice_id);
+    DELETE FROM invoice_trl WHERE invoice_id = p_invoice_id;
+$m$,
+$m$    -- WH-511: a line this invoice already held stays, even when its dispatch is for another customer.
+    PERFORM warehouse_security.assert_invoice_lines(p_invoice_id, v_new_gr_id,
+        (p_invoice_data->>'customer_id')::uuid, COALESCE(array_length(p_invoice_items, 1), 0), v_kept_lines);$m$
 ]);
 
 DROP FUNCTION pg_temp.wh511_patch(regprocedure, text[], text[]);

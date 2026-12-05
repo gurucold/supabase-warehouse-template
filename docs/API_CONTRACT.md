@@ -773,7 +773,10 @@ The figures are in [INVOICE_RULES.md](INVOICE_RULES.md), "Charging rule".
   `update_invoice` name such a line before writing (after the other line refusals): a line of another GRN, of a deleted dispatch or of a
   dispatch for another customer, not already on the invoice being edited, answers `{success:false, error_code:'WH409',
   reason:'DISPATCH_LINE_CHANGED', error, message, dispatch_no, disp_trl_id}` (the first such line in the order sent). A line that does
-  not exist, a duplicate, and a line the edited invoice already holds keep the old answer.
+  not exist and a duplicate keep the old answer. An invoice that already holds another customer's line keeps it, and its edits save:
+  `update_invoice` waives the customer test for the lines the invoice held before the edit (only that test; another GRN, a deleted
+  dispatch, a missing or duplicate line, a line on another invoice and the rate, total and date checks still refuse). Removing such a
+  line in an edit is allowed; adding one is refused as above.
 
 ### Document numbering (migration 127, 2026-10-27)
 

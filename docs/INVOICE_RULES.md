@@ -84,7 +84,9 @@ list it (both use `warehouse_security.grn_invoiceable`), and it has a dispatch l
 GRN's customer: the save has always refused any other (`Invoice contains a missing, duplicate or unrelated dispatch line`), and since
 WH-511 the form does not offer one (a line already on the invoice being edited stays, so an edit never drops a saved line) and says how
 many dispatches it left out (`other_customer_dispatches`). `get_invoiceable_grns` lists a GRN only with such a line it can bill. A save or
-an edit sent a line that is no longer the GRN's to bill is refused by name (`DISPATCH_LINE_CHANGED`, with the dispatch number). Such
+an edit sent a line that is no longer the GRN's to bill is refused by name (`DISPATCH_LINE_CHANGED`, with the dispatch number). An invoice
+that already holds another customer's line (made before this rule) keeps it, and its edits save: only for the lines it held before the
+edit, the customer test is waived; every other line check stays. Such
 dispatches come only from data entered before migration 39; no amount, rate or billing rule changes, and Customer dues and the statement
 still count them in the GRN's goods that have left.
 
