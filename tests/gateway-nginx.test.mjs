@@ -638,11 +638,12 @@ function innerRequest(container, path, { method = 'GET', headers = {}, client = 
   return { status: Number(/^HTTP\/1\.\d (\d{3})/.exec(head[0])?.[1]), headers: Object.fromEntries(rows), all: name => rows.filter(row => row[0] === name).map(row => row[1]), text: split < 0 ? '' : result.stdout.slice(split + 4) };
 }
 
-// The status lines of `count` GET requests to the inner server, sent one after the other from one shell inside the container.
+// The answers (head and body on one line each) of `count` GET requests to the inner server, all sent at once from one shell inside the container, so the
+// burst takes about a second whatever the host's speed and the bucket refills by at most a request or two while it runs.
 function innerBurst(container, path, count, { client = labGateway } = {}) {
   const raw = `GET ${path} HTTP/1.1\\r\\nHost: gateway-lan-back:8081\\r\\nX-Lan-Client-Addr: ${client}\\r\\nConnection: close\\r\\n\\r\\n`;
-  const result = docker(['exec', container, 'sh', '-c', `for i in $(seq 1 ${count}); do (printf '${raw}'; sleep 0.05) | nc -w 5 127.0.0.1 8081 | head -n 1; done`]);
-  return result.stdout.split('\n').filter(Boolean).map(line => Number(/^HTTP\/1\.\d (\d{3})/.exec(line)?.[1]));
+  const result = docker(['exec', container, 'sh', '-c', `for i in $(seq 1 ${count}); do ( printf '%s\\n' "$( (printf '${raw}'; sleep 1) | nc -w 5 127.0.0.1 8081 | tr '\\r\\n' '  ')" ) & done; wait`]);
+  return result.stdout.split('\n').filter(Boolean).map(line => ({ status: Number(/^HTTP\/1\.\d (\d{3})/.exec(line)?.[1]), text: line }));
 }
 
 test('LAN: the address is the connection\'s, whatever a client writes in a header, and the answer says it came by the LAN', { skip }, async t => {
@@ -761,15 +762,20 @@ test('LAN: the key check, the body limit and the rate limit are the public path\
   assert.equal(docker(['exec', GATEWAY_LAN, 'wget', '-q', '-T', '5', '-O', '-', 'http://127.0.0.1:8080/health']).stdout, 'ok\n');
   assert.equal((await lanGet('/health')).status, 404);
   // The routes' own limit (100 a minute on the functions zone) is per address the signer sends, and another phone has a bucket of its own.
-  const statuses = innerBurst(GATEWAY_LAN, '/functions/v1/x', 170, { client: labGateway });
-  const first = statuses.indexOf(429);
-  assert.ok(first > 0, `no 429 in ${statuses.length} requests`);
-  assert.ok(first >= 95 && first <= 140, `${first} requests passed (100 and what the bucket refills while the loop runs)`);
-  assert.ok(statuses.slice(0, first).every(status => status === 200) && statuses.slice(first).every(status => status === 429 || status === 200), `a 200 until the limit, then 429 (and a 200 again as the bucket refills): ${[...new Set(statuses)]}`);
-  const refused = innerRequest(GATEWAY_LAN, '/functions/v1/x', { client: labGateway });
-  assert.equal(refused.status, 429);
-  assert.equal(refused.text, '{"message":"API rate limit exceeded"}');
-  assert.equal(refused.headers['x-warehouse-path'], 'lan');
+  // 100 a minute is one request every 600 ms with a burst of 100 (nodelay): of 170 requests sent at once, 100 pass, plus at most the one or two the bucket
+  // refills while the burst is in flight, and the rest are refused. No wall-clock wait is part of the assertion.
+  const answers = innerBurst(GATEWAY_LAN, '/functions/v1/x', 170, { client: labGateway });
+  assert.equal(answers.length, 170, 'every request was answered');
+  const passed = answers.filter(answer => answer.status === 200).length;
+  const refusedAnswers = answers.filter(answer => answer.status === 429);
+  assert.equal(passed + refusedAnswers.length, 170, `only 200 and 429: ${[...new Set(answers.map(answer => answer.status))]}`);
+  assert.ok(passed >= 100 && passed <= 105, `${passed} requests passed (100 and what the bucket refills while the burst runs)`);
+  assert.ok(refusedAnswers.length >= 65, `${refusedAnswers.length} refused`);
+  // A refused request is checked in the same burst (a later single request could meet a refilled bucket): the gateway's own answer, naming the LAN path.
+  for (const answer of refusedAnswers) {
+    assert.match(answer.text, /x-warehouse-path: lan/i);
+    assert.match(answer.text, /\{"message":"API rate limit exceeded"\}\s*$/);
+  }
   assert.equal(innerRequest(GATEWAY_LAN, '/functions/v1/x', { client: stubAddress }).status, 200, 'another phone has a bucket of its own');
   // A client on the host's side of the outer server is limited there too (30 requests a second with a burst of 1,800): many pass, nothing is refused early.
   assert.equal(fromStub('/functions/v1/x').status, 200);
