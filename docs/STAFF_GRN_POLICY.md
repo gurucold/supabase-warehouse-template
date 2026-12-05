@@ -293,7 +293,9 @@ several customers calls once per customer.
   `display_name` only. `mobile` (which is also that person's sign-in
   identifier) and `role` go to administrators, supervisors and staff. There was
   no owner decision on this; it is the privacy-safe default and the owner can
-  reverse it (the app then shows the Call action to customers again).
+  reverse it (the app then shows the Call action to customers again). Since the
+  migration "deleted participant flag" (WH-493) the object also has `is_deleted`
+  (boolean) for every role, a customer account included.
 - **Supervisor picker.** `get_supervisors` lists active profiles only. Since
   migration 47 each row is `id`, `name`, `display_name` and `role`; `phone` is
   added for administrators and supervisors only. Staff, who pick a colleague by

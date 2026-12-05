@@ -1657,6 +1657,14 @@ Items the server refused wait here for a supervisor or administrator; nothing in
   `package_mark`, `gr_no` and `weight`.
 - Fields are only added; signatures, grants and roles are unchanged, so an older app that ignores them keeps working. An older backend lacks them (the app shows plain text).
 
+### GRN and dispatch details: a deleted participant (migration "deleted participant flag", WH-493)
+
+- `get_grn_details` (`data.grn.supervisor_details`) and `get_dispatch_details` (`data.dispatch.supervisor_details`) add `is_deleted`
+  (boolean, never null): true when that person deleted their account (`user_profiles.deleted_at`). Every role that gets the object gets it,
+  a customer account included; a customer account is still not sent `mobile` or `role`. `supervisor_details` stays null when the document
+  names no supervisor profile.
+- Additive: an older app ignores the key. An older backend lacks it.
+
 ### Dispatch create and edit
 
 - **`order_lines_left`.** The success answer of `create_dispatch_with_stock_check` gains `order_lines_left`: an integer, the
