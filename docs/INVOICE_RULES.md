@@ -80,6 +80,13 @@ of each invoice more than one invoice would. Turning the setting off is refused 
 (`PARTIAL_INVOICES_OPEN`, with the count and up to five GRN numbers).
 `get_grn_details` answers `can_create_invoice` in its invoice summary (migration 174): the GRN is not deleted, `get_invoiceable_grns` would
 list it (both use `warehouse_security.grn_invoiceable`), and it has a dispatch line on no live invoice.
+**Only the GRN's customer's dispatches (WH-511).** An invoice made from a GRN takes only the dispatch lines whose dispatch is for the
+GRN's customer: the save has always refused any other (`Invoice contains a missing, duplicate or unrelated dispatch line`), and since
+WH-511 the form does not offer one (a line already on the invoice being edited stays, so an edit never drops a saved line) and says how
+many dispatches it left out (`other_customer_dispatches`). `get_invoiceable_grns` lists a GRN only with such a line it can bill. A save or
+an edit sent a line that is no longer the GRN's to bill is refused by name (`DISPATCH_LINE_CHANGED`, with the dispatch number). Such
+dispatches come only from data entered before migration 39; no amount, rate or billing rule changes, and Customer dues and the statement
+still count them in the GRN's goods that have left.
 
 ### Before the upgrade to migration 174: the GRNs that will read partly_invoiced
 
