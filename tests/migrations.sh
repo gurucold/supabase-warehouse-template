@@ -545,7 +545,7 @@ test_files=(
   "$ROOT/tests/customers_review.sql" "$ROOT/tests/owner_followups.sql" "$ROOT/tests/customer_name_rule.sql" "$ROOT/tests/push_review.sql" "$ROOT/tests/grn_heavy_dispatch.sql"
   "$ROOT/tests/open_items_2026_10_20.sql"
   "$ROOT/tests/review_fixes_120.sql" "$ROOT/tests/review_decisions_121.sql" "$ROOT/tests/push_review_122.sql"
-  "$ROOT/tests/duplicate_warning_124.sql" "$ROOT/tests/dispatch_sort_key_grant_125.sql"
+  "$ROOT/tests/duplicate_warning_124.sql" "$ROOT/tests/dispatch_sort_key_grant_125.sql" "$ROOT/tests/items_packaging_key_service_role.sql"
   "$ROOT/tests/report_stock_ist_day.sql" "$ROOT/tests/report_dispatch_weight.sql" "$ROOT/tests/report_grn_weight.sql"
   "$ROOT/tests/report_grn_invoices.sql"
   "$ROOT/tests/sessions_sliding.sql" "$ROOT/tests/session_devices_140.sql" "$ROOT/tests/break_glass.sql" "$ROOT/tests/break_glass_workers.sql" "$ROOT/tests/otp_source_limits.sql"
