@@ -159,8 +159,8 @@ SELECT pg_temp.dp_assert(pg_temp.dp_keys(:'a_gl'::jsonb#>'{data,grn}') = pg_temp
  AND pg_temp.dp_keys(:'a_gl'::jsonb->'data') = pg_temp.dp_keys(:'a_gg'::jsonb->'data'),
  'the document keys do not depend on the supervisor: ' || pg_temp.dp_keys(:'a_gl'::jsonb#>'{data,grn}'));
 -- Deleting the account changes only supervisor_details (and the row's own update stamp) in the same document.
-SELECT pg_temp.dp_assert(:'a_grn_before'::jsonb#>'{data,grn}' - 'supervisor_details' - 'updated_at' = :'a_gg'::jsonb#>'{data,grn}' - 'supervisor_details' - 'updated_at'
- AND :'a_dsp_before'::jsonb#>'{data,dispatch}' - 'supervisor_details' - 'updated_at' = :'a_dg'::jsonb#>'{data,dispatch}' - 'supervisor_details' - 'updated_at',
+SELECT pg_temp.dp_assert((:'a_grn_before'::jsonb#>'{data,grn}') - 'supervisor_details'::text - 'updated_at'::text = (:'a_gg'::jsonb#>'{data,grn}') - 'supervisor_details'::text - 'updated_at'::text
+ AND (:'a_dsp_before'::jsonb#>'{data,dispatch}') - 'supervisor_details'::text - 'updated_at'::text = (:'a_dg'::jsonb#>'{data,dispatch}') - 'supervisor_details'::text - 'updated_at'::text,
  'deleting the account changes nothing else in the document, only supervisor_details');
 SELECT pg_temp.dp_assert(:'a_gg'::jsonb#>>'{data,grn,supervisor_details,name}' = 'Deleted User'
  AND :'a_gg'::jsonb#>>'{data,grn,supervisor_details,id}' = :'gone_id', 'the deleted person is the same row, named by the server as before');
@@ -170,3 +170,4 @@ SELECT pg_temp.dp_assert(:'o_gg'::text NOT LIKE '%is_deleted%' AND :'o_dg'::text
  AND :'o_gg'::text NOT LIKE '%Flag Cold One%' AND :'o_dg'::text NOT LIKE '%Flag Cold One%',
  'another customer''s account gets no document and no flag: ' || :'o_gg' || :'o_dg');
 ROLLBACK;
+\echo 'Deleted participant flag checks passed.'
