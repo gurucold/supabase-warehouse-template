@@ -1630,7 +1630,9 @@ Items the server refused wait here for a supervisor or administrator; nothing in
   row's customer is taken from the saved body (a GRN's `p_customer_id`, a dispatch's `customer_id`, else the customer of the record it
   belongs to), never from the item's `customer_id` field.
 - Photos of a held item (`register_held_photo_upload`, `confirm_held_photo_upload`, `mark_held_photo_missing`; the recorder, or the
-  administrator who moved the item): allowed while the item is held or accepted, refused with `HELD_ALREADY_DECIDED` once it is rejected. A
+  administrator who moved the item): allowed while the item is held or accepted, and for a rejected item of kind `photos` (its photos are kept
+  with it); a rejected item of another kind refuses with `HELD_ALREADY_DECIDED`. A `photos` item that goes with a GRN or dispatch (no decision of
+  its own) and is handed over after that item was decided takes the decision at once, and `hold_items` answers that `state`. A
   photo confirmed after the accept is attached at once to the document the accept created; one marked missing after the accept keeps its
   state, reason and `document_id` (the GRN or dispatch). Only that photo is attached (once; one a person removed from the document is not put
   back), and only for items of kind `newGrn`, `newDispatch` and `photos`. `confirm_held_photo_upload` of an accepted item answers the refusal
