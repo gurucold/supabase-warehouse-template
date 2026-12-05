@@ -138,13 +138,13 @@ SELECT public.generate_invoice_data_for_grn_with_pricing(:'grn_a'::uuid) AS form
        public.generate_invoice_data_for_grn_with_pricing(:'grn_d'::uuid) AS form_d \gset
 RESET ROLE;
 SELECT pg_temp.od_assert(:'form_a'::jsonb->>'success' = 'true' AND jsonb_array_length(:'form_a'::jsonb->'items') = 1
-  AND (:'form_a'::jsonb#>>'{items,0,dispatch_qty}')::numeric = 60 AND (:'form_a'::jsonb->>'other_customer_dispatches')::integer = 1
+  AND (:'form_a'::jsonb#>>'{items,0,dispatches_items_disp_qty}')::numeric = 60 AND (:'form_a'::jsonb->>'other_customer_dispatches')::integer = 1
   AND (:'form_a'::jsonb->'items')::text NOT LIKE '%' || :'line_a2' || '%',
   'ODA: the form offers the 60-bag line of its own customer, not the 40 bags that went to customer two, and counts 1 dispatch: ' || :'form_a');
 SELECT pg_temp.od_assert(COALESCE(jsonb_array_length(:'form_b'::jsonb->'items'), 0) = 0,
   'ODB: both lines went to customer two, the form offers no line: ' || :'form_b');
 SELECT pg_temp.od_assert(:'form_c'::jsonb->>'success' = 'true' AND jsonb_array_length(:'form_c'::jsonb->'items') = 1
-  AND (:'form_c'::jsonb#>>'{items,0,dispatch_qty}')::numeric = 30 AND (:'form_c'::jsonb->>'other_customer_dispatches')::integer = 2,
+  AND (:'form_c'::jsonb#>>'{items,0,dispatches_items_disp_qty}')::numeric = 30 AND (:'form_c'::jsonb->>'other_customer_dispatches')::integer = 2,
   'ODC: the form offers the one line of customer one and counts 2 dispatches (three lines of customer two, one dispatch has two): ' || :'form_c');
 SELECT pg_temp.od_assert(:'form_d'::jsonb->>'success' = 'true' AND jsonb_array_length(:'form_d'::jsonb->'items') = 2
   AND :'form_d'::jsonb ? 'other_customer_dispatches' AND (:'form_d'::jsonb->>'other_customer_dispatches')::integer = 0,
