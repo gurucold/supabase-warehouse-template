@@ -244,7 +244,10 @@ dirs=''
 counted=tree
 if [[ "$base_name" != none ]]; then
   rc=0
-  stats="$(LC_ALL=C rsync "${pass1_options[@]}" -n --stats "$storage/" "$pass1/" 2>/dev/null)" || rc=$?
+  # Omit -X on the dry-run sizing call: rsync 3.2.8 exits 23 on -rptX -n when the source has subdirectories and the dry-run
+  # destination ($pass1) does not exist yet (gen_entry_copy_xattrs: openat failed: ENOENT). Real pass 1 and pass 2 copies keep -X.
+  preflight_options=(-rpt "--link-dest=$parent/$base_name/storage")
+  stats="$(LC_ALL=C rsync "${preflight_options[@]}" -n --stats "$storage/" "$pass1/" 2>/dev/null)" || rc=$?
   if ((rc == 0 || rc == 24)); then
     delta="$(sed -n 's/^Total transferred file size: \([0-9][0-9,.]*\) bytes.*$/\1/p' <<<"$stats" | tr -d ',.' | tail -n 1)"
     dirs="$(sed -n 's/^Number of files: .*[(, ]dir: \([0-9][0-9,.]*\)[,)].*$/\1/p' <<<"$stats" | tr -d ',.' | tail -n 1)"
