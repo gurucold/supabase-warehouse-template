@@ -646,6 +646,7 @@ and `save_invoice_internal` rolls the whole block back and answers it (nothing i
 | `RATES_WOULD_DROP` | `update_grn` (administrators and supervisors) | `gr_no`, `rates` (count), `items` | This change removes the rate set for this GRN. Set a new rate in Rates. |
 | `LINE_ON_ORDER` | `update_grn` | `line_id`, `item_name`, `customer_name` | {item} is on {customer}'s order. Remove it from the order first. |
 | `LINE_DISPATCHED_BEFORE` | `update_grn` | `line_id`, `item_name` | {item} was dispatched before, so this line can't be removed. |
+| `DISPATCH_LINE_CHANGED` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` (WH-511: a line of another GRN, of a deleted dispatch, or of a dispatch for another customer than the GRN's, not already on the invoice being edited) | `dispatch_no`, `disp_trl_id` (the first such line in the order sent) | Dispatch {dispatch_no} changed after this invoice was started. Close the invoice and start it again. |
 | `TOTAL_CHANGED` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` | `current_total`, `expected_total`, `lines` (`[{disp_trl_id, duration, no_of_days}]` as the server recomputed them) | The total is now {current}, not {expected}. Review the figures and save again. |
 | `INVOICE_DATE_FUTURE` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` (only when the invoice day changes) | `date`, `today` (India days, `YYYY-MM-DD`) | An invoice can't be dated in the future. Today is {today}. |
 | `INVOICE_PAIR_OTHER_YEAR` | `update_invoice` (a live document of a GST pair whose new date or `inv_fin_year` is in another financial year) | `first`, `second` (the two full numbers, lower first), `invoice_id`, `linked_invoice_id`, `fin_year` (the pair's), `new_fin_year` | This invoice has two documents, {first} and {second}. Their date can't move to another financial year. Delete both and make the invoice again. |
@@ -762,6 +763,20 @@ The figures are in [INVOICE_RULES.md](INVOICE_RULES.md), "Charging rule".
   `get_customer_grn_activity`: the invoice status has `invoiced_amount` (all live invoices of the GRN) and `invoice_state`.
 - Migration 174 (WH-162): the setting defaults to true (turned on by the upgrade where no administrator changed it). `get_grn_details`'s
   invoice summary has `can_create_invoice` (boolean): not deleted, listed by `get_invoiceable_grns`' rule, and a dispatch line on no live invoice.
+- WH-511 (topic migration "invoice other customer dispatches"): an invoice made from a GRN takes only the dispatch lines whose dispatch is
+  for the GRN's customer, which the save always required (`Invoice contains a missing, duplicate or unrelated dispatch line`). Such
+  dispatches exist only in data entered before migration 39. `generate_invoice_data_for_grn_with_pricing` does not offer another
+  customer's line (a line already on the invoice being edited, `p_invoice_id`, stays) and answers `other_customer_dispatches` (integer):
+  how many dispatches of the GRN have a line left out by this rule. `get_invoiceable_grns` (and `can_create_invoice`) needs a dispatch
+  line on no live invoice, not taken as billed, whose dispatch (not deleted) is for the GRN's customer; with the setting off this is
+  added to out of stock and not invoiced. The GRN's `invoice_state`, Customer dues and the statement are unchanged. `save_invoice` and
+  `update_invoice` name such a line before writing (after the other line refusals): a line of another GRN, of a deleted dispatch or of a
+  dispatch for another customer, not already on the invoice being edited, answers `{success:false, error_code:'WH409',
+  reason:'DISPATCH_LINE_CHANGED', error, message, dispatch_no, disp_trl_id}` (the first such line in the order sent). A line that does
+  not exist and a duplicate keep the old answer. An invoice that already holds another customer's line keeps it, and its edits save:
+  `update_invoice` waives the customer test for the lines the invoice held before the edit (only that test; another GRN, a deleted
+  dispatch, a missing or duplicate line, a line on another invoice and the rate, total and date checks still refuse). Removing such a
+  line in an edit is allowed; adding one is refused as above.
 
 ### Document numbering (migration 127, 2026-10-27)
 
@@ -1615,7 +1630,9 @@ Items the server refused wait here for a supervisor or administrator; nothing in
   row's customer is taken from the saved body (a GRN's `p_customer_id`, a dispatch's `customer_id`, else the customer of the record it
   belongs to), never from the item's `customer_id` field.
 - Photos of a held item (`register_held_photo_upload`, `confirm_held_photo_upload`, `mark_held_photo_missing`; the recorder, or the
-  administrator who moved the item): allowed while the item is held or accepted, refused with `HELD_ALREADY_DECIDED` once it is rejected. A
+  administrator who moved the item): allowed while the item is held or accepted, and for a rejected item of kind `photos` (its photos are kept
+  with it); a rejected item of another kind refuses with `HELD_ALREADY_DECIDED`. A `photos` item that goes with a GRN or dispatch (no decision of
+  its own) and is handed over after that item was decided takes the decision at once, and `hold_items` answers that `state`. A
   photo confirmed after the accept is attached at once to the document the accept created; one marked missing after the accept keeps its
   state, reason and `document_id` (the GRN or dispatch). Only that photo is attached (once; one a person removed from the document is not put
   back), and only for items of kind `newGrn`, `newDispatch` and `photos`. `confirm_held_photo_upload` of an accepted item answers the refusal
@@ -1656,6 +1673,15 @@ Items the server refused wait here for a supervisor or administrator; nothing in
 - `get_recent_dispatched_orders(p_limit, p_offset)`: each `data.dispatches[].items[]` object gains `grn_qty` and `grn_id`, beside `item_name`, `disp_qty`, `rack`,
   `package_mark`, `gr_no` and `weight`.
 - Fields are only added; signatures, grants and roles are unchanged, so an older app that ignores them keeps working. An older backend lacks them (the app shows plain text).
+
+### GRN and dispatch details: a deleted participant (migration "deleted participant flag", WH-493)
+
+- `get_grn_details` (`data.grn.supervisor_details`) and `get_dispatch_details` (`data.dispatch.supervisor_details`) add `is_deleted`
+  (boolean, never null): true when that person deleted their account (`user_profiles.deleted_at`, or, from the migration "deleted
+  participant flag old accounts", a mobile that starts `DEL`: old deletions left `deleted_at` empty). Every role that gets the object gets it,
+  a customer account included; a customer account is still not sent `mobile` or `role`. `supervisor_details` stays null when the document
+  names no supervisor profile.
+- Additive: an older app ignores the key. An older backend lacks it.
 
 ### Dispatch create and edit
 
@@ -1899,7 +1925,9 @@ too. `update_grn`: a line without `id` while the GRN is invoiced is `GRN_INVOICE
 
 ### `generate_invoice_data_for_grn_with_pricing(p_gr_id uuid, p_duration_mode text DEFAULT 'legacy')`: the invoice form's preview
 
-A successful answer is `{success, header, items, totals, message}`. `rows`, `data` and the 49 per-line second names
+A successful answer is `{success, header, items, totals, message}`, and since WH-511 (topic migration "invoice other customer
+dispatches") `other_customer_dispatches` (integer, 0 when none): how many dispatches of the GRN have a line the form leaves out because
+the dispatch went to another customer than the GRN's (see "Invoicing goods as they leave" above). `rows`, `data` and the 49 per-line second names
 and unused figures were removed in migrations 100 and 101. Each of the `items` has 21 keys: `grn_items_id`,
 `grn_items_item_id`, `grn_items_item_name`, `grn_items_original_qty`, `grn_items_package_mark`, `grn_items_rack`,
 `grn_items_weight`, `grn_items_pricing_mode`, `dispatches_items_id`, `dispatches_items_disp_qty`, `dispatches_id`,

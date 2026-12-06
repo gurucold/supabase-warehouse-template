@@ -1034,6 +1034,53 @@ test('with an earlier backup the stored files are only what pass 1 would copy (t
   } finally { f.done(); }
 });
 
+test('incremental preflight dry run omits -X when sizing nested subdirectories against a fresh pass-1 directory, while pass 1 and pass 2 copies keep -rptX', () => {
+  const f = installation('warehouse-backup-preflight-nox-');
+  try {
+    f.put(OBJECT, 'a'.repeat(MIB));
+    f.put('stub/stub/nested/deep/b.pdf/v1', 'b'.repeat(MIB));
+    const shim = spaceShims(join(f.scratch, 'shims'));
+    const log = join(f.scratch, 'rsync.log');
+    const first = ok(f.backup('warehouse-20260101T000001Z', { FAKE_AVAIL: String(1024 ** 4) }, { path: shim }));
+    assert.equal(meta(first.dest).link_base, 'none');
+
+    f.put('stub/stub/nested/deep/c.pdf/v1', 'c'.repeat(MIB));
+    const delta = MIB + dirCount(f.live) * 4096;
+    const need = 2 * delta + 96 * MIB + 256 * MIB;
+    rmSync(log, { force: true });
+    const done = ok(f.backup('warehouse-20260101T000002Z', { FAKE_AVAIL: String(1024 ** 4), FAKE_RSYNC_LOG: log }, { path: shim }));
+    assert.equal(meta(done.dest).link_base, 'warehouse-20260101T000001Z');
+    assert.equal(meta(done.dest).storage_new_bytes, String(MIB));
+
+    const calls = rsyncCalls(log).map(line => ({ line, args: line.split(' ') }));
+    assert.equal(calls.length, 4, 'preflight dry run, pass 1 copy, pass 2 copy, and pass 2 verify dry run');
+    const baseLinkDest = `--link-dest=${join(f.state, 'backups/warehouse-20260101T000001Z/storage')}`;
+
+    const preflightCalls = calls.filter(({ args }) => args.includes('-n') && args.includes('--stats') && args.at(-1).endsWith('/storage-pass1/'));
+    assert.equal(preflightCalls.length, 1, 'one preflight dry-run sizing call to storage-pass1');
+    assert.ok(preflightCalls[0].args.includes('-rpt'), `preflight passes -rpt: ${preflightCalls[0].line}`);
+    assert.ok(preflightCalls[0].args.includes(baseLinkDest), `preflight passes --link-dest: ${preflightCalls[0].line}`);
+    assert.equal(preflightCalls[0].args.some(arg => arg === '--xattrs' || /^-[^-]*X/.test(arg)), false, `preflight must omit -X/--xattrs: ${preflightCalls[0].line}`);
+
+    assert.equal(meta(done.dest).preflight_need_mb, String(mib(need)));
+
+    const pass1Calls = calls.filter(({ line, args }) => !isDryRun(line) && args.at(-1).endsWith('/storage-pass1/'));
+    assert.equal(pass1Calls.length, 1, 'one real pass 1 copy call to storage-pass1');
+    assert.ok(pass1Calls[0].args.includes('-rptX'), `pass 1 keeps -rptX: ${pass1Calls[0].line}`);
+    assert.ok(pass1Calls[0].args.includes(baseLinkDest), `pass 1 passes --link-dest: ${pass1Calls[0].line}`);
+
+    const pass2Calls = calls.filter(({ line, args }) => !isDryRun(line) && args.at(-1).endsWith('/storage/'));
+    assert.equal(pass2Calls.length, 1, 'one real pass 2 copy call to storage');
+    assert.ok(pass2Calls[0].args.includes('-rptX'), `pass 2 keeps -rptX: ${pass2Calls[0].line}`);
+    assert.ok(pass2Calls[0].args.includes(baseLinkDest), `pass 2 passes base --link-dest: ${pass2Calls[0].line}`);
+    assert.ok(pass2Calls[0].args.some(arg => arg.startsWith('--link-dest=') && arg.endsWith('/storage-pass1')), `pass 2 passes pass1 --link-dest: ${pass2Calls[0].line}`);
+
+    const verifyCalls = calls.filter(({ line, args }) => isDryRun(line) && args.includes('--delete') && args.at(-1).endsWith('/storage/'));
+    assert.equal(verifyCalls.length, 1, 'one pass 2 verify dry-run call to storage');
+    assert.ok(verifyCalls[0].args.includes('-rptX'), `pass 2 verify dry run keeps -rptX: ${verifyCalls[0].line}`);
+  } finally { f.done(); }
+});
+
 test('when the dry run that sizes pass 1 fails, the whole tree stands in for the new files and is counted once', () => {
   const f = installation('warehouse-backup-preflight-dryrun-');
   try {
