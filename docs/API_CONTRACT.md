@@ -646,7 +646,7 @@ and `save_invoice_internal` rolls the whole block back and answers it (nothing i
 | `RATES_WOULD_DROP` | `update_grn` (administrators and supervisors) | `gr_no`, `rates` (count), `items` | This change removes the rate set for this GRN. Set a new rate in Rates. |
 | `LINE_ON_ORDER` | `update_grn` | `line_id`, `item_name`, `customer_name` | {item} is on {customer}'s order. Remove it from the order first. |
 | `LINE_DISPATCHED_BEFORE` | `update_grn` | `line_id`, `item_name` | {item} was dispatched before, so this line can't be removed. |
-| `DISPATCH_LINE_CHANGED` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` (WH-511: a line of another GRN, of a deleted dispatch, or of a dispatch for another customer than the GRN's, not already on the invoice being edited) | `dispatch_no`, `disp_trl_id` (the first such line in the order sent) | Dispatch {dispatch_no} changed after this invoice was started. Close the invoice and start it again. |
+| `DISPATCH_LINE_CHANGED` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` (a line of another GRN or of a deleted dispatch, not already on the invoice being edited; since WH-536, migration 261, no longer a line of a dispatch for another customer than the GRN's) | `dispatch_no`, `disp_trl_id` (the first such line in the order sent) | Dispatch {dispatch_no} changed after this invoice was started. Close the invoice and start it again. |
 | `TOTAL_CHANGED` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` | `current_total`, `expected_total`, `lines` (`[{disp_trl_id, duration, no_of_days}]` as the server recomputed them) | The total is now {current}, not {expected}. Review the figures and save again. |
 | `INVOICE_DATE_FUTURE` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` (only when the invoice day changes) | `date`, `today` (India days, `YYYY-MM-DD`) | An invoice can't be dated in the future. Today is {today}. |
 | `INVOICE_PAIR_OTHER_YEAR` | `update_invoice` (a live document of a GST pair whose new date or `inv_fin_year` is in another financial year) | `first`, `second` (the two full numbers, lower first), `invoice_id`, `linked_invoice_id`, `fin_year` (the pair's), `new_fin_year` | This invoice has two documents, {first} and {second}. Their date can't move to another financial year. Delete both and make the invoice again. |
@@ -777,6 +777,14 @@ The figures are in [INVOICE_RULES.md](INVOICE_RULES.md), "Charging rule".
   `update_invoice` waives the customer test for the lines the invoice held before the edit (only that test; another GRN, a deleted
   dispatch, a missing or duplicate line, a line on another invoice and the rate, total and date checks still refuse). Removing such a
   line in an edit is allowed; adding one is refused as above.
+- WH-536 (migration 261, "invoice bills other customer dispatches") replaces the WH-511 rule above: an invoice made from a GRN bills
+  every dispatch line of the GRN, also a line whose dispatch went to another customer, to the GRN's customer at the GRN customer's rate
+  (the dispatch's customer plays no part in the price). `generate_invoice_data_for_grn_with_pricing` offers every unbilled line, and
+  `other_customer_dispatches` stays in the answer as the constant 0. `get_invoiceable_grns` and `can_create_invoice` are migration 174's
+  rule again (setting on: a dispatch line on no live invoice; off: out of stock and not invoiced). `save_invoice` and `update_invoice`
+  accept such a line, new or kept; `DISPATCH_LINE_CHANGED` names a line of another GRN or of a deleted dispatch only. Customer dues and
+  the statement are unchanged: they always counted these lines as the GRN customer's goods that have left, and the receiving customer
+  is not billed for them.
 
 ### Document numbering (migration 127, 2026-10-27)
 
@@ -1926,8 +1934,8 @@ too. `update_grn`: a line without `id` while the GRN is invoiced is `GRN_INVOICE
 ### `generate_invoice_data_for_grn_with_pricing(p_gr_id uuid, p_duration_mode text DEFAULT 'legacy')`: the invoice form's preview
 
 A successful answer is `{success, header, items, totals, message}`, and since WH-511 (topic migration "invoice other customer
-dispatches") `other_customer_dispatches` (integer, 0 when none): how many dispatches of the GRN have a line the form leaves out because
-the dispatch went to another customer than the GRN's (see "Invoicing goods as they leave" above). `rows`, `data` and the 49 per-line second names
+dispatches") `other_customer_dispatches` (integer): since WH-536 (migration 261) always 0, as the form leaves no line out (see "Invoicing goods as
+they leave" above); kept for the apps that read it. `rows`, `data` and the 49 per-line second names
 and unused figures were removed in migrations 100 and 101. Each of the `items` has 21 keys: `grn_items_id`,
 `grn_items_item_id`, `grn_items_item_name`, `grn_items_original_qty`, `grn_items_package_mark`, `grn_items_rack`,
 `grn_items_weight`, `grn_items_pricing_mode`, `dispatches_items_id`, `dispatches_items_disp_qty`, `dispatches_id`,
