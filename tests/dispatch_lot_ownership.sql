@@ -1,4 +1,4 @@
--- Migration 39: a dispatch carries only its own customer's lots, and a receipt
+-- Migration 39 (its dispatch lot refusals removed by WH-537, topic "dispatch takes another customer's lots"): a receipt
 -- with dispatches, invoices or cart lines keeps its customer. Also asserts the
 -- migration 25 refusals of update_dispatch_smart, which had no test. Fictional
 -- data; runs only in migrations.sh's disposable, network-disabled database.
@@ -97,31 +97,55 @@ SELECT id AS lot_b3 FROM public.goodsreceived_trl WHERE gr_id=:'grn_b3'::uuid \g
 SELECT jsonb_build_object('disp_date','2026-05-02T12:00:00Z','customer_id',:'customer_a',
  'customer_name','Lot Rule Customer A','supervisor_id',:'admin_profile','supervisor_name','Lot Rule Administrator') AS for_a \gset
 
--- Creation with another customer's lot is refused for the administrator (the
--- four-argument wrapper) and for staff (the five-argument wrapper), alone or
--- mixed with an own lot, and leaves no dispatch and no stock change.
+-- WH-537: creation with another customer's lot is accepted for the administrator (the four-argument wrapper) and for staff (the
+-- five-argument wrapper), alone or mixed with an own lot: the dispatch is for A, the lot stays B's, B's stock falls, the lines and the
+-- audit rows are those of any dispatch. (Before WH-537 each was refused as "Item belongs to another customer".)
+-- A's dues and statement before any of B's goods leaves for A.
+SELECT public.get_customer_statement(:'customer_a'::uuid) AS st_a_before, public.get_customer_dues() AS dues_before \gset
 SELECT public.create_dispatch_with_stock_check(:'for_a'::jsonb || '{"disp_no":"LOTX1"}'::jsonb,
  ARRAY[jsonb_build_object('gr_trl_id',:'lot_b','disp_qty',1)],0,'lot-rule-foreign-admin') AS foreign_admin \gset
-SELECT pg_temp.lot_assert(:'foreign_admin'::jsonb->>'success'='false' AND :'foreign_admin'::jsonb->>'error' LIKE 'Item belongs to another customer:%',
- 'administrator cannot dispatch another customer''s lot: ' || :'foreign_admin');
+SELECT pg_temp.lot_assert(:'foreign_admin'::jsonb->>'success'='true',
+ 'administrator dispatches another customer''s lot: ' || :'foreign_admin');
 RESET ROLE;
 SELECT set_config('request.jwt.claims',:'staff_claims',true);
 SET LOCAL ROLE authenticated;
 SELECT pg_temp.lot_assert(warehouse_security.active_role()='staff','actual staff role');
 SELECT public.create_dispatch_with_stock_check(:'for_a'::jsonb || '{"disp_no":"LOTX2"}'::jsonb,
  ARRAY[jsonb_build_object('gr_trl_id',:'lot_b','disp_qty',1)],false,0,'lot-rule-foreign-staff') AS foreign_staff \gset
-SELECT pg_temp.lot_assert(:'foreign_staff'::jsonb->>'success'='false' AND :'foreign_staff'::jsonb->>'error' LIKE 'Item belongs to another customer:%',
- 'staff cannot dispatch another customer''s lot: ' || :'foreign_staff');
+SELECT pg_temp.lot_assert(:'foreign_staff'::jsonb->>'success'='true',
+ 'staff dispatches another customer''s lot: ' || :'foreign_staff');
+-- A has received B's goods and owes nothing for them: A's statement and its row of the dues list are as before (LOTX3, which also holds
+-- one bag of A's own lot, comes after this check).
+RESET ROLE;
+SELECT set_config('request.jwt.claims',:'admin_claims',true);
+SET LOCAL ROLE authenticated;
+SELECT public.get_customer_statement(:'customer_a'::uuid) AS st_a_after, public.get_customer_dues() AS dues_after \gset
+RESET ROLE;
+SELECT pg_temp.lot_assert((:'st_a_before'::jsonb#>>'{figures,not_invoiced_in_store}')::numeric > 0
+ AND :'st_a_before'::jsonb->'figures' = :'st_a_after'::jsonb->'figures' AND :'st_a_before'::jsonb->'left' = :'st_a_after'::jsonb->'left'
+ AND :'st_a_before'::jsonb->'in_store' = :'st_a_after'::jsonb->'in_store' AND :'st_a_before'::jsonb->'invoices' = :'st_a_after'::jsonb->'invoices',
+ 'A''s statement does not change when B''s goods are dispatched for A: ' || :'st_a_after');
+SELECT pg_temp.lot_assert((SELECT c FROM jsonb_array_elements(:'dues_before'::jsonb->'customers') c WHERE c->>'customer_id'=:'customer_a')
+ IS NOT DISTINCT FROM (SELECT c FROM jsonb_array_elements(:'dues_after'::jsonb->'customers') c WHERE c->>'customer_id'=:'customer_a')
+ AND EXISTS (SELECT 1 FROM jsonb_array_elements(:'dues_after'::jsonb->'customers') c WHERE c->>'customer_id'=:'customer_a'),
+ 'A''s row of the dues list does not change');
+SELECT set_config('request.jwt.claims',:'staff_claims',true);
+SET LOCAL ROLE authenticated;
 SELECT public.create_dispatch_with_stock_check(:'for_a'::jsonb || '{"disp_no":"LOTX3"}'::jsonb,
  ARRAY[jsonb_build_object('gr_trl_id',:'lot_a2','disp_qty',1),jsonb_build_object('gr_trl_id',:'lot_b','disp_qty',1)],
  false,0,'lot-rule-mixed-staff') AS mixed_staff \gset
-SELECT pg_temp.lot_assert(:'mixed_staff'::jsonb->>'success'='false' AND :'mixed_staff'::jsonb->>'error' LIKE 'Item belongs to another customer:%',
- 'a dispatch mixing two customers'' lots is refused: ' || :'mixed_staff');
+SELECT pg_temp.lot_assert(:'mixed_staff'::jsonb->>'success'='true',
+ 'a dispatch mixing two customers'' lots is made: ' || :'mixed_staff');
 RESET ROLE;
-SELECT pg_temp.lot_assert((SELECT count(*)=0 FROM public.dispatch WHERE disp_no IN ('LOTX1','LOTX2','LOTX3')),'refused creations leave no dispatch');
-SELECT pg_temp.lot_assert((SELECT count(*)=0 FROM public.dispatch_trl WHERE gr_trl_id IN (:'lot_b'::uuid,:'lot_a2'::uuid)),'refused creations leave no lines');
-SELECT pg_temp.lot_assert((SELECT stock=40 FROM public.goodsreceived_trl WHERE id=:'lot_b'::uuid),'the other customer''s stock is untouched');
-SELECT pg_temp.lot_assert((SELECT stock=50 FROM public.goodsreceived_trl WHERE id=:'lot_a2'::uuid),'own stock is untouched by the refused mixed dispatch');
+SELECT pg_temp.lot_assert((SELECT count(*)=3 AND bool_and(customer_id=:'customer_a'::uuid AND customer_name='Lot Rule Customer A')
+ FROM public.dispatch WHERE disp_no IN ('LOTX1','LOTX2','LOTX3')),'the three dispatches exist, all for A');
+SELECT pg_temp.lot_assert((SELECT count(*)=3 AND bool_and(disp_qty=1) FROM public.dispatch_trl WHERE gr_trl_id=:'lot_b'::uuid)
+ AND (SELECT count(*)=1 AND bool_and(disp_qty=1) FROM public.dispatch_trl WHERE gr_trl_id=:'lot_a2'::uuid),'B''s lot has three lines of 1 bag and A''s lot one');
+SELECT pg_temp.lot_assert((SELECT stock=37 FROM public.goodsreceived_trl WHERE id=:'lot_b'::uuid),'the other customer''s stock falls by the 3 bags dispatched (40 to 37)');
+SELECT pg_temp.lot_assert((SELECT stock=49 FROM public.goodsreceived_trl WHERE id=:'lot_a2'::uuid),'own stock falls by the 1 bag of the mixed dispatch (50 to 49)');
+SELECT pg_temp.lot_assert((SELECT customer_id=:'customer_b'::uuid FROM public.goodsreceived WHERE id=:'grn_b'::uuid),'the lot''s receipt stays B''s');
+SELECT pg_temp.lot_assert((SELECT count(*)=3 AND bool_and(user_id IS NOT NULL) FROM public.audit_log
+ WHERE table_name='dispatch_trl' AND action='INSERT' AND new_data->>'gr_trl_id'=:'lot_b'),'the three lines of B''s lot are audited as inserts with the user, like any dispatch line');
 SET LOCAL ROLE authenticated;
 
 -- Creation with own lots still works: LOTD1 for the editing checks, and LOTA
@@ -138,7 +162,7 @@ SELECT public.create_dispatch_with_stock_check(:'for_a'::jsonb || '{"disp_no":"L
 SELECT pg_temp.lot_assert(:'final'::jsonb->>'success'='true','final dispatch of LOTA through the four-argument wrapper');
 SELECT (:'partial'::jsonb->>'dispatch_id') AS dispatch_a1 \gset
 RESET ROLE;
-SELECT pg_temp.lot_assert((SELECT stock=40 FROM public.goodsreceived_trl WHERE id=:'lot_a2'::uuid),'own dispatch takes 10 of 50');
+SELECT pg_temp.lot_assert((SELECT stock=39 FROM public.goodsreceived_trl WHERE id=:'lot_a2'::uuid),'own dispatch takes 10 of the 49 left');
 SELECT pg_temp.lot_assert((SELECT stock=0 FROM public.goodsreceived_trl WHERE id=:'lot_a'::uuid),'LOTA fully dispatched');
 SELECT jsonb_agg(jsonb_build_object('disp_trl_id',t.id,'charge',5,'tax',5,'labour_rate',2)) AS invoice_items
  FROM public.dispatch_trl t WHERE t.gr_trl_id=:'lot_a'::uuid \gset
@@ -152,12 +176,27 @@ SELECT pg_temp.lot_assert(:'saved'::jsonb->>'success'='true','invoice for LOTA: 
 SELECT public.update_dispatch_smart(:'dispatch_d1'::uuid,'{"note":"Edited note"}'::jsonb,
  ARRAY[jsonb_build_object('gr_trl_id',:'lot_a2','disp_qty',15)]) AS edited \gset
 SELECT pg_temp.lot_assert(:'edited'::jsonb->>'success'='true','staff edits a dispatch: ' || :'edited');
--- Adding another customer's lot is refused and the whole edit rolls back.
-SELECT public.update_dispatch_smart(:'dispatch_d1'::uuid,'{"note":"Must roll back"}'::jsonb,
+-- WH-537: adding another customer's lot in an edit is accepted: B's stock falls by the line, the note is saved, the line is audited.
+SELECT public.update_dispatch_smart(:'dispatch_d1'::uuid,'{"note":"Added B lot"}'::jsonb,
  ARRAY[jsonb_build_object('gr_trl_id',:'lot_a2','disp_qty',15),jsonb_build_object('gr_trl_id',:'lot_b','disp_qty',1)]) AS add_foreign \gset
-SELECT pg_temp.lot_assert(:'add_foreign'::jsonb->>'success'='false' AND :'add_foreign'::jsonb->>'error' LIKE 'Item belongs to another customer:%',
- 'edit cannot add another customer''s lot: ' || :'add_foreign');
--- Migration 25 refusal: more than the lot holds (35 left, 41 more asked).
+SELECT pg_temp.lot_assert(:'add_foreign'::jsonb->>'success'='true','edit adds another customer''s lot: ' || :'add_foreign');
+RESET ROLE;
+SELECT pg_temp.lot_assert((SELECT note='Added B lot' AND customer_id=:'customer_a'::uuid FROM public.dispatch WHERE id=:'dispatch_d1'::uuid)
+ AND (SELECT count(*)=2 FROM public.dispatch_trl WHERE disp_id=:'dispatch_d1'::uuid)
+ AND (SELECT stock=36 FROM public.goodsreceived_trl WHERE id=:'lot_b'::uuid) AND (SELECT stock=34 FROM public.goodsreceived_trl WHERE id=:'lot_a2'::uuid),
+ 'the edit saved: two lines, B''s stock 37 to 36, A''s stock unchanged');
+SELECT pg_temp.lot_assert((SELECT count(*)=4 FROM public.audit_log WHERE table_name='dispatch_trl' AND action='INSERT' AND new_data->>'gr_trl_id'=:'lot_b'),
+ 'the added line of B''s lot is audited as an insert, as the three before it');
+SET LOCAL ROLE authenticated;
+-- Taking the line out again puts the stock back (the later checks start from the figures before this edit).
+SELECT public.update_dispatch_smart(:'dispatch_d1'::uuid,'{"note":"Edited note"}'::jsonb,
+ ARRAY[jsonb_build_object('gr_trl_id',:'lot_a2','disp_qty',15)]) AS remove_foreign \gset
+SELECT pg_temp.lot_assert(:'remove_foreign'::jsonb->>'success'='true','edit removes the other customer''s lot again: ' || :'remove_foreign');
+RESET ROLE;
+SELECT pg_temp.lot_assert((SELECT stock=37 FROM public.goodsreceived_trl WHERE id=:'lot_b'::uuid) AND (SELECT count(*)=1 FROM public.dispatch_trl WHERE disp_id=:'dispatch_d1'::uuid),
+ 'removing the line gives B''s stock back (37) and leaves the one line');
+SET LOCAL ROLE authenticated;
+-- Migration 25 refusal: more than the lot holds (49 in all, 56 asked).
 SELECT public.update_dispatch_smart(:'dispatch_d1'::uuid,'{"note":"Must roll back"}'::jsonb,
  ARRAY[jsonb_build_object('gr_trl_id',:'lot_a2','disp_qty',56)]) AS too_many \gset
 SELECT pg_temp.lot_assert(:'too_many'::jsonb->>'success'='false' AND :'too_many'::jsonb->>'error' LIKE 'Insufficient stock:%',
@@ -171,24 +210,29 @@ SELECT public.update_dispatch_smart(:'dispatch_a1'::uuid,NULL,
  ARRAY[jsonb_build_object('gr_trl_id',:'lot_a3','disp_qty',1)]) AS invoiced_removed \gset
 SELECT pg_temp.lot_assert(:'invoiced_removed'::jsonb->>'success'='false' AND :'invoiced_removed'::jsonb->>'error' LIKE 'Cannot modify invoiced items:%',
  'an invoiced line cannot be removed: ' || :'invoiced_removed');
--- The header customer cannot change while the lines stay with the old customer,
--- whether the lines are left alone or sent again unchanged.
+-- WH-537: the header customer can change and the lines stay with the lot's owner, whether the lines are left alone or sent again.
 SELECT public.update_dispatch_smart(:'dispatch_d1'::uuid,
  jsonb_build_object('customer_id',:'customer_b','customer_name','Lot Rule Customer B'),NULL) AS move_header \gset
-SELECT pg_temp.lot_assert(:'move_header'::jsonb->>'success'='false' AND :'move_header'::jsonb->>'error' LIKE 'Cannot change the dispatch customer: items belong to another customer%',
- 'header customer cannot change under existing lines: ' || :'move_header');
+SELECT pg_temp.lot_assert(:'move_header'::jsonb->>'success'='true','header customer changes and the lines are kept: ' || :'move_header');
+RESET ROLE;
+SELECT pg_temp.lot_assert((SELECT customer_id=:'customer_b'::uuid AND customer_name='Lot Rule Customer B' AND note='Edited note'
+ FROM public.dispatch WHERE id=:'dispatch_d1'::uuid),'the dispatch is now B''s and keeps its note');
+SELECT pg_temp.lot_assert((SELECT count(*)=1 AND bool_and(gr_trl_id=:'lot_a2'::uuid AND disp_qty=15)
+ FROM public.dispatch_trl WHERE disp_id=:'dispatch_d1'::uuid) AND (SELECT stock=34 FROM public.goodsreceived_trl WHERE id=:'lot_a2'::uuid),
+ 'the one line of 15 from A''s lot stays, and A''s stock does not move');
+SET LOCAL ROLE authenticated;
 SELECT public.update_dispatch_smart(:'dispatch_d1'::uuid,
- jsonb_build_object('customer_id',:'customer_b','customer_name','Lot Rule Customer B'),
+ jsonb_build_object('customer_id',:'customer_a','customer_name','Lot Rule Customer A'),
  ARRAY[jsonb_build_object('gr_trl_id',:'lot_a2','disp_qty',15)]) AS move_header_same_lines \gset
-SELECT pg_temp.lot_assert(:'move_header_same_lines'::jsonb->>'success'='false' AND :'move_header_same_lines'::jsonb->>'error' LIKE 'Cannot change the dispatch customer: items belong to another customer%',
- 'header customer cannot change when the same lines are sent again: ' || :'move_header_same_lines');
+SELECT pg_temp.lot_assert(:'move_header_same_lines'::jsonb->>'success'='true',
+ 'header customer changes back when the same lines are sent again: ' || :'move_header_same_lines');
 RESET ROLE;
 SELECT pg_temp.lot_assert((SELECT note='Edited note' AND customer_id=:'customer_a'::uuid AND customer_name='Lot Rule Customer A'
- FROM public.dispatch WHERE id=:'dispatch_d1'::uuid),'refused edits leave the header as it was');
+ FROM public.dispatch WHERE id=:'dispatch_d1'::uuid),'the header is A''s again with its note; the refusals above left it as it was');
 SELECT pg_temp.lot_assert((SELECT count(*)=1 AND bool_and(gr_trl_id=:'lot_a2'::uuid AND disp_qty=15)
- FROM public.dispatch_trl WHERE disp_id=:'dispatch_d1'::uuid),'refused edits leave the one line of 15');
-SELECT pg_temp.lot_assert((SELECT stock=35 FROM public.goodsreceived_trl WHERE id=:'lot_a2'::uuid),'own stock reflects only the accepted edit');
-SELECT pg_temp.lot_assert((SELECT stock=40 FROM public.goodsreceived_trl WHERE id=:'lot_b'::uuid),'the other customer''s stock is still untouched');
+ FROM public.dispatch_trl WHERE disp_id=:'dispatch_d1'::uuid),'the one line of 15 is as it was');
+SELECT pg_temp.lot_assert((SELECT stock=34 FROM public.goodsreceived_trl WHERE id=:'lot_a2'::uuid),'own stock reflects only the accepted edit (49 less 15)');
+SELECT pg_temp.lot_assert((SELECT stock=37 FROM public.goodsreceived_trl WHERE id=:'lot_b'::uuid),'B''s stock reflects only the three dispatches made above');
 SELECT pg_temp.lot_assert((SELECT stock=30 FROM public.goodsreceived_trl WHERE id=:'lot_a3'::uuid),'the lot offered in place of an invoiced line is untouched');
 SELECT pg_temp.lot_assert((SELECT count(*)=1 AND bool_and(disp_qty=20 AND gr_trl_id=:'lot_a'::uuid)
  FROM public.dispatch_trl WHERE disp_id=:'dispatch_a1'::uuid),'the invoiced line is unchanged');
@@ -220,8 +264,8 @@ SELECT public.update_dispatch_smart(:'dispatch_d1'::uuid,
 SELECT pg_temp.lot_assert(:'moved'::jsonb->>'success'='true','customer and all lines change together: ' || :'moved');
 RESET ROLE;
 SELECT pg_temp.lot_assert((SELECT customer_id=:'customer_b'::uuid FROM public.dispatch WHERE id=:'dispatch_d1'::uuid),'dispatch now belongs to B');
-SELECT pg_temp.lot_assert((SELECT stock=36 FROM public.goodsreceived_trl WHERE id=:'lot_b'::uuid),'B''s lot gives 4 of 40');
-SELECT pg_temp.lot_assert((SELECT stock=50 FROM public.goodsreceived_trl WHERE id=:'lot_a2'::uuid)
+SELECT pg_temp.lot_assert((SELECT stock=33 FROM public.goodsreceived_trl WHERE id=:'lot_b'::uuid),'B''s lot gives 4 of the 37 left');
+SELECT pg_temp.lot_assert((SELECT stock=49 FROM public.goodsreceived_trl WHERE id=:'lot_a2'::uuid)
  AND (SELECT stock=30 FROM public.goodsreceived_trl WHERE id=:'lot_a3'::uuid),'A''s lots get their stock back');
 -- Records saved before this rule may already mix customers. The rule looks only
 -- at what an edit adds or moves, so such a dispatch can still be edited.
@@ -231,7 +275,7 @@ SELECT public.update_dispatch_smart(:'dispatch_d1'::uuid,'{"note":"Older mixed r
  ARRAY[jsonb_build_object('gr_trl_id',:'lot_b','disp_qty',3)]) AS legacy_edit \gset
 SELECT pg_temp.lot_assert(:'legacy_edit'::jsonb->>'success'='true','an older mixed dispatch can still be edited: ' || :'legacy_edit');
 RESET ROLE;
-SELECT pg_temp.lot_assert((SELECT stock=37 FROM public.goodsreceived_trl WHERE id=:'lot_b'::uuid),'the older mixed line changes quantity');
+SELECT pg_temp.lot_assert((SELECT stock=34 FROM public.goodsreceived_trl WHERE id=:'lot_b'::uuid),'the older mixed line changes quantity (4 to 3)');
 UPDATE public.dispatch SET customer_id=:'customer_b'::uuid, customer_name='Lot Rule Customer B' WHERE id=:'dispatch_d1'::uuid;
 
 -- update_grn, as staff: the customer of a receipt with dispatch lines (LOTB),
@@ -289,7 +333,7 @@ SELECT pg_temp.lot_assert(:'no_cart'::jsonb->>'success'='false' AND :'no_cart'::
  'a missing cart is refused: ' || :'no_cart');
 RESET ROLE;
 SELECT pg_temp.lot_assert((SELECT count(*)=0 FROM public.dispatch WHERE disp_no='LOTC1')
- AND (SELECT stock=50 FROM public.goodsreceived_trl WHERE id=:'lot_a2'::uuid)
+ AND (SELECT stock=49 FROM public.goodsreceived_trl WHERE id=:'lot_a2'::uuid)
  AND (SELECT requested_quantity=2 FROM public.order_items WHERE order_id=:'cart_b'::uuid AND grn_items_id=:'lot_b2'::uuid),
  'the refused cart dispatches stored nothing, moved no stock and left B''s cart line');
 -- B's own cart still works: 1 of the 2 bags.
@@ -348,5 +392,61 @@ RESET ROLE;
 SELECT pg_temp.lot_assert(:'repair_cart'::jsonb->>'success'='true'
  AND (SELECT customer_id=:'customer_b'::uuid FROM public.dispatch WHERE disp_no='LOTC2'),
  'a mismatched cart dispatch can be moved to the cart''s customer: ' || :'repair_cart');
+
+-- WH-537, reads. LOTX1 is A's dispatch of 1 bag of B's lot (receipt LOTB).
+SELECT id AS dispatch_x1 FROM public.dispatch WHERE disp_no='LOTX1' \gset
+CREATE FUNCTION pg_temp.lot_try(statement text) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE answer jsonb;
+BEGIN
+  BEGIN EXECUTE statement INTO answer;
+  EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('raised', SQLERRM, 'state', SQLSTATE); END;
+  RETURN answer;
+END $$;
+-- Administrator, staff: the line names its GRN's customer (id and name) in the dispatch details and in the dispatch list.
+SELECT set_config('request.jwt.claims',:'admin_claims',true);
+SET LOCAL ROLE authenticated;
+SELECT public.get_dispatch_details(:'dispatch_x1'::uuid) AS det_admin,
+       public.get_dispatch_list_with_items(:'customer_a'::uuid,'{"disp_no":"LOTX1"}'::jsonb,'dispatch_date','desc',1,50,true) AS list_admin \gset
+SELECT set_config('request.jwt.claims',:'staff_claims',true);
+SELECT public.get_dispatch_details(:'dispatch_x1'::uuid) AS det_staff,
+       public.get_dispatch_list_with_items(:'customer_a'::uuid,'{"disp_no":"LOTX1"}'::jsonb,'dispatch_date','desc',1,50,true) AS list_staff \gset
+SELECT pg_temp.lot_assert(:'det_admin'::jsonb->>'success'='true' AND :'det_staff'::jsonb->>'success'='true'
+ AND jsonb_path_query_first(:'det_admin'::jsonb,'$.**.grn_details ? (@.gr_no == "LOTB")')->>'customer_id' = :'customer_b'
+ AND jsonb_path_query_first(:'det_staff'::jsonb,'$.**.grn_details ? (@.gr_no == "LOTB")')->>'customer_id' = :'customer_b'
+ AND jsonb_path_query_first(:'det_admin'::jsonb,'$.**.grn_details ? (@.gr_no == "LOTB")')->>'customer_name' = 'Lot Rule Customer B',
+ 'dispatch details name the owner of the line''s GRN: ' || :'det_admin');
+SELECT pg_temp.lot_assert(:'list_admin'::jsonb->>'success'='true' AND :'list_staff'::jsonb->>'success'='true'
+ AND jsonb_path_query_first(:'list_admin'::jsonb,'$.data.dispatches[*].items[*] ? (@.gr_no == "LOTB")')->>'grn_customer_id' = :'customer_b'
+ AND jsonb_path_query_first(:'list_admin'::jsonb,'$.data.dispatches[*].items[*] ? (@.gr_no == "LOTB")')->>'grn_customer_name' = 'Lot Rule Customer B'
+ AND jsonb_path_query_first(:'list_staff'::jsonb,'$.data.dispatches[*].items[*] ? (@.gr_no == "LOTB")')->>'grn_customer_id' = :'customer_b',
+ 'the dispatch list items name the owner of the line''s GRN: ' || :'list_admin');
+-- A line of the dispatch's own customer names that customer, so the app can tell the two apart.
+SELECT set_config('request.jwt.claims',:'admin_claims',true);
+SET LOCAL ROLE authenticated;
+SELECT public.get_dispatch_list_with_items(:'customer_a'::uuid,'{"disp_no":"LOTX3"}'::jsonb,'dispatch_date','desc',1,50,true) AS list_x3 \gset
+RESET ROLE;
+SELECT pg_temp.lot_assert(jsonb_path_query_first(:'list_x3'::jsonb,'$.data.dispatches[*].items[*] ? (@.gr_no == "LOTA2")')->>'grn_customer_id' = :'customer_a'
+ AND jsonb_path_query_first(:'list_x3'::jsonb,'$.data.dispatches[*].items[*] ? (@.gr_no == "LOTB")')->>'grn_customer_id' = :'customer_b',
+ 'a mixed dispatch names A for its own lot and B for B''s: ' || :'list_x3');
+
+-- A customer account (A): the new fields are not added to its answers, the other customers' GRNs are not readable, and the call that
+-- reaches them is refused (the security of the lookup the app uses to find another customer's GRN by number).
+SELECT set_config('request.jwt.claims',:'customer_claims',true);
+SET LOCAL ROLE authenticated;
+SELECT pg_temp.lot_try(format('SELECT public.get_dispatch_details(%L::uuid)',:'dispatch_x1')) AS det_cust,
+       pg_temp.lot_try(format('SELECT public.get_dispatch_list_with_items(%L::uuid,''{}''::jsonb,''dispatch_date'',''desc'',1,50,true)',:'customer_a')) AS list_cust,
+       pg_temp.lot_try(format('SELECT public.get_grn_details(%L::uuid)',:'grn_b')) AS grn_cust,
+       (SELECT count(*) FROM public.goodsreceived WHERE customer_id <> :'customer_a'::uuid) AS other_rows,
+       (SELECT count(*) FROM public.goodsreceived WHERE gr_no ILIKE '%LOT%' AND customer_id <> :'customer_a'::uuid) AS other_search_rows,
+       (SELECT count(*) FROM public.goodsreceived WHERE customer_id = :'customer_a'::uuid) AS own_rows \gset
+RESET ROLE;
+SELECT pg_temp.lot_assert(:'other_rows'::int = 0 AND :'other_search_rows'::int = 0 AND :'own_rows'::int > 0,
+ 'a customer account''s search of goods received finds none of the other customers'' GRNs (' || :'other_rows' || ' rows) and finds its own (' || :'own_rows' || ')');
+SELECT pg_temp.lot_assert((:'grn_cust'::jsonb ? 'raised' OR :'grn_cust'::jsonb->>'success'='false') AND position('LOTB' IN :'grn_cust')=0,
+ 'a customer account is refused get_grn_details of another customer''s GRN: ' || :'grn_cust');
+SELECT pg_temp.lot_assert(NOT jsonb_path_exists(:'det_cust'::jsonb,'$.**.grn_details.customer_id'),
+ 'a customer account''s dispatch details do not carry the new customer_id: ' || :'det_cust');
+SELECT pg_temp.lot_assert(NOT jsonb_path_exists(:'list_cust'::jsonb,'$.**.grn_customer_id') AND NOT jsonb_path_exists(:'list_cust'::jsonb,'$.**.grn_customer_name'),
+ 'a customer account''s dispatch list carries no new field (it is refused or has none): ' || :'list_cust');
 ROLLBACK;
 \echo 'Dispatch lot ownership, dispatch edit refusals and receipt customer change checks passed.'
