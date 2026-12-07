@@ -7,6 +7,7 @@
 --     dispatch activity (what X received is absent).
 --   Account X (holds X only): the dispatches of its lot carry Y's name, number, date and quantity, and not Y's vehicle and note.
 --   Staff, supervisor, administrator, and an account that holds both X and Y: everything, as before.
+--   WH-541 (get_grn_item_dispatches, lot of WXG2): see the last cases.
 -- get_order_change_log has no fixture here (an order dispatch with another customer's lot); it is not covered.
 -- The rows are inserted as the setup role, independent of WH-536 and WH-537. Fictional data; runs only in migrations.sh's disposable,
 -- network-disabled database. All rows roll back.
@@ -39,6 +40,13 @@ CREATE FUNCTION pg_temp.hd_activity_item(answer jsonb, p_gr_no text) RETURNS jso
 CREATE FUNCTION pg_temp.hd_has(obj jsonb, keys text[]) RETURNS boolean LANGUAGE sql AS $$ SELECT obj ?& keys $$;
 CREATE FUNCTION pg_temp.hd_none(obj jsonb, keys text[]) RETURNS boolean LANGUAGE sql AS $$ SELECT obj IS NOT NULL AND NOT (obj ?| keys) $$;
 
+CREATE FUNCTION pg_temp.hd_try(statement text) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE answer jsonb;
+BEGIN
+  BEGIN EXECUTE statement INTO answer;
+  EXCEPTION WHEN OTHERS THEN RETURN jsonb_build_object('raised', SQLERRM, 'state', SQLSTATE); END;
+  RETURN answer;
+END $$;
 INSERT INTO warehouse_security.auth_config(key, value) VALUES
  ('jwt_secret', 'isolated-test-secret-not-for-any-deployment-12345'), ('auth_mode', 'operator'), ('demo_auth_enabled', 'false')
  ON CONFLICT(key) DO UPDATE SET value = excluded.value;
@@ -76,6 +84,21 @@ INSERT INTO public.dispatch_trl(gr_id, gr_trl_id, disp_id, disp_qty)
  JOIN public.goodsreceived_trl t ON t.package_mark = v.mark JOIN public.dispatch d ON d.disp_no = 'WHD1';
 SELECT id AS disp FROM public.dispatch WHERE disp_no = 'WHD1' \gset
 SELECT id AS lot_x FROM public.goodsreceived_trl WHERE package_mark = 'MX1' \gset
+-- WH-541 fixture: a second GRN of X (WXG2, one lot of 20 bags) with four dispatches: WHD5 for Y, WHD2 for X itself, and two for Y whose
+-- stored customer name is blank ('   ' and '').
+INSERT INTO public.goodsreceived(gr_no, customer_id, customer_name, date, registration, sender_name, supervisor_name, pricing_mode)
+ VALUES ('WXG2', :'cust_x', 'Hide Owner Traders', now() - interval '4 days', 'GJ01XX7777', 'Owner Sender', 'Owner Supervisor', 'MONTHLY');
+INSERT INTO public.goodsreceived_trl(gr_id, item_id, item_name, packaging, qty, stock, weight, rack, package_mark)
+ SELECT g.id, :'garlic', 'Hide Details Garlic', 'Bag', 20, 10, 10, 'RX2', 'MX2' FROM public.goodsreceived g WHERE g.gr_no = 'WXG2';
+INSERT INTO public.dispatch(disp_no, disp_date, customer_id, customer_name, registration, note, supervisor_name) VALUES
+ ('WHD5', now() - interval '3 days', :'cust_y', 'Hide Receiver Traders', 'GJ01DD5555', 'Second note', 'Hide Dispatch Supervisor'),
+ ('WHD2', now() - interval '2 days', :'cust_x', 'Hide Owner Traders', 'GJ01XX6666', 'Own note', 'Hide Dispatch Supervisor'),
+ ('WHD3', now() - interval '1 day', :'cust_y', '   ', 'GJ01DD3030', 'Spaces note', 'Hide Dispatch Supervisor'),
+ ('WHD4', now() - interval '12 hours', :'cust_y', '', 'GJ01DD4040', 'Blank note', 'Hide Dispatch Supervisor');
+INSERT INTO public.dispatch_trl(gr_id, gr_trl_id, disp_id, disp_qty)
+ SELECT t.gr_id, t.id, d.id, v.q FROM (VALUES ('WHD5', 4), ('WHD2', 3), ('WHD3', 2), ('WHD4', 1)) v(disp_no, q)
+ JOIN public.dispatch d ON d.disp_no = v.disp_no JOIN public.goodsreceived_trl t ON t.package_mark = 'MX2';
+SELECT id AS lot_x2 FROM public.goodsreceived_trl WHERE package_mark = 'MX2' \gset
 -- X's invoice 70001 (1000) bills the line of X's goods dispatched to Y; Y's invoice 70002 (500) bills Y's own line.
 INSERT INTO public.invoice(id, inv_fin_year, inv_no, gr_id, gr_no, customer_id, customer_name, inv_date, labour, tax_amount, total, discount)
  SELECT '00000000-0000-4000-8000-000000000539', 2026, 70001, g.id, 'WXG1', :'cust_x'::uuid, 'Hide Owner Traders', now(), 0, 0, 1000, 0 FROM public.goodsreceived g WHERE g.gr_no = 'WXG1';
@@ -191,5 +214,58 @@ SELECT pg_temp.hd_assert(bool_and((pg_temp.hd_item(l, 'gr_no', 'WXG1')->>'grn_qt
 FROM (VALUES (:'staff_list'::jsonb), (:'admin_list'::jsonb), (:'both_list'::jsonb)) v(l);
 SELECT pg_temp.hd_assert(bool_and((pg_temp.hd_activity_item(a, 'WXG1')->>'orig_qty')::numeric = 50), 'staff, administrator and the account holding both read orig_qty of X''s item (50)')
 FROM (VALUES (:'staff_act'::jsonb), (:'admin_act'::jsonb), (:'both_act'::jsonb)) v(a);
+-- WH-541 answers: get_grn_item_dispatches of X's second lot, per caller. Account Y holds neither X nor the lot.
+SELECT set_config('request.jwt.claims', :'staff_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT public.get_grn_item_dispatches(:'lot_x2'::uuid) AS staff_g2 \gset
+RESET ROLE;
+SELECT set_config('request.jwt.claims', :'supervisor_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT public.get_grn_item_dispatches(:'lot_x2'::uuid) AS sup_g2 \gset
+RESET ROLE;
+SELECT set_config('request.jwt.claims', :'admin_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT public.get_grn_item_dispatches(:'lot_x2'::uuid) AS admin_g2 \gset
+RESET ROLE;
+SELECT set_config('request.jwt.claims', :'x_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT public.get_grn_item_dispatches(:'lot_x2'::uuid) AS x_g2 \gset
+RESET ROLE;
+SELECT set_config('request.jwt.claims', :'both_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT public.get_grn_item_dispatches(:'lot_x2'::uuid) AS both_g2 \gset
+RESET ROLE;
+SELECT set_config('request.jwt.claims', :'y_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT pg_temp.hd_try(format('SELECT public.get_grn_item_dispatches(%L::uuid)', :'lot_x2')) AS y_g2 \gset
+RESET ROLE;
+CREATE FUNCTION pg_temp.hd_entry(answer jsonb, p_disp text) RETURNS jsonb LANGUAGE sql AS $$
+  SELECT jsonb_path_query_first(answer, '$.data.dispatches[*] ? (@.disp_no == $d)', jsonb_build_object('d', p_disp)) $$;
+
+-- WH-541, topic migration "GRN details names who received another customer's dispatch": every caller who may read the lot gets
+-- dispatch_customer_name on a dispatch made for another customer than the GRN's, with that dispatch's name; the key is absent (not null)
+-- on a dispatch of the GRN's own customer and when the stored name is blank or spaces; customer_name is kept.
+SELECT pg_temp.hd_assert(bool_and(jsonb_array_length(a#>'{data,dispatches}') = 4
+    AND pg_temp.hd_entry(a, 'WHD5')->>'dispatch_customer_name' = 'Hide Receiver Traders'
+    AND pg_temp.hd_entry(a, 'WHD5')->>'customer_name' = 'Hide Receiver Traders'
+    AND pg_temp.hd_none(pg_temp.hd_entry(a, 'WHD2'), ARRAY['dispatch_customer_name'])
+    AND pg_temp.hd_none(pg_temp.hd_entry(a, 'WHD3'), ARRAY['dispatch_customer_name'])
+    AND pg_temp.hd_none(pg_temp.hd_entry(a, 'WHD4'), ARRAY['dispatch_customer_name'])
+    AND pg_temp.hd_entry(a, 'WHD2')->>'customer_name' = 'Hide Owner Traders'
+    AND pg_temp.hd_entry(a, 'WHD3')->>'customer_name' = '   ' AND pg_temp.hd_entry(a, 'WHD4')->>'customer_name' = ''),
+  'staff, supervisor, administrator, account X and the account holding both: dispatch_customer_name only on WHD5, with Y''s name; customer_name kept')
+FROM (VALUES (:'staff_g2'::jsonb), (:'sup_g2'::jsonb), (:'admin_g2'::jsonb), (:'x_g2'::jsonb), (:'both_g2'::jsonb)) v(a);
+-- WH-539 stays: X's account has no vehicle or note on Y's dispatches, but has them on its own dispatch; staff have both on all of them.
+SELECT pg_temp.hd_assert(pg_temp.hd_none(pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD5'), ARRAY['registration', 'note'])
+  AND pg_temp.hd_none(pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD3'), ARRAY['registration', 'note'])
+  AND pg_temp.hd_none(pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD4'), ARRAY['registration', 'note'])
+  AND pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD2')->>'registration' = 'GJ01XX6666' AND pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD2')->>'note' = 'Own note',
+  'X''s account: no vehicle or note on Y''s dispatches, its own dispatch whole: ' || :'x_g2');
+SELECT pg_temp.hd_assert(bool_and(pg_temp.hd_entry(a, 'WHD5')->>'registration' = 'GJ01DD5555' AND pg_temp.hd_entry(a, 'WHD5')->>'note' = 'Second note'),
+  'staff, supervisor and administrator still see the vehicle and note of Y''s dispatch')
+FROM (VALUES (:'staff_g2'::jsonb), (:'sup_g2'::jsonb), (:'admin_g2'::jsonb)) v(a);
+-- Account Y is refused: it holds neither X nor the lot, and nothing of the dispatches is in its answer.
+SELECT pg_temp.hd_assert((:'y_g2'::jsonb ? 'raised' OR :'y_g2'::jsonb->>'success' = 'false') AND position('WHD' IN :'y_g2') = 0
+  AND position('Hide Owner Traders' IN :'y_g2') = 0, 'account Y is refused get_grn_item_dispatches of X''s lot: ' || :'y_g2');
 ROLLBACK;
 \echo 'Customer answers hide the other customer''s details checks passed.'
