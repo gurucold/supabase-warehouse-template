@@ -5,7 +5,7 @@
 --     received, what X has left, the pricing mode and X's invoice; statistics and the invoice summary count only Y's own invoice; X's name,
 --     GRN number, date, supervisor, item, packing, mark, rack and weight stay; Y's own line is whole. The same for the dispatch list and the
 --     dispatch activity (what X received is absent).
---   Account X (holds X only): the dispatches of its lot carry Y's name, number, date and quantity, and not Y's vehicle and note.
+--   Account X (holds X only): the dispatches of its lot carry Y's name, number, date, quantity, vehicle and note (WH-544 reversed WH-539 point 6).
 --   Staff, supervisor, administrator, and an account that holds both X and Y: everything, as before.
 --   WH-541 (get_grn_item_dispatches, lot of WXG2): see the last cases.
 -- get_order_change_log has no fixture here (an order dispatch with another customer's lot); it is not covered.
@@ -179,11 +179,11 @@ SELECT pg_temp.hd_assert(NOT (:'y_det'::jsonb::text LIKE '%GJ01XX1111%' OR :'y_d
 
 -- 2. get_grn_item_dispatches as account X: Y's dispatch of X's lot.
 SELECT pg_temp.hd_assert(:'x_disp'::jsonb->>'success' = 'true' AND jsonb_array_length(:'x_disp'::jsonb#>'{data,dispatches}') = 1
-  AND pg_temp.hd_has(:'x_disp'::jsonb#>'{data,dispatches,0}', ARRAY['id', 'dispatch_id', 'disp_no', 'disp_quantity', 'disp_date', 'customer_name', 'supervisor_name'])
-  AND pg_temp.hd_none(:'x_disp'::jsonb#>'{data,dispatches,0}', ARRAY['registration', 'note'])
+  AND pg_temp.hd_has(:'x_disp'::jsonb#>'{data,dispatches,0}', ARRAY['id', 'dispatch_id', 'disp_no', 'disp_quantity', 'disp_date', 'customer_name', 'supervisor_name', 'registration', 'note'])
+  AND :'x_disp'::jsonb#>>'{data,dispatches,0,registration}' = 'GJ01DD3333' AND :'x_disp'::jsonb#>>'{data,dispatches,0,note}' = 'Receiver note'
   AND :'x_disp'::jsonb#>>'{data,dispatches,0,disp_no}' = 'WHD1' AND (:'x_disp'::jsonb#>>'{data,dispatches,0,disp_quantity}')::numeric = 20
   AND :'x_disp'::jsonb#>>'{data,dispatches,0,customer_name}' = 'Hide Receiver Traders',
-  'X sees the dispatch number, date, quantity and Y''s name, and no vehicle and note of Y: ' || :'x_disp');
+  'X sees the dispatch number, date, quantity, Y''s name, and Y''s vehicle and note (WH-544): ' || :'x_disp');
 
 -- 3. The other customer answers, as account Y: what X received is absent.
 SELECT pg_temp.hd_assert(pg_temp.hd_none(pg_temp.hd_item(:'y_list'::jsonb, 'gr_no', 'WXG1'), ARRAY['grn_qty'])
@@ -255,12 +255,13 @@ SELECT pg_temp.hd_assert(bool_and(jsonb_array_length(a#>'{data,dispatches}') = 4
     AND pg_temp.hd_entry(a, 'WHD3')->>'customer_name' = '   ' AND pg_temp.hd_entry(a, 'WHD4')->>'customer_name' = ''),
   'staff, supervisor, administrator, account X and the account holding both: dispatch_customer_name only on WHD5, with Y''s name; customer_name kept')
 FROM (VALUES (:'staff_g2'::jsonb), (:'sup_g2'::jsonb), (:'admin_g2'::jsonb), (:'x_g2'::jsonb), (:'both_g2'::jsonb)) v(a);
--- WH-539 stays: X's account has no vehicle or note on Y's dispatches, but has them on its own dispatch; staff have both on all of them.
-SELECT pg_temp.hd_assert(pg_temp.hd_none(pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD5'), ARRAY['registration', 'note'])
-  AND pg_temp.hd_none(pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD3'), ARRAY['registration', 'note'])
-  AND pg_temp.hd_none(pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD4'), ARRAY['registration', 'note'])
+-- WH-544 (reverses WH-539 point 6): X's account gets the vehicle and note of each dispatch that took its goods to Y, with a name or a blank
+-- stored name, as it has them on its own dispatch.
+SELECT pg_temp.hd_assert(pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD5')->>'registration' = 'GJ01DD5555' AND pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD5')->>'note' = 'Second note'
+  AND pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD3')->>'registration' = 'GJ01DD3030' AND pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD3')->>'note' = 'Spaces note'
+  AND pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD4')->>'registration' = 'GJ01DD4040' AND pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD4')->>'note' = 'Blank note'
   AND pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD2')->>'registration' = 'GJ01XX6666' AND pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD2')->>'note' = 'Own note',
-  'X''s account: no vehicle or note on Y''s dispatches, its own dispatch whole: ' || :'x_g2');
+  'X''s account: the vehicle and note of Y''s dispatches (also with a blank stored name) and of its own dispatch: ' || :'x_g2');
 SELECT pg_temp.hd_assert(bool_and(pg_temp.hd_entry(a, 'WHD5')->>'registration' = 'GJ01DD5555' AND pg_temp.hd_entry(a, 'WHD5')->>'note' = 'Second note'),
   'staff, supervisor and administrator still see the vehicle and note of Y''s dispatch')
 FROM (VALUES (:'staff_g2'::jsonb), (:'sup_g2'::jsonb), (:'admin_g2'::jsonb)) v(a);
