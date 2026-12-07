@@ -1563,6 +1563,10 @@ History: migrations 87 (the outside review fixes of 2026-10-15), 120 and 121.
 - `create_dispatch_with_stock_check` (both overloads) and `update_dispatch_smart` refuse the same lot
   twice in the lines: `The same lot appears twice in the dispatch lines` (SQLSTATE `WH409`; the create answer
   is `{success:false, error, error_code:'WH409'}`, the edit answer `{success:false, error}`). Nothing is stored.
+- A dispatch may take lots of another customer's GRN (WH-537, migration 262): `create_dispatch_with_stock_check` and
+  `update_dispatch_smart` no longer refuse such a line (`Item belongs to another customer`), and the edit may change the dispatch's
+  customer with its lines kept (`Cannot change the dispatch customer: ...` is gone). The lot stays its GRN customer's: that stock falls,
+  and that customer is billed for it (WH-536). `update_grn` still refuses a customer change on a GRN with dispatch lines.
 - A dispatch made from a cart (`source_order_id`) must be for the cart's customer: create refuses a missing,
   deleted or other customer's cart with `The order belongs to another customer` (`WH409`);
   `update_dispatch_smart` refuses moving a dispatch that has a `source_order_id` to a customer other than
@@ -1681,6 +1685,11 @@ Items the server refused wait here for a supervisor or administrator; nothing in
 - `get_recent_dispatched_orders(p_limit, p_offset)`: each `data.dispatches[].items[]` object gains `grn_qty` and `grn_id`, beside `item_name`, `disp_qty`, `rack`,
   `package_mark`, `gr_no` and `weight`.
 - Fields are only added; signatures, grants and roles are unchanged, so an older app that ignores them keeps working. An older backend lacks them (the app shows plain text).
+- WH-537 (migration 262): each `items[]` object of `get_dispatch_list_with_items` also carries `grn_customer_id` and `grn_customer_name`
+  (the customer of the lot's GRN, the name as the GRN holds it), as does each item of a customer account's `get_customer_dispatch_list`;
+  each line's `grn_details` of `get_dispatch_details` carries `customer_id` next to `customer_name`, for every caller (a customer account
+  gets the owner's id and name and nothing else that migration 260 hides). A line whose
+  GRN customer differs from the dispatch's `customer_id` is goods of another customer; compare ids, never names.
 
 ### GRN and dispatch details: a deleted participant (migration "deleted participant flag", WH-493)
 

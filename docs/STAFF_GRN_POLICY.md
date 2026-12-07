@@ -334,13 +334,14 @@ own carts only, and can now read their own order history.
 
 ### One customer per dispatch, 10 October 2026
 
-Staff, supervisors and administrators may dispatch any customer's goods, but one
-dispatch carries one customer's lots. Migration 39 enforces this for every role:
+Staff, supervisors and administrators may dispatch any customer's goods. Migration 39
+made one dispatch carry one customer's lots; WH-537 (migration 262, 7 December 2026)
+lifts that, as it is the store's practice:
 
-- `create_dispatch_with_stock_check` and `update_dispatch_smart` refuse a line
-  whose receipt belongs to another customer than the dispatch.
-- `update_dispatch_smart` lets the dispatch customer change only when every line
-  the edit leaves belongs to the new customer.
+- `create_dispatch_with_stock_check` and `update_dispatch_smart` accept a line
+  whose receipt belongs to another customer than the dispatch. The lot stays the
+  receipt customer's: its stock falls, and that customer is billed for it (WH-536).
+- `update_dispatch_smart` lets the dispatch customer change with its lines kept.
 - `update_grn` does not change the customer of a receipt that has dispatch
   lines, an invoice or a line in an open cart. Its quantity and stock rules are
   unchanged: a dispatched line keeps its quantity and cannot be removed.
