@@ -1698,6 +1698,12 @@ Items the server refused wait here for a supervisor or administrator; nothing in
   dispatch has none), also for the customer account of the GRN on a dispatch made for another customer (migration 260 had left the two keys
   out there). That account still cannot open such a dispatch: `get_dispatch_details` answers it `success: false`, `data: null`, with a
   message ending `Customer access denied`, and row-level security gives it no row of the dispatch, its lines or its photos.
+- WH-545 (migration 265): `can_open` (boolean) says whether this caller may open the dispatch with `get_dispatch_details`, on each
+  `data.dispatches[]` entry of `get_grn_item_dispatches` and on the `dispatch` object of each item of `get_invoice_data` and
+  `get_invoice_items_detailed`. True for administrators, supervisors and staff, and for a customer account that holds the dispatch's
+  customer (so an account holding both customers gets true); false otherwise, and when the line has no dispatch. Show the number as a link
+  only when it is true; do not work it out from `dispatch_customer_name`, which is absent for a blank stored name. An older backend lacks
+  the key.
 
 ### GRN and dispatch details: a deleted participant (migration "deleted participant flag", WH-493)
 
