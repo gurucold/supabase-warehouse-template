@@ -429,12 +429,11 @@ SELECT pg_temp.lot_assert(jsonb_path_query_first(:'list_x3'::jsonb,'$.data.dispa
  AND jsonb_path_query_first(:'list_x3'::jsonb,'$.data.dispatches[*].items[*] ? (@.gr_no == "LOTB")')->>'grn_customer_id' = :'customer_b',
  'a mixed dispatch names A for its own lot and B for B''s: ' || :'list_x3');
 
--- A customer account (A): the new fields are not added to its answers, the other customers' GRNs are not readable, and the call that
--- reaches them is refused (the security of the lookup the app uses to find another customer's GRN by number).
+-- A customer account (A): its dispatch details name the owner of B's line (the contract does not say that its dispatch list does, so
+-- nothing is asserted for it), the other customers' GRNs are not readable, and get_grn_details of B's GRN is refused.
 SELECT set_config('request.jwt.claims',:'customer_claims',true);
 SET LOCAL ROLE authenticated;
 SELECT pg_temp.lot_try(format('SELECT public.get_dispatch_details(%L::uuid)',:'dispatch_x1')) AS det_cust,
-       pg_temp.lot_try(format('SELECT public.get_dispatch_list_with_items(%L::uuid,''{}''::jsonb,''dispatch_date'',''desc'',1,50,true)',:'customer_a')) AS list_cust,
        pg_temp.lot_try(format('SELECT public.get_grn_details(%L::uuid)',:'grn_b')) AS grn_cust,
        (SELECT count(*) FROM public.goodsreceived WHERE customer_id <> :'customer_a'::uuid) AS other_rows,
        (SELECT count(*) FROM public.goodsreceived WHERE gr_no ILIKE '%LOT%' AND customer_id <> :'customer_a'::uuid) AS other_search_rows,
@@ -444,9 +443,8 @@ SELECT pg_temp.lot_assert(:'other_rows'::int = 0 AND :'other_search_rows'::int =
  'a customer account''s search of goods received finds none of the other customers'' GRNs (' || :'other_rows' || ' rows) and finds its own (' || :'own_rows' || ')');
 SELECT pg_temp.lot_assert((:'grn_cust'::jsonb ? 'raised' OR :'grn_cust'::jsonb->>'success'='false') AND position('LOTB' IN :'grn_cust')=0,
  'a customer account is refused get_grn_details of another customer''s GRN: ' || :'grn_cust');
-SELECT pg_temp.lot_assert(NOT jsonb_path_exists(:'det_cust'::jsonb,'$.**.grn_details.customer_id'),
- 'a customer account''s dispatch details do not carry the new customer_id: ' || :'det_cust');
-SELECT pg_temp.lot_assert(NOT jsonb_path_exists(:'list_cust'::jsonb,'$.**.grn_customer_id') AND NOT jsonb_path_exists(:'list_cust'::jsonb,'$.**.grn_customer_name'),
- 'a customer account''s dispatch list carries no new field (it is refused or has none): ' || :'list_cust');
+SELECT pg_temp.lot_assert(jsonb_path_query_first(:'det_cust'::jsonb,'$.**.grn_details ? (@.gr_no == "LOTB")')->>'customer_id' = :'customer_b'
+ AND jsonb_path_query_first(:'det_cust'::jsonb,'$.**.grn_details ? (@.gr_no == "LOTB")')->>'customer_name' = 'Lot Rule Customer B',
+ 'a customer account''s dispatch details name the owner (id and name) of the line''s GRN, for the "Goods of" mark (WH-537, Product 2026-12-07): ' || :'det_cust');
 ROLLBACK;
 \echo 'Dispatch lot ownership, dispatch edit refusals and receipt customer change checks passed.'
