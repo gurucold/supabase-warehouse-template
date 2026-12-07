@@ -1704,6 +1704,15 @@ Items the server refused wait here for a supervisor or administrator; nothing in
   customer (so an account holding both customers gets true); false otherwise, and when the line has no dispatch. Show the number as a link
   only when it is true; do not work it out from `dispatch_customer_name`, which is absent for a blank stored name. An older backend lacks
   the key.
+- WH-547 (migration 266): in the customer reports a dispatch line counts for the customer of its GRN, whichever customer the dispatch was
+  made for, so the goods of customer X dispatched for customer Y lower X's figures and none of Y's. `get_customer_activity_detail`:
+  `summary.total_dispatches` and `total_dispatch_quantity`, `monthly_trends[].dispatch_count`, `dispatch_quantity` and `stock_level_end`,
+  and `recent_dispatches[]` (`total_qty`, `packaging` of the customer's own lines; a dispatch that took none of its goods is not listed).
+  `get_all_customer_activity_summary`: `total_dispatches` and the last dispatch activity. `get_customer_stock_summary`:
+  `last_dispatch_date` and `last_dispatch_no` (the latest dispatch that took the customer's goods). A dispatch carrying the goods of two
+  customers counts once for each. Unchanged: `get_customer_stock_analysis_v2`, `get_stock_aging_report` and `get_customer_grn_activity`
+  already count by the lot; `get_customer_dispatch_activity`, `get_all_dispatch_activity` and `get_customer_dispatch_list` list the
+  dispatches made for the customer.
 
 ### GRN and dispatch details: a deleted participant (migration "deleted participant flag", WH-493)
 
