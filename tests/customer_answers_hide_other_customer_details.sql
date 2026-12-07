@@ -1,0 +1,195 @@
+-- WH-539, topic migration "customer answers hide the other customer's details": a customer account is never sent another customer's money
+-- or stock. X = the customer of a GRN, Y = the customer a dispatch was made for. The dispatch WHD1 is for Y and holds 20 bags of X's GRN
+-- WXG1 (billed on X's invoice 70001, 1000) and 5 bags of Y's own GRN WYG1 (billed on Y's invoice 70002, 500).
+--   Account Y (holds Y only): X's line of WHD1 lacks (key absent, not null) the GRN's vehicle, sender, invoiced and out-of-stock flags, what X
+--     received, what X has left, the pricing mode and X's invoice; statistics and the invoice summary count only Y's own invoice; X's name,
+--     GRN number, date, supervisor, item, packing, mark, rack and weight stay; Y's own line is whole. The same for the dispatch list and the
+--     dispatch activity (what X received is absent).
+--   Account X (holds X only): the dispatches of its lot carry Y's name, number, date and quantity, and not Y's vehicle and note.
+--   Staff, supervisor, administrator, and an account that holds both X and Y: everything, as before.
+-- get_order_change_log has no fixture here (an order dispatch with another customer's lot); it is not covered.
+-- The rows are inserted as the setup role, independent of WH-536 and WH-537. Fictional data; runs only in migrations.sh's disposable,
+-- network-disabled database. All rows roll back.
+\set ON_ERROR_STOP on
+BEGIN;
+CREATE FUNCTION pg_temp.hd_assert(ok boolean, label text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN IF NOT COALESCE(ok, false) THEN RAISE EXCEPTION 'customer answers hide the other customer''s details: %', label; END IF; END $$;
+CREATE FUNCTION pg_temp.hd_login(phone text) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE c jsonb; l jsonb; claims jsonb;
+BEGIN
+  c := public.operator_prepare_otp(phone);
+  PERFORM pg_temp.hd_assert(c->>'success' = 'true', 'challenge prepared for ' || phone);
+  PERFORM public.operator_finish_otp((c#>>'{data,request_id}')::uuid, true, 'mock-provider-only');
+  l := public.operator_verify_otp(phone, c#>>'{data,otp_code}');
+  PERFORM pg_temp.hd_assert(l#>>'{data,action}' = 'login', 'login for ' || phone);
+  SELECT jsonb_build_object('role', 'authenticated', 'sub', p.auth_user_id, 'session_id', r.id) INTO claims
+    FROM public.user_profiles p JOIN warehouse_security.refresh_sessions r ON r.user_id = p.auth_user_id
+    WHERE p.mobile = warehouse_security.normalize_phone(phone) ORDER BY r.created_at DESC LIMIT 1;
+  RETURN claims;
+END $$;
+-- The line of the dispatch details whose GRN has this number.
+CREATE FUNCTION pg_temp.hd_line(answer jsonb, p_gr_no text) RETURNS jsonb LANGUAGE sql AS $$
+  SELECT jsonb_path_query_first(answer, '$.data.dispatch.items[*] ? (@.grn_details.gr_no == $g)', jsonb_build_object('g', p_gr_no)) $$;
+-- An item of the dispatch list / the activity answers, by GRN number (key gr_no or source_grn).
+CREATE FUNCTION pg_temp.hd_item(answer jsonb, p_key text, p_gr_no text) RETURNS jsonb LANGUAGE sql AS $$
+  SELECT jsonb_path_query_first(answer, ('$.data.dispatches[*].items[*] ? (@.' || p_key || ' == $g)')::jsonpath, jsonb_build_object('g', p_gr_no)) $$;
+CREATE FUNCTION pg_temp.hd_activity_item(answer jsonb, p_gr_no text) RETURNS jsonb LANGUAGE sql AS $$
+  SELECT jsonb_path_query_first(answer, '$.dispatches[*].items[*] ? (@.source_grn == $g)', jsonb_build_object('g', p_gr_no)) $$;
+-- Every key present / none of the keys present (a key sent as null counts as present).
+CREATE FUNCTION pg_temp.hd_has(obj jsonb, keys text[]) RETURNS boolean LANGUAGE sql AS $$ SELECT obj ?& keys $$;
+CREATE FUNCTION pg_temp.hd_none(obj jsonb, keys text[]) RETURNS boolean LANGUAGE sql AS $$ SELECT obj IS NOT NULL AND NOT (obj ?| keys) $$;
+
+INSERT INTO warehouse_security.auth_config(key, value) VALUES
+ ('jwt_secret', 'isolated-test-secret-not-for-any-deployment-12345'), ('auth_mode', 'operator'), ('demo_auth_enabled', 'false')
+ ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+UPDATE public.sms_config SET provider = 'msg91', production_mode = true, msg91_auth_key = 'isolated-test-key',
+ msg91_template_id = '000000000000000000000001', msg91_pe_id = '0000000000000000001', msg91_sender_id = 'CITEST';
+SELECT warehouse_security.bootstrap_first_admin('9888889101', 'Hide Details Administrator');
+INSERT INTO public.user_profiles(auth_user_id, mobile, name, role, active, enrollment_status) VALUES
+ (gen_random_uuid(), '919888889102', 'Hide Details Staff', 'staff', true, 'approved'),
+ (gen_random_uuid(), '919888889103', 'Hide Details Supervisor', 'supervisor', true, 'approved'),
+ (gen_random_uuid(), '919888889104', 'Hide Details Account Y', 'customer', true, 'approved'),
+ (gen_random_uuid(), '919888889105', 'Hide Details Account X', 'customer', true, 'approved'),
+ (gen_random_uuid(), '919888889106', 'Hide Details Account Both', 'customer', true, 'approved');
+SELECT pg_temp.hd_login('9888889101') AS admin_claims \gset
+SELECT pg_temp.hd_login('9888889102') AS staff_claims \gset
+SELECT pg_temp.hd_login('9888889103') AS supervisor_claims \gset
+SELECT pg_temp.hd_login('9888889104') AS y_claims \gset
+SELECT pg_temp.hd_login('9888889105') AS x_claims \gset
+SELECT pg_temp.hd_login('9888889106') AS both_claims \gset
+INSERT INTO public.customers(name, mobile) VALUES ('Hide Owner Traders', '9888889111') RETURNING id AS cust_x \gset
+INSERT INTO public.customers(name, mobile) VALUES ('Hide Receiver Traders', '9888889112') RETURNING id AS cust_y \gset
+INSERT INTO public.items(name, packaging) VALUES ('Hide Details Garlic', 'Bag') RETURNING id AS garlic \gset
+INSERT INTO public.users_customers_new(user_profile_id, customer_id, active)
+ SELECT p.id, c.id, true FROM public.user_profiles p JOIN (VALUES ('919888889104', :'cust_y'::uuid), ('919888889105', :'cust_x'::uuid),
+   ('919888889106', :'cust_x'::uuid), ('919888889106', :'cust_y'::uuid)) c(mobile, id) ON c.mobile = p.mobile;
+INSERT INTO public.goodsreceived(gr_no, customer_id, customer_name, date, registration, sender_name, supervisor_name, pricing_mode) VALUES
+ ('WXG1', :'cust_x', 'Hide Owner Traders', now() - interval '5 days', 'GJ01XX1111', 'Owner Sender', 'Owner Supervisor', 'MONTHLY'),
+ ('WYG1', :'cust_y', 'Hide Receiver Traders', now() - interval '5 days', 'GJ01YY2222', 'Receiver Sender', 'Receiver Supervisor', 'MONTHLY');
+INSERT INTO public.goodsreceived_trl(gr_id, item_id, item_name, packaging, qty, stock, weight, rack, package_mark)
+ SELECT g.id, :'garlic', 'Hide Details Garlic', 'Bag', v.qty, v.stock, 10, v.rack, v.mark FROM public.goodsreceived g
+ JOIN (VALUES ('WXG1', 50, 30, 'RX1', 'MX1'), ('WYG1', 20, 15, 'RY1', 'MY1')) v(gr_no, qty, stock, rack, mark) ON v.gr_no = g.gr_no;
+INSERT INTO public.dispatch(disp_no, disp_date, customer_id, customer_name, registration, note, supervisor_name)
+ VALUES ('WHD1', now() - interval '1 day', :'cust_y', 'Hide Receiver Traders', 'GJ01DD3333', 'Receiver note', 'Hide Dispatch Supervisor');
+INSERT INTO public.dispatch_trl(gr_id, gr_trl_id, disp_id, disp_qty)
+ SELECT t.gr_id, t.id, d.id, v.q FROM (VALUES ('MX1', 20), ('MY1', 5)) v(mark, q)
+ JOIN public.goodsreceived_trl t ON t.package_mark = v.mark JOIN public.dispatch d ON d.disp_no = 'WHD1';
+SELECT id AS disp FROM public.dispatch WHERE disp_no = 'WHD1' \gset
+SELECT id AS lot_x FROM public.goodsreceived_trl WHERE package_mark = 'MX1' \gset
+-- X's invoice 70001 (1000) bills the line of X's goods dispatched to Y; Y's invoice 70002 (500) bills Y's own line.
+INSERT INTO public.invoice(id, inv_fin_year, inv_no, gr_id, gr_no, customer_id, customer_name, inv_date, labour, tax_amount, total, discount)
+ SELECT '00000000-0000-4000-8000-000000000539', 2026, 70001, g.id, 'WXG1', :'cust_x'::uuid, 'Hide Owner Traders', now(), 0, 0, 1000, 0 FROM public.goodsreceived g WHERE g.gr_no = 'WXG1';
+INSERT INTO public.invoice(id, inv_fin_year, inv_no, gr_id, gr_no, customer_id, customer_name, inv_date, labour, tax_amount, total, discount)
+ SELECT '00000000-0000-4000-8000-000000000540', 2026, 70002, g.id, 'WYG1', :'cust_y'::uuid, 'Hide Receiver Traders', now(), 0, 0, 500, 0 FROM public.goodsreceived g WHERE g.gr_no = 'WYG1';
+INSERT INTO public.invoice_trl(invoice_id, disp_trl_id, duration, no_of_days, charge, tax, labour_rate)
+ SELECT CASE t.gr_trl_id WHEN :'lot_x'::uuid THEN '00000000-0000-4000-8000-000000000539'::uuid ELSE '00000000-0000-4000-8000-000000000540'::uuid END,
+        t.id, 1, 30, CASE t.gr_trl_id WHEN :'lot_x'::uuid THEN 50 ELSE 100 END, 0, 0 FROM public.dispatch_trl t WHERE t.disp_id = :'disp'::uuid;
+
+-- The answers, per caller.
+SELECT set_config('request.jwt.claims', :'y_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT public.get_dispatch_details(:'disp'::uuid) AS y_det,
+       public.get_customer_dispatch_list(:'cust_y'::uuid, 10, 0, true) AS y_list,
+       public.get_customer_dispatch_activity(:'cust_y'::uuid, current_date - 10, current_date) AS y_act \gset
+RESET ROLE;
+SELECT set_config('request.jwt.claims', :'x_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT public.get_grn_item_dispatches(:'lot_x'::uuid) AS x_disp \gset
+RESET ROLE;
+SELECT set_config('request.jwt.claims', :'both_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT public.get_dispatch_details(:'disp'::uuid) AS both_det, public.get_grn_item_dispatches(:'lot_x'::uuid) AS both_disp,
+       public.get_customer_dispatch_list(:'cust_y'::uuid, 10, 0, true) AS both_list,
+       public.get_customer_dispatch_activity(:'cust_y'::uuid, current_date - 10, current_date) AS both_act \gset
+RESET ROLE;
+SELECT set_config('request.jwt.claims', :'staff_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT public.get_dispatch_details(:'disp'::uuid) AS staff_det, public.get_grn_item_dispatches(:'lot_x'::uuid) AS staff_disp,
+       public.get_customer_dispatch_list(:'cust_y'::uuid, 10, 0, true) AS staff_list,
+       public.get_customer_dispatch_activity(:'cust_y'::uuid, current_date - 10, current_date) AS staff_act \gset
+RESET ROLE;
+SELECT set_config('request.jwt.claims', :'supervisor_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT public.get_dispatch_details(:'disp'::uuid) AS sup_det, public.get_grn_item_dispatches(:'lot_x'::uuid) AS sup_disp \gset
+RESET ROLE;
+SELECT set_config('request.jwt.claims', :'admin_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT public.get_dispatch_details(:'disp'::uuid) AS admin_det, public.get_grn_item_dispatches(:'lot_x'::uuid) AS admin_disp,
+       public.get_customer_dispatch_list(:'cust_y'::uuid, 10, 0, true) AS admin_list,
+       public.get_customer_dispatch_activity(:'cust_y'::uuid, current_date - 10, current_date) AS admin_act \gset
+RESET ROLE;
+
+-- 1. get_dispatch_details as account Y: X's line.
+SELECT pg_temp.hd_assert(:'y_det'::jsonb->>'success' = 'true' AND pg_temp.hd_line(:'y_det'::jsonb, 'WXG1') IS NOT NULL AND pg_temp.hd_line(:'y_det'::jsonb, 'WYG1') IS NOT NULL,
+  'Y reads its dispatch with both lines: ' || :'y_det');
+SELECT pg_temp.hd_assert(pg_temp.hd_none(pg_temp.hd_line(:'y_det'::jsonb, 'WXG1')->'grn_details', ARRAY['registration', 'sender_name', 'invoiced', 'out_of_stock'])
+  AND pg_temp.hd_has(pg_temp.hd_line(:'y_det'::jsonb, 'WXG1')->'grn_details', ARRAY['id', 'gr_no', 'date', 'customer_name', 'supervisor_name'])
+  AND pg_temp.hd_line(:'y_det'::jsonb, 'WXG1')#>>'{grn_details,customer_name}' = 'Hide Owner Traders'
+  AND pg_temp.hd_line(:'y_det'::jsonb, 'WXG1')#>>'{grn_details,supervisor_name}' = 'Owner Supervisor',
+  'X''s line, grn_details: vehicle, sender and flags absent; id, number, date and X''s name and supervisor present: ' || pg_temp.hd_line(:'y_det'::jsonb, 'WXG1')::text);
+SELECT pg_temp.hd_assert(pg_temp.hd_none(pg_temp.hd_line(:'y_det'::jsonb, 'WXG1')->'grn_item_details', ARRAY['qty', 'stock', 'pricing_mode'])
+  AND pg_temp.hd_has(pg_temp.hd_line(:'y_det'::jsonb, 'WXG1')->'grn_item_details', ARRAY['id', 'item_name', 'packaging', 'package_mark', 'rack', 'weight', 'trl_img_url'])
+  AND pg_temp.hd_line(:'y_det'::jsonb, 'WXG1')#>>'{grn_item_details,rack}' = 'RX1',
+  'X''s line, grn_item_details: what X received and has left, and the pricing mode, absent; item, packing, mark, rack, weight present');
+SELECT pg_temp.hd_assert(COALESCE(jsonb_typeof(pg_temp.hd_line(:'y_det'::jsonb, 'WXG1')->'invoice_details'), 'null') = 'null'
+  AND (pg_temp.hd_line(:'y_det'::jsonb, 'WXG1')->>'disp_qty')::numeric = 20,
+  'X''s line carries no invoice and keeps the quantity dispatched (20)');
+SELECT pg_temp.hd_assert(pg_temp.hd_has(pg_temp.hd_line(:'y_det'::jsonb, 'WYG1')->'grn_details', ARRAY['id', 'gr_no', 'date', 'customer_name', 'supervisor_name', 'registration', 'sender_name', 'invoiced', 'out_of_stock'])
+  AND pg_temp.hd_has(pg_temp.hd_line(:'y_det'::jsonb, 'WYG1')->'grn_item_details', ARRAY['id', 'qty', 'stock', 'weight', 'rack', 'package_mark', 'item_name', 'packaging', 'pricing_mode', 'trl_img_url'])
+  AND jsonb_typeof(pg_temp.hd_line(:'y_det'::jsonb, 'WYG1')->'invoice_details') = 'object'
+  AND pg_temp.hd_line(:'y_det'::jsonb, 'WYG1')#>>'{grn_details,sender_name}' = 'Receiver Sender'
+  AND (pg_temp.hd_line(:'y_det'::jsonb, 'WYG1')#>>'{grn_item_details,qty}')::numeric = 20 AND (pg_temp.hd_line(:'y_det'::jsonb, 'WYG1')#>>'{grn_item_details,stock}')::numeric = 15,
+  'Y''s own line is whole: ' || pg_temp.hd_line(:'y_det'::jsonb, 'WYG1')::text);
+SELECT pg_temp.hd_assert((:'y_det'::jsonb#>>'{data,dispatch,statistics,total_invoiced_items}')::int = 1
+  AND (:'y_det'::jsonb#>>'{data,dispatch,statistics,total_invoice_amount}')::numeric = 500
+  AND (:'y_det'::jsonb#>>'{data,dispatch,invoices_summary,total_invoices}')::int = 1
+  AND (:'y_det'::jsonb#>>'{data,dispatch,invoices_summary,total_amount}')::numeric = 500
+  AND :'y_det'::jsonb#>'{data,dispatch,invoices_summary,invoice_numbers}' @> '[70002]'::jsonb
+  AND NOT (:'y_det'::jsonb#>'{data,dispatch,invoices_summary,invoice_numbers}' @> '[70001]'::jsonb),
+  'statistics and the invoice summary leave X''s invoice 70001 out: ' || (:'y_det'::jsonb#>'{data,dispatch}')::text);
+SELECT pg_temp.hd_assert(jsonb_path_query_first(:'y_det'::jsonb, '$.**.grns_summary')::text LIKE '%WXG1%',
+  'the summary of GRNs keeps X''s GRN number: ' || COALESCE(jsonb_path_query_first(:'y_det'::jsonb, '$.**.grns_summary')::text, 'none'));
+SELECT pg_temp.hd_assert(:'y_det'::jsonb#>>'{data,dispatch,registration}' = 'GJ01DD3333' AND :'y_det'::jsonb#>>'{data,dispatch,note}' = 'Receiver note',
+  'Y keeps its own vehicle and note of the dispatch');
+SELECT pg_temp.hd_assert(NOT (:'y_det'::jsonb::text LIKE '%GJ01XX1111%' OR :'y_det'::jsonb::text LIKE '%Owner Sender%'),
+  'nothing of X''s vehicle or sender is anywhere in Y''s answer');
+
+-- 2. get_grn_item_dispatches as account X: Y's dispatch of X's lot.
+SELECT pg_temp.hd_assert(:'x_disp'::jsonb->>'success' = 'true' AND jsonb_array_length(:'x_disp'::jsonb#>'{data,dispatches}') = 1
+  AND pg_temp.hd_has(:'x_disp'::jsonb#>'{data,dispatches,0}', ARRAY['id', 'dispatch_id', 'disp_no', 'disp_quantity', 'disp_date', 'customer_name', 'supervisor_name'])
+  AND pg_temp.hd_none(:'x_disp'::jsonb#>'{data,dispatches,0}', ARRAY['registration', 'note'])
+  AND :'x_disp'::jsonb#>>'{data,dispatches,0,disp_no}' = 'WHD1' AND (:'x_disp'::jsonb#>>'{data,dispatches,0,disp_quantity}')::numeric = 20
+  AND :'x_disp'::jsonb#>>'{data,dispatches,0,customer_name}' = 'Hide Receiver Traders',
+  'X sees the dispatch number, date, quantity and Y''s name, and no vehicle and note of Y: ' || :'x_disp');
+
+-- 3. The other customer answers, as account Y: what X received is absent.
+SELECT pg_temp.hd_assert(pg_temp.hd_none(pg_temp.hd_item(:'y_list'::jsonb, 'gr_no', 'WXG1'), ARRAY['grn_qty'])
+  AND pg_temp.hd_has(pg_temp.hd_item(:'y_list'::jsonb, 'gr_no', 'WXG1'), ARRAY['item_id', 'item_name', 'disp_qty', 'weight', 'gr_no', 'grn_item_id', 'package_mark', 'rack'])
+  AND (pg_temp.hd_item(:'y_list'::jsonb, 'gr_no', 'WYG1')->>'grn_qty')::numeric = 20,
+  'the dispatch list: X''s item has no grn_qty, Y''s own item has it (20): ' || :'y_list');
+SELECT pg_temp.hd_assert(pg_temp.hd_none(pg_temp.hd_activity_item(:'y_act'::jsonb, 'WXG1'), ARRAY['orig_qty'])
+  AND pg_temp.hd_has(pg_temp.hd_activity_item(:'y_act'::jsonb, 'WXG1'), ARRAY['item_name', 'qty', 'source_grn', 'source_grn_id', 'package_mark', 'rack', 'weight'])
+  AND (pg_temp.hd_activity_item(:'y_act'::jsonb, 'WYG1')->>'orig_qty')::numeric = 20,
+  'the dispatch activity: X''s item has no orig_qty, Y''s own item has it (20): ' || :'y_act');
+
+-- 4. Staff, supervisor, administrator: everything, as before.
+SELECT pg_temp.hd_assert(bool_and(pg_temp.hd_has(pg_temp.hd_line(d, 'WXG1')->'grn_details', ARRAY['registration', 'sender_name', 'invoiced', 'out_of_stock', 'customer_name', 'gr_no'])
+    AND pg_temp.hd_has(pg_temp.hd_line(d, 'WXG1')->'grn_item_details', ARRAY['qty', 'stock', 'pricing_mode'])
+    AND jsonb_typeof(pg_temp.hd_line(d, 'WXG1')->'invoice_details') = 'object'
+    AND pg_temp.hd_line(d, 'WXG1')#>>'{grn_details,sender_name}' = 'Owner Sender' AND pg_temp.hd_line(d, 'WXG1')#>>'{grn_details,registration}' = 'GJ01XX1111'
+    AND (pg_temp.hd_line(d, 'WXG1')#>>'{grn_item_details,qty}')::numeric = 50 AND (pg_temp.hd_line(d, 'WXG1')#>>'{grn_item_details,stock}')::numeric = 30
+    AND (d#>>'{data,dispatch,statistics,total_invoiced_items}')::int = 2 AND (d#>>'{data,dispatch,statistics,total_invoice_amount}')::numeric = 1500
+    AND (d#>>'{data,dispatch,invoices_summary,total_invoices}')::int = 2 AND (d#>>'{data,dispatch,invoices_summary,total_amount}')::numeric = 1500
+    AND d#>'{data,dispatch,invoices_summary,invoice_numbers}' @> '[70001, 70002]'::jsonb),
+  'staff, supervisor, administrator and the account holding X and Y read X''s line whole, with both invoices')
+FROM (VALUES (:'staff_det'::jsonb), (:'sup_det'::jsonb), (:'admin_det'::jsonb), (:'both_det'::jsonb)) v(d);
+SELECT pg_temp.hd_assert(bool_and(pg_temp.hd_has(d#>'{data,dispatches,0}', ARRAY['id', 'dispatch_id', 'disp_no', 'disp_quantity', 'disp_date', 'customer_name', 'supervisor_name', 'registration', 'note'])
+    AND d#>>'{data,dispatches,0,registration}' = 'GJ01DD3333' AND d#>>'{data,dispatches,0,note}' = 'Receiver note'),
+  'staff, supervisor, administrator and the account holding X and Y read the vehicle and note of the dispatch of X''s lot')
+FROM (VALUES (:'staff_disp'::jsonb), (:'sup_disp'::jsonb), (:'admin_disp'::jsonb), (:'both_disp'::jsonb)) v(d);
+SELECT pg_temp.hd_assert(bool_and((pg_temp.hd_item(l, 'gr_no', 'WXG1')->>'grn_qty')::numeric = 50), 'staff, administrator and the account holding both read grn_qty of X''s item (50)')
+FROM (VALUES (:'staff_list'::jsonb), (:'admin_list'::jsonb), (:'both_list'::jsonb)) v(l);
+SELECT pg_temp.hd_assert(bool_and((pg_temp.hd_activity_item(a, 'WXG1')->>'orig_qty')::numeric = 50), 'staff, administrator and the account holding both read orig_qty of X''s item (50)')
+FROM (VALUES (:'staff_act'::jsonb), (:'admin_act'::jsonb), (:'both_act'::jsonb)) v(a);
+ROLLBACK;
+\echo 'Customer answers hide the other customer''s details checks passed.'
