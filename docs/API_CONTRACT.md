@@ -1718,6 +1718,11 @@ Items the server refused wait here for a supervisor or administrator; nothing in
   PostgREST reads (so a customer account receiving another customer's lot cannot read that customer's open order line or consumed
   quantity). `service_role` and `supabase_admin` (`SECURITY DEFINER` RPCs) keep full access; staff answers and order bookkeeping are
   unchanged.
+- WH-555 (migration 268): direct-dispatch order bookkeeping always targets the lot's GRN customer (X), never the receiving dispatch
+  customer (Y). `warehouse_security.restore_to_order` enforces GRN customer ownership across `p_source_order_id`, `p_source_item_id`,
+  fallback `OPEN` order lookup, new `OPEN` order creation, and fallback `grns_customer_name`; `delete_dispatch_with_order_cleanup` passes
+  `gr.customer_id`; and `update_dispatch_smart` restores and consumes against `gr.customer_id`'s `OPEN` order and guards source-order
+  reopening by GRN customer ownership.
 
 ### GRN and dispatch details: a deleted participant (migration "deleted participant flag", WH-493)
 

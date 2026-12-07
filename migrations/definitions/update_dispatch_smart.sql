@@ -633,7 +633,8 @@ BEGIN
                   FROM jsonb_array_elements(v_old_lines) AS x(e)) AS o
             LEFT JOIN (SELECT (ni->>'gr_trl_id')::uuid AS lot, (ni->>'disp_qty')::integer AS qty
                        FROM unnest(p_dispatch_items) AS ni) AS n ON n.lot = o.lot
-            WHERE COALESCE(n.qty, 0) < o.qty AND o.consumed > COALESCE(n.qty, 0)) THEN
+            WHERE COALESCE(n.qty, 0) < o.qty AND o.consumed > COALESCE(n.qty, 0)
+              AND EXISTS (SELECT 1 FROM goodsreceived_trl gt JOIN goodsreceived gr ON gr.id = gt.gr_id JOIN orders src_o ON src_o.id = v_src_order_id WHERE gt.id = o.lot AND gr.customer_id = src_o.customer_id)) THEN
             UPDATE orders
             SET status = 'OPEN',
                 deleted_at = NULL,
@@ -649,12 +650,15 @@ BEGIN
                    COALESCE(o.qty, 0) AS old_qty,
                    COALESCE(n.qty, 0) AS new_qty,
                    COALESCE(o.consumed, 0) AS consumed,
-                   o.item AS old_item
+                   o.item AS old_item,
+                   gr.customer_id AS grn_customer_id
             FROM (SELECT (x.e->>'lot')::uuid AS lot, (x.e->>'qty')::integer AS qty,
                          (x.e->>'consumed')::integer AS consumed, NULLIF(x.e->>'item', '')::uuid AS item
                   FROM jsonb_array_elements(v_old_lines) AS x(e)) AS o
             FULL JOIN (SELECT (ni->>'gr_trl_id')::uuid AS lot, (ni->>'disp_qty')::integer AS qty
                        FROM unnest(p_dispatch_items) AS ni) AS n ON n.lot = o.lot
+            LEFT JOIN goodsreceived_trl gt ON gt.id = COALESCE(o.lot, n.lot)
+            LEFT JOIN goodsreceived gr ON gr.id = gt.gr_id
             WHERE COALESCE(o.qty, 0) <> COALESCE(n.qty, 0)
             ORDER BY COALESCE(o.lot, n.lot)
         LOOP
@@ -677,8 +681,9 @@ BEGIN
                             v_use_item := NULL;
                         END IF;
                     END IF;
+                    -- WH-555: restore each lot to its own GRN customer's order, never another dispatch customer's.
                     v_cart := warehouse_security.restore_to_order(
-                        p_dispatch_id, v_use_src, v_use_item, v_cust_id, v_sync.lot, v_back, v_user_id);
+                        p_dispatch_id, v_use_src, v_use_item, COALESCE(v_sync.grn_customer_id, v_cust_id), v_sync.lot, v_back, v_user_id);
                     IF v_cart IS NOT NULL THEN
                         v_gave := v_back;
                         v_given_back := v_given_back + v_back;
@@ -703,9 +708,10 @@ BEGIN
                     FROM orders o
                     WHERE o.id = v_src_order_id AND o.status = 'OPEN' AND o.deleted_at IS NULL;
                 ELSE
+                    -- WH-555: direct-dispatch raise/add checks the lot's GRN customer's OPEN order (matching create_dispatch_with_stock_check_internal).
                     SELECT o.id INTO v_cart
                     FROM orders o
-                    WHERE o.customer_id = v_cust_id AND o.status = 'OPEN' AND o.deleted_at IS NULL
+                    WHERE o.customer_id = v_sync.grn_customer_id AND o.status = 'OPEN' AND o.deleted_at IS NULL
                     ORDER BY o.created_at, o.id
                     LIMIT 1;
                 END IF;
