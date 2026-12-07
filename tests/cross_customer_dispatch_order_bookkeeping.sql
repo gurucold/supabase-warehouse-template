@@ -15,14 +15,18 @@ BEGIN
   END IF;
 END $$;
 
-CREATE FUNCTION pg_temp.ccod_refusal(statement text) RETURNS jsonb LANGUAGE plpgsql AS $$
+CREATE FUNCTION pg_temp.ccod_refused(statement text) RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE
+  answer jsonb;
 BEGIN
   BEGIN
-    EXECUTE statement;
+    EXECUTE statement INTO answer;
   EXCEPTION WHEN OTHERS THEN
-    RETURN jsonb_build_array(SQLSTATE, SQLERRM);
+    RETURN SQLSTATE = '42501';
   END;
-  RETURN NULL;
+  RETURN answer IS NOT NULL AND answer->>'success' = 'false'
+    AND (answer->>'error_code' = '42501'
+         OR answer->>'error' ~* '(access required|denied|unauthorized|not authorized|permission)');
 END $$;
 
 CREATE FUNCTION pg_temp.ccod_login(phone text) RETURNS jsonb LANGUAGE plpgsql AS $$
@@ -173,17 +177,21 @@ SELECT pg_temp.ccod_assert(
 SELECT set_config('request.jwt.claims', :'y_claims', true);
 SET LOCAL ROLE authenticated;
 SELECT pg_temp.ccod_assert(
-  pg_temp.ccod_refusal(format('SELECT public.delete_dispatch_with_order_cleanup(%L::uuid, %L::uuid)', :'disp1_id', :'admin_profile'))->>0 = '42501',
-  'customer Y is refused delete_dispatch_with_order_cleanup with 42501'
+  pg_temp.ccod_refused(format('SELECT public.delete_dispatch_with_order_cleanup(%L::uuid, %L::uuid)', :'disp1_id', :'admin_profile')),
+  'customer Y is refused delete_dispatch_with_order_cleanup'
 );
 RESET ROLE;
 SELECT set_config('request.jwt.claims', :'staff_claims', true);
 SET LOCAL ROLE authenticated;
 SELECT pg_temp.ccod_assert(
-  pg_temp.ccod_refusal(format('SELECT public.delete_dispatch_with_order_cleanup(%L::uuid, %L::uuid)', :'disp1_id', :'admin_profile'))->>0 = '42501',
-  'staff is refused delete_dispatch_with_order_cleanup with 42501'
+  pg_temp.ccod_refused(format('SELECT public.delete_dispatch_with_order_cleanup(%L::uuid, %L::uuid)', :'disp1_id', :'admin_profile')),
+  'staff is refused delete_dispatch_with_order_cleanup'
 );
 RESET ROLE;
+SELECT pg_temp.ccod_assert(
+  (SELECT count(*) = 1 FROM public.dispatch WHERE id = :'disp1_id'::uuid AND deleted_at IS NULL),
+  'CCOD1 stays intact after customer Y and staff delete refusals'
+);
 
 -- Admin deletes CCOD1.
 SELECT set_config('request.jwt.claims', :'admin_claims', true);
@@ -272,11 +280,11 @@ SELECT pg_temp.ccod_assert(
 SELECT set_config('request.jwt.claims', :'y_claims', true);
 SET LOCAL ROLE authenticated;
 SELECT pg_temp.ccod_assert(
-  pg_temp.ccod_refusal(format(
+  pg_temp.ccod_refused(format(
     'SELECT public.update_dispatch_smart(%L::uuid, NULL, ARRAY[jsonb_build_object(''gr_trl_id'', %L, ''disp_qty'', 8)])',
     :'disp2_id', :'lot_x'
-  ))->>0 = '42501',
-  'customer Y is refused update_dispatch_smart with 42501'
+  )),
+  'customer Y is refused update_dispatch_smart'
 );
 RESET ROLE;
 
