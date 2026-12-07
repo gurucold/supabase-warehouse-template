@@ -1713,6 +1713,11 @@ Items the server refused wait here for a supervisor or administrator; nothing in
   customers counts once for each. Unchanged: `get_customer_stock_analysis_v2`, `get_stock_aging_report` and `get_customer_grn_activity`
   already count by the lot; `get_customer_dispatch_activity`, `get_all_dispatch_activity` and `get_customer_dispatch_list` list the
   dispatches made for the customer.
+- WH-549 (migration 267): `authenticated` holds column-level `SELECT (id, gr_id, gr_trl_id, disp_id, disp_qty, source_type)` on
+  `public.dispatch_trl` instead of table-wide `SELECT`, hiding `source_order_item_id` and `cart_quantity_consumed` from direct
+  PostgREST reads (so a customer account receiving another customer's lot cannot read that customer's open order line or consumed
+  quantity). `service_role` and `supabase_admin` (`SECURITY DEFINER` RPCs) keep full access; staff answers and order bookkeeping are
+  unchanged.
 
 ### GRN and dispatch details: a deleted participant (migration "deleted participant flag", WH-493)
 
