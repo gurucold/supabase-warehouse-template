@@ -99,6 +99,21 @@ INSERT INTO public.dispatch_trl(gr_id, gr_trl_id, disp_id, disp_qty)
  SELECT t.gr_id, t.id, d.id, v.q FROM (VALUES ('WHD5', 4), ('WHD2', 3), ('WHD3', 2), ('WHD4', 1)) v(disp_no, q)
  JOIN public.dispatch d ON d.disp_no = v.disp_no JOIN public.goodsreceived_trl t ON t.package_mark = 'MX2';
 SELECT id AS lot_x2 FROM public.goodsreceived_trl WHERE package_mark = 'MX2' \gset
+-- WH-545 fixture: a third GRN of X (WXG3) whose one dispatch WHD6, made for Y, is deleted, and X's invoice 70003 that still holds its line.
+INSERT INTO public.goodsreceived(gr_no, customer_id, customer_name, date, registration, sender_name, supervisor_name, pricing_mode)
+ VALUES ('WXG3', :'cust_x', 'Hide Owner Traders', now() - interval '4 days', 'GJ01XX8888', 'Owner Sender', 'Owner Supervisor', 'MONTHLY');
+INSERT INTO public.goodsreceived_trl(gr_id, item_id, item_name, packaging, qty, stock, weight, rack, package_mark)
+ SELECT g.id, :'garlic', 'Hide Details Garlic', 'Bag', 10, 9, 10, 'RX3', 'MX3' FROM public.goodsreceived g WHERE g.gr_no = 'WXG3';
+INSERT INTO public.dispatch(disp_no, disp_date, customer_id, customer_name, registration, note, supervisor_name, deleted_at)
+ VALUES ('WHD6', now() - interval '2 days', :'cust_y', 'Hide Receiver Traders', 'GJ01DD6060', 'Deleted note', 'Hide Dispatch Supervisor', now());
+INSERT INTO public.dispatch_trl(gr_id, gr_trl_id, disp_id, disp_qty)
+ SELECT t.gr_id, t.id, d.id, 1 FROM public.dispatch d JOIN public.goodsreceived_trl t ON t.package_mark = 'MX3' WHERE d.disp_no = 'WHD6';
+INSERT INTO public.invoice(id, inv_fin_year, inv_no, gr_id, gr_no, customer_id, customer_name, inv_date, labour, tax_amount, total, discount)
+ SELECT '00000000-0000-4000-8000-000000000541', 2026, 70003, g.id, 'WXG3', :'cust_x'::uuid, 'Hide Owner Traders', now(), 0, 0, 10, 0 FROM public.goodsreceived g WHERE g.gr_no = 'WXG3';
+INSERT INTO public.invoice_trl(invoice_id, disp_trl_id, duration, no_of_days, charge, tax, labour_rate)
+ SELECT '00000000-0000-4000-8000-000000000541', t.id, 1, 30, 10, 0, 0 FROM public.dispatch_trl t JOIN public.dispatch d ON d.id = t.disp_id WHERE d.disp_no = 'WHD6';
+SELECT id AS lot_x3 FROM public.goodsreceived_trl WHERE package_mark = 'MX3' \gset
+SELECT jsonb_object_agg(disp_no, id) AS disp_ids FROM public.dispatch WHERE disp_no LIKE 'WHD%' \gset
 -- X's invoice 70001 (1000) bills the line of X's goods dispatched to Y; Y's invoice 70002 (500) bills Y's own line.
 INSERT INTO public.invoice(id, inv_fin_year, inv_no, gr_id, gr_no, customer_id, customer_name, inv_date, labour, tax_amount, total, discount)
  SELECT '00000000-0000-4000-8000-000000000539', 2026, 70001, g.id, 'WXG1', :'cust_x'::uuid, 'Hide Owner Traders', now(), 0, 0, 1000, 0 FROM public.goodsreceived g WHERE g.gr_no = 'WXG1';
@@ -268,5 +283,118 @@ FROM (VALUES (:'staff_g2'::jsonb), (:'sup_g2'::jsonb), (:'admin_g2'::jsonb)) v(a
 -- Account Y is refused: it holds neither X nor the lot, and nothing of the dispatches is in its answer.
 SELECT pg_temp.hd_assert((:'y_g2'::jsonb ? 'raised' OR :'y_g2'::jsonb->>'success' = 'false') AND position('WHD' IN :'y_g2') = 0
   AND position('Hide Owner Traders' IN :'y_g2') = 0, 'account Y is refused get_grn_item_dispatches of X''s lot: ' || :'y_g2');
+
+-- ===== WH-545, topic migration "dispatch answers say can open": can_open on get_grn_item_dispatches data.dispatches[] and on the dispatch
+-- object of get_invoice_data and get_invoice_items_detailed, per caller; it equals what get_dispatch_details really answers that caller.
+-- A snapshot, taken as the caller: the real answer for every dispatch, and can_open of every dispatch the three answers name (by dispatch id).
+CREATE FUNCTION pg_temp.hd_snap(p_ids jsonb, p_lots uuid[], p_invoices uuid[]) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE out jsonb := '{"real":{},"grn":{},"data":{},"det":{},"grn_refused":0,"inv_refused":0}'; r jsonb; e record; x jsonb; lot uuid; inv uuid;
+BEGIN
+  FOR e IN SELECT key, value FROM jsonb_each_text(p_ids) LOOP
+    BEGIN r := public.get_dispatch_details(e.value::uuid); EXCEPTION WHEN OTHERS THEN r := NULL; END;
+    out := jsonb_set(out, ARRAY['real', e.value], to_jsonb(COALESCE((r->>'success')::boolean, false)));
+  END LOOP;
+  FOREACH lot IN ARRAY p_lots LOOP
+    BEGIN r := public.get_grn_item_dispatches(lot); EXCEPTION WHEN OTHERS THEN r := NULL; END;
+    IF r IS NULL OR r->>'success' IS DISTINCT FROM 'true' THEN
+      out := jsonb_set(out, '{grn_refused}', to_jsonb((out->>'grn_refused')::int + 1));
+    ELSE
+      FOR x IN SELECT jsonb_array_elements(r#>'{data,dispatches}') LOOP
+        out := jsonb_set(out, ARRAY['grn', x->>'dispatch_id'], COALESCE(x->'can_open', '"absent"'::jsonb));
+      END LOOP;
+    END IF;
+  END LOOP;
+  FOREACH inv IN ARRAY p_invoices LOOP
+    BEGIN r := public.get_invoice_data(inv); EXCEPTION WHEN OTHERS THEN r := NULL; END;
+    IF r IS NULL OR r->>'success' IS DISTINCT FROM 'true' THEN
+      out := jsonb_set(out, '{inv_refused}', to_jsonb((out->>'inv_refused')::int + 1));
+    ELSE
+      FOR x IN SELECT jsonb_path_query(r, '$.**.dispatch ? (exists(@.disp_id))') LOOP
+        out := jsonb_set(out, ARRAY['data', x->>'disp_id'], COALESCE(x->'can_open', '"absent"'::jsonb));
+      END LOOP;
+    END IF;
+    BEGIN r := public.get_invoice_items_detailed(inv); EXCEPTION WHEN OTHERS THEN r := NULL; END;
+    IF r IS NULL OR r->>'success' IS DISTINCT FROM 'true' THEN
+      out := jsonb_set(out, '{inv_refused}', to_jsonb((out->>'inv_refused')::int + 1));
+    ELSE
+      FOR x IN SELECT jsonb_path_query(r, '$.**.dispatch ? (exists(@.disp_id))') LOOP
+        out := jsonb_set(out, ARRAY['det', x->>'disp_id'], COALESCE(x->'can_open', '"absent"'::jsonb));
+      END LOOP;
+    END IF;
+  END LOOP;
+  RETURN out;
+END $$;
+-- Every can_open in the snapshot equals the real answer for that dispatch (true or false, never absent).
+CREATE FUNCTION pg_temp.hd_agree(s jsonb) RETURNS boolean LANGUAGE sql AS $$
+  SELECT NOT EXISTS (SELECT 1 FROM unnest(ARRAY['grn', 'data', 'det']) k, jsonb_each(s->k) e WHERE e.value IS DISTINCT FROM s->'real'->e.key) $$;
+SELECT id AS inv_x1 FROM public.invoice WHERE inv_no = 70001 \gset
+SELECT id AS inv_x3 FROM public.invoice WHERE inv_no = 70003 \gset
+SELECT set_config('request.jwt.claims', :'staff_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT pg_temp.hd_snap(:'disp_ids'::jsonb, ARRAY[:'lot_x'::uuid, :'lot_x2'::uuid, :'lot_x3'::uuid], ARRAY[:'inv_x1'::uuid, :'inv_x3'::uuid]) AS snap_staff \gset
+RESET ROLE;
+SELECT set_config('request.jwt.claims', :'supervisor_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT pg_temp.hd_snap(:'disp_ids'::jsonb, ARRAY[:'lot_x'::uuid, :'lot_x2'::uuid, :'lot_x3'::uuid], ARRAY[:'inv_x1'::uuid, :'inv_x3'::uuid]) AS snap_sup \gset
+RESET ROLE;
+SELECT set_config('request.jwt.claims', :'admin_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT pg_temp.hd_snap(:'disp_ids'::jsonb, ARRAY[:'lot_x'::uuid, :'lot_x2'::uuid, :'lot_x3'::uuid], ARRAY[:'inv_x1'::uuid, :'inv_x3'::uuid]) AS snap_admin \gset
+RESET ROLE;
+SELECT set_config('request.jwt.claims', :'x_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT pg_temp.hd_snap(:'disp_ids'::jsonb, ARRAY[:'lot_x'::uuid, :'lot_x2'::uuid, :'lot_x3'::uuid], ARRAY[:'inv_x1'::uuid, :'inv_x3'::uuid]) AS snap_x \gset
+RESET ROLE;
+SELECT set_config('request.jwt.claims', :'y_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT pg_temp.hd_snap(:'disp_ids'::jsonb, ARRAY[:'lot_x'::uuid, :'lot_x2'::uuid, :'lot_x3'::uuid], ARRAY[:'inv_x1'::uuid, :'inv_x3'::uuid]) AS snap_y \gset
+RESET ROLE;
+SELECT set_config('request.jwt.claims', :'both_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT pg_temp.hd_snap(:'disp_ids'::jsonb, ARRAY[:'lot_x'::uuid, :'lot_x2'::uuid, :'lot_x3'::uuid], ARRAY[:'inv_x1'::uuid, :'inv_x3'::uuid]) AS snap_both \gset
+RESET ROLE;
+
+-- Staff, supervisor, administrator: every dispatch may be opened, the deleted WHD6 included (their get_dispatch_details answers it); all three
+-- answers say so, and every can_open agrees with the real call.
+SELECT pg_temp.hd_assert(bool_and(pg_temp.hd_agree(s)
+    AND s->'real'->>(:'disp_ids'::jsonb->>'WHD1') = 'true' AND s->'real'->>(:'disp_ids'::jsonb->>'WHD6') = 'true'
+    AND (SELECT bool_and(s->'grn'->>(:'disp_ids'::jsonb->>n) = 'true') FROM unnest(ARRAY['WHD1', 'WHD2', 'WHD3', 'WHD4', 'WHD5', 'WHD6']) n)
+    AND s->'data'->>(:'disp_ids'::jsonb->>'WHD1') = 'true' AND s->'det'->>(:'disp_ids'::jsonb->>'WHD1') = 'true'
+    AND (s->>'grn_refused')::int = 0 AND (s->>'inv_refused')::int = 0),
+  'staff, supervisor, administrator: can_open true on every dispatch in the three answers (also the deleted WHD6), as the real call answers')
+FROM (VALUES (:'snap_staff'::jsonb), (:'snap_sup'::jsonb), (:'snap_admin'::jsonb)) v(s);
+-- Account X: Y's dispatches (WHD1, WHD5, and the two with a blank stored name) are false, its own WHD2 is true; the real call agrees.
+SELECT pg_temp.hd_assert(pg_temp.hd_agree(:'snap_x'::jsonb) AND (:'snap_x'::jsonb->>'grn_refused')::int = 0 AND (:'snap_x'::jsonb->>'inv_refused')::int = 0
+  AND :'snap_x'::jsonb->'grn'->>(:'disp_ids'::jsonb->>'WHD1') = 'false' AND :'snap_x'::jsonb->'grn'->>(:'disp_ids'::jsonb->>'WHD5') = 'false'
+  AND :'snap_x'::jsonb->'grn'->>(:'disp_ids'::jsonb->>'WHD3') = 'false' AND :'snap_x'::jsonb->'grn'->>(:'disp_ids'::jsonb->>'WHD4') = 'false'
+  AND :'snap_x'::jsonb->'grn'->>(:'disp_ids'::jsonb->>'WHD2') = 'true'
+  AND :'snap_x'::jsonb->'data'->>(:'disp_ids'::jsonb->>'WHD1') = 'false' AND :'snap_x'::jsonb->'det'->>(:'disp_ids'::jsonb->>'WHD1') = 'false'
+  AND :'snap_x'::jsonb->'real'->>(:'disp_ids'::jsonb->>'WHD1') = 'false' AND :'snap_x'::jsonb->'real'->>(:'disp_ids'::jsonb->>'WHD2') = 'true'
+  AND COALESCE(:'snap_x'::jsonb->'grn'->>(:'disp_ids'::jsonb->>'WHD6'), 'false') = 'false' AND :'snap_x'::jsonb->'real'->>(:'disp_ids'::jsonb->>'WHD6') = 'false',
+  'account X: can_open false on Y''s dispatches and on the deleted one, true on its own, equal to the real call: ' || :'snap_x');
+-- Account holding X and Y: it may open Y's dispatch, so can_open is true in all three answers; the deleted dispatch stays false.
+SELECT pg_temp.hd_assert(pg_temp.hd_agree(:'snap_both'::jsonb) AND (:'snap_both'::jsonb->>'grn_refused')::int = 0 AND (:'snap_both'::jsonb->>'inv_refused')::int = 0
+  AND (SELECT bool_and(:'snap_both'::jsonb->'grn'->>(:'disp_ids'::jsonb->>n) = 'true') FROM unnest(ARRAY['WHD1', 'WHD2', 'WHD3', 'WHD4', 'WHD5']) n)
+  AND :'snap_both'::jsonb->'data'->>(:'disp_ids'::jsonb->>'WHD1') = 'true' AND :'snap_both'::jsonb->'det'->>(:'disp_ids'::jsonb->>'WHD1') = 'true'
+  AND :'snap_both'::jsonb->'real'->>(:'disp_ids'::jsonb->>'WHD1') = 'true' AND :'snap_both'::jsonb->'real'->>(:'disp_ids'::jsonb->>'WHD6') = 'false',
+  'the account holding X and Y: can_open true on Y''s dispatches, equal to the real call: ' || :'snap_both');
+-- Account Y holds Y only: it may open its own dispatch, and it is refused X's lots and X's invoices, so none of the three answers reaches it.
+SELECT pg_temp.hd_assert((:'snap_y'::jsonb->>'grn_refused')::int = 3 AND (:'snap_y'::jsonb->>'inv_refused')::int = 4
+  AND :'snap_y'::jsonb->'real'->>(:'disp_ids'::jsonb->>'WHD1') = 'true' AND :'snap_y'::jsonb->'grn' = '{}'::jsonb
+  AND :'snap_y'::jsonb->'data' = '{}'::jsonb AND :'snap_y'::jsonb->'det' = '{}'::jsonb,
+  'account Y: refused the three lots and the four invoice calls, and may open WHD1: ' || :'snap_y');
+-- A blank stored name: vehicle and note are sent, there is no dispatch_customer_name, and can_open is false for X, true for staff.
+SELECT pg_temp.hd_assert(pg_temp.hd_none(pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD3'), ARRAY['dispatch_customer_name'])
+  AND pg_temp.hd_none(pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD4'), ARRAY['dispatch_customer_name'])
+  AND pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD3')->>'registration' = 'GJ01DD3030' AND pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD3')->>'note' = 'Spaces note'
+  AND pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD4')->>'registration' = 'GJ01DD4040' AND pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD4')->>'note' = 'Blank note'
+  AND (pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD3')->>'can_open')::boolean = false AND (pg_temp.hd_entry(:'x_g2'::jsonb, 'WHD4')->>'can_open')::boolean = false
+  AND (pg_temp.hd_entry(:'staff_g2'::jsonb, 'WHD3')->>'can_open')::boolean = true,
+  'blank stored name: vehicle and note, no dispatch_customer_name, can_open false for X and true for staff');
+-- The helper is not callable by the app roles.
+SELECT pg_temp.hd_assert(NOT has_function_privilege('anon', 'warehouse_security.can_open_dispatch(uuid)', 'EXECUTE')
+  AND NOT has_function_privilege('authenticated', 'warehouse_security.can_open_dispatch(uuid)', 'EXECUTE')
+  AND NOT has_function_privilege('service_role', 'warehouse_security.can_open_dispatch(uuid)', 'EXECUTE'),
+  'warehouse_security.can_open_dispatch is not granted to anon, authenticated or service_role');
 ROLLBACK;
 \echo 'Customer answers hide the other customer''s details checks passed.'
