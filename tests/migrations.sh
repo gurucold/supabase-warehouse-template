@@ -577,7 +577,7 @@ test_files=(
   "$ROOT/tests/orders_list_135.sql"
   "$ROOT/tests/sensor_hourly_136.sql"
   "$ROOT/tests/sensor_record_keeping_185.sql" "$ROOT/tests/sensor_stretches_186.sql" "$ROOT/tests/temperature_report_187.sql"
-  "$ROOT/tests/rls_wrapped_137.sql" "$ROOT/tests/customer_rpc_deleted_137.sql" "$ROOT/tests/customer_answers_hide_other_customer_details.sql" "$ROOT/tests/list_clamps_138.sql"
+  "$ROOT/tests/rls_wrapped_137.sql" "$ROOT/tests/customer_rpc_deleted_137.sql" "$ROOT/tests/customer_answers_hide_other_customer_details.sql" "$ROOT/tests/reports_count_dispatches_by_grn_customer.sql" "$ROOT/tests/list_clamps_138.sql"
   "$ROOT/tests/invoice_date_rules_182_184.sql"
   "$ROOT/tests/import_past_years_180.sql" "$ROOT/tests/import_other_customer_dispatch_lines.sql" "$ROOT/tests/grn_range_print_186.sql" "$ROOT/tests/dues_and_form_agree_187_188.sql" "$ROOT/tests/item_rate_pick_agreement.sql"
   "$ROOT/tests/dispatch_range_print_189.sql" "$ROOT/tests/invoice_number_taken_190.sql"
