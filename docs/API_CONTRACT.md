@@ -1690,6 +1690,10 @@ Items the server refused wait here for a supervisor or administrator; nothing in
   each line's `grn_details` of `get_dispatch_details` carries `customer_id` next to `customer_name`, for every caller (a customer account
   gets the owner's id and name and nothing else that migration 260 hides). A line whose
   GRN customer differs from the dispatch's `customer_id` is goods of another customer; compare ids, never names.
+- WH-541 (migration 263): each `data.dispatches[]` entry of `get_grn_item_dispatches(p_grn_item_id)` whose dispatch is for a customer other
+  than the GRN's carries `dispatch_customer_name` (the name as the dispatch holds it). An entry of the GRN's own customer does not have the
+  key (nor does one with a blank stored name): the key present is the sign to show it. Every caller who may read the lot gets it; a customer
+  account is still not sent `registration` or `note` of such a dispatch (migration 260). `customer_name` stays on every entry, as before.
 
 ### GRN and dispatch details: a deleted participant (migration "deleted participant flag", WH-493)
 
