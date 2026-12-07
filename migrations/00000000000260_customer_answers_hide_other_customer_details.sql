@@ -14,8 +14,9 @@
 -- 3. The same rule in the other customer answers that carry such a line: get_customer_dispatch_list (items[].grn_qty) and
 --    get_customer_dispatch_activity (items[].orig_qty) on Y's dispatches, and get_order_change_log (dispatch_created
 --    grn_items[].grn_qty and grn_quantity) on a dispatch made from Y's order, leave out what X received.
--- The keys are left out of the answer, not sent as null. Patched by text with a marker count. No role, table, column, grant, owner,
--- search_path or volatility changes.
+-- The keys are left out of the answer, not sent as null. Patched by text with a marker count; a function that already carries this
+-- change (its 'Migration 260 (WH-539)' comment, or 'WH-544' on get_grn_item_dispatches) is left alone, so a second run changes nothing.
+-- No role, table, column, grant, owner, search_path or volatility changes.
 
 DROP FUNCTION IF EXISTS pg_temp.patch_function(regprocedure, text[], text[]);
 CREATE FUNCTION pg_temp.patch_function(p_function regprocedure, p_old text[], p_new text[]) RETURNS void
@@ -25,6 +26,11 @@ DECLARE
   v_count integer;
   i integer;
 BEGIN
+  IF position('Migration 260 (WH-539)' IN v_def) > 0
+     OR (p_function = 'public.get_grn_item_dispatches(uuid)'::regprocedure
+         AND position('WH-544' IN v_def) > 0) THEN
+    RETURN;  -- Already patched (or superseded by migration 264 on get_grn_item_dispatches).
+  END IF;
   IF array_length(p_old, 1) IS DISTINCT FROM array_length(p_new, 1) THEN
     RAISE EXCEPTION '%: the marker list and the replacement list differ in length', p_function;
   END IF;
