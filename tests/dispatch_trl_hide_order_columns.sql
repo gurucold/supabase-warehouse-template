@@ -146,8 +146,8 @@ SELECT id AS lot_x FROM public.goodsreceived_trl WHERE gr_id = :'grn_x'::uuid \g
 
 SELECT public.get_or_create_cart(:'cust_x'::uuid) AS cart_x \gset
 SELECT pg_temp.doh_assert(public.add_item_to_order(:'cart_x'::uuid, :'lot_x'::uuid, 20)->>'success' = 'true', 'X orders 20 bags');
-SELECT id AS order_item_x FROM public.order_items WHERE order_id = :'cart_x'::uuid AND grn_items_id = :'lot_x'::uuid \gset
 RESET ROLE;
+SELECT id AS order_item_x FROM public.order_items WHERE order_id = :'cart_x'::uuid AND grn_items_id = :'lot_x'::uuid \gset
 
 -- 4. Staff creates a direct dispatch made for Y taking 10 bags of X's lot via the real RPC.
 SELECT set_config('request.jwt.claims', :'staff_claims', true);
