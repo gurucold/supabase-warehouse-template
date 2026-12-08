@@ -502,9 +502,14 @@ mig_260=$(resolve_one_migration customer_answers_hide_other_customer_details)
 mig_266=$(resolve_one_migration reports_count_dispatches_by_grn_customer)
 mig_267=$(resolve_one_migration dispatch_trl_hide_order_columns)
 mig_268=$(resolve_one_migration cross_customer_dispatch_order_bookkeeping)
+mig_269=$(resolve_one_migration money_marks_for_dispatch_grn_customer)
+mig_270=$(resolve_one_migration customer_answers_say_can_open_grn_and_dispatch)
+mig_271=$(resolve_one_migration customer_dispatch_list_items_carry_grn_id)
 funcs_260="'public.get_dispatch_details(uuid)','public.get_grn_item_dispatches(uuid)','public.get_customer_dispatch_list(uuid,integer,integer,boolean)','public.get_customer_dispatch_activity(uuid,date,date)','public.get_order_change_log(uuid,uuid,timestamp with time zone,timestamp with time zone,uuid,text,integer,integer)'"
 funcs_266="'public.get_customer_activity_detail(uuid,date,date)','public.get_all_customer_activity_summary(date,date)','public.get_customer_stock_summary(uuid)'"
 funcs_268="'warehouse_security.restore_to_order(uuid,uuid,uuid,uuid,uuid,integer,uuid)','public.delete_dispatch_with_order_cleanup(uuid,uuid)'"
+funcs_269="'warehouse_sync.log_change()'"
+funcs_270="'warehouse_security.can_open_grn(uuid)'"
 snapshot_functiondefs() {
   local db="$1" funcs="$2"
   mig_psql -d "$db" -At -c "SELECT f || E'\n' || pg_get_functiondef(f::regprocedure) || E'\n--END-FN--' FROM unnest(ARRAY[$funcs]) AS f ORDER BY f COLLATE \"C\""
@@ -608,7 +613,7 @@ test_files=(
   "$ROOT/tests/orders_list_135.sql"
   "$ROOT/tests/sensor_hourly_136.sql"
   "$ROOT/tests/sensor_record_keeping_185.sql" "$ROOT/tests/sensor_stretches_186.sql" "$ROOT/tests/temperature_report_187.sql"
-  "$ROOT/tests/rls_wrapped_137.sql" "$ROOT/tests/customer_rpc_deleted_137.sql" "$ROOT/tests/customer_answers_hide_other_customer_details.sql" "$ROOT/tests/reports_count_dispatches_by_grn_customer.sql" "$ROOT/tests/dispatch_trl_hide_order_columns.sql" "$ROOT/tests/cross_customer_dispatch_order_bookkeeping.sql" "$ROOT/tests/list_clamps_138.sql"
+  "$ROOT/tests/rls_wrapped_137.sql" "$ROOT/tests/customer_rpc_deleted_137.sql" "$ROOT/tests/customer_answers_hide_other_customer_details.sql" "$ROOT/tests/reports_count_dispatches_by_grn_customer.sql" "$ROOT/tests/dispatch_trl_hide_order_columns.sql" "$ROOT/tests/cross_customer_dispatch_order_bookkeeping.sql" "$ROOT/tests/money_marks_for_dispatch_grn_customer.sql" "$ROOT/tests/customer_answers_say_can_open_grn_and_dispatch.sql" "$ROOT/tests/list_clamps_138.sql"
   "$ROOT/tests/invoice_date_rules_182_184.sql"
   "$ROOT/tests/import_past_years_180.sql" "$ROOT/tests/import_other_customer_dispatch_lines.sql" "$ROOT/tests/grn_range_print_186.sql" "$ROOT/tests/dues_and_form_agree_187_188.sql" "$ROOT/tests/item_rate_pick_agreement.sql"
   "$ROOT/tests/dispatch_range_print_189.sql" "$ROOT/tests/invoice_number_taken_190.sql"
@@ -634,12 +639,16 @@ done
 third=$(plan_of "$ROOT" | mig_psql 2>&1) || { echo "$third" | tail -20 >&2; echo 'The ledger pass after the storage policies failed.' >&2; exit 1; }
 [[ "$third" == *'Already applied: 00000000000000_baseline.sql'* && "$third" != *'Applying:'* ]] || { echo "The ledger pass after the storage policies must skip every file: $third" >&2; exit 1; }
 
-# WH-550 / WH-555: on the fully migrated database (including WH-544 on get_grn_item_dispatches), rerunning the batch patch/grant
-# migrations directly with ON_ERROR_STOP=1 succeeds and leaves every patched function definition and dispatch_trl grant unchanged.
+# WH-550 / WH-555 / WH-548 / WH-551: on the fully migrated database (including WH-544 on get_grn_item_dispatches), rerunning the batch patch/grant
+# migrations directly with ON_ERROR_STOP=1 succeeds and leaves every patched function definition and grant unchanged.
 [[ "$(mig_psql -At -c "SELECT position('WH-544' IN pg_get_functiondef('public.get_grn_item_dispatches(uuid)'::regprocedure)) > 0")" == t ]] \
   || { echo 'get_grn_item_dispatches did not hold the WH-544 patch before rerun.' >&2; exit 1; }
 [[ "$(mig_psql -At -c "SELECT position('WH-555' IN pg_get_functiondef('warehouse_security.restore_to_order(uuid,uuid,uuid,uuid,uuid,integer,uuid)'::regprocedure)) > 0 AND position('WH-555' IN pg_get_functiondef('public.delete_dispatch_with_order_cleanup(uuid,uuid)'::regprocedure)) > 0")" == t ]] \
   || { echo 'restore_to_order or delete_dispatch_with_order_cleanup did not hold the WH-555 patch before rerun.' >&2; exit 1; }
+[[ "$(mig_psql -At -c "SELECT position('WH-548' IN pg_get_functiondef('warehouse_sync.log_change()'::regprocedure)) > 0")" == t ]] \
+  || { echo 'warehouse_sync.log_change did not hold the WH-548 patch before rerun.' >&2; exit 1; }
+[[ "$(mig_psql -At -c "SELECT bool_and(position('WH-551' IN pg_get_functiondef(f::regprocedure)) > 0) FROM unnest(ARRAY['public.get_customer_activity_detail(uuid,date,date)','public.get_dispatch_details(uuid)','public.get_customer_dispatch_list(uuid,integer,integer,boolean)','public.get_customer_dispatch_activity(uuid,date,date)']) f")" == t ]] \
+  || { echo 'one or more WH-551 RPCs did not hold the WH-551 patch before rerun.' >&2; exit 1; }
 snapshot_dispatch_trl_grants() {
   mig_psql -At -c "SELECT concat_ws('|',
     has_table_privilege('authenticated', 'public.dispatch_trl', 'SELECT'),
@@ -650,19 +659,30 @@ snapshot_dispatch_trl_grants() {
      WHERE attrelid = 'public.dispatch_trl'::regclass AND attnum > 0 AND NOT attisdropped
        AND has_column_privilege('authenticated', 'public.dispatch_trl', attname, 'SELECT')))"
 }
-snapshot_functiondefs postgres "$funcs_260,$funcs_266,$funcs_268" > "$rerun_dir/latest_before.txt"
+snapshot_can_open_grn_grants() {
+  mig_psql -At -c "SELECT concat_ws('|',
+    has_function_privilege('public', 'warehouse_security.can_open_grn(uuid)', 'EXECUTE'),
+    has_function_privilege('anon', 'warehouse_security.can_open_grn(uuid)', 'EXECUTE'),
+    has_function_privilege('authenticated', 'warehouse_security.can_open_grn(uuid)', 'EXECUTE'),
+    has_function_privilege('service_role', 'warehouse_security.can_open_grn(uuid)', 'EXECUTE'))"
+}
+snapshot_functiondefs postgres "$funcs_260,$funcs_266,$funcs_268,$funcs_269,$funcs_270" > "$rerun_dir/latest_before.txt"
 grants_before=$(snapshot_dispatch_trl_grants)
-for mig_file in "$mig_260" "$mig_266" "$mig_267" "$mig_268"; do
+can_open_grants_before=$(snapshot_can_open_grn_grants)
+for mig_file in "$mig_260" "$mig_266" "$mig_267" "$mig_268" "$mig_269" "$mig_270" "$mig_271"; do
   if ! rerun_err=$(mig_psql < "$mig_file" 2>&1 >/dev/null); then
     echo "Idempotent rerun of $(basename "$mig_file") failed: $rerun_err" >&2; exit 1
   fi
 done
-snapshot_functiondefs postgres "$funcs_260,$funcs_266,$funcs_268" > "$rerun_dir/latest_after.txt"
+snapshot_functiondefs postgres "$funcs_260,$funcs_266,$funcs_268,$funcs_269,$funcs_270" > "$rerun_dir/latest_after.txt"
 grants_after=$(snapshot_dispatch_trl_grants)
+can_open_grants_after=$(snapshot_can_open_grn_grants)
 diff -u "$rerun_dir/latest_before.txt" "$rerun_dir/latest_after.txt" || { echo 'Post-latest idempotent rerun changed a function definition.' >&2; exit 1; }
 [[ "$grants_before" == 'f|f|t|disp_id,disp_qty,gr_id,gr_trl_id,id,source_type' && "$grants_after" == "$grants_before" ]] \
   || { echo "Post-latest idempotent rerun changed dispatch_trl grants: $grants_before -> $grants_after" >&2; exit 1; }
-echo "Idempotent reruns of $(basename "$mig_260"), $(basename "$mig_266"), $(basename "$mig_267") and $(basename "$mig_268") passed."
+[[ "$can_open_grants_before" == 'f|f|f|f' && "$can_open_grants_after" == "$can_open_grants_before" ]] \
+  || { echo "Post-latest idempotent rerun changed can_open_grn grants: $can_open_grants_before -> $can_open_grants_after" >&2; exit 1; }
+echo "Idempotent reruns of $(basename "$mig_260"), $(basename "$mig_266"), $(basename "$mig_267"), $(basename "$mig_268"), $(basename "$mig_269"), $(basename "$mig_270") and $(basename "$mig_271") passed."
 
 
 # Migration 123's guard (the block between the GUARD-BEGIN and GUARD-END lines of its file) refuses while a table to be dropped holds a
