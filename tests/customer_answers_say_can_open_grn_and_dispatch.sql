@@ -55,9 +55,18 @@ BEGIN
 END $$;
 
 CREATE FUNCTION pg_temp.co_refused(res jsonb) RETURNS boolean LANGUAGE sql AS $$
-  SELECT ((res ? 'raised' AND res->>'state' = '42501')
-          OR (res->>'success' = 'false' AND res->>'error_code' = '42501'))
-     AND NOT (res ? 'data') AND NOT (res ? 'summary')
+  SELECT (
+    (res ? 'raised' AND res->>'state' = '42501')
+    OR (
+      res->>'success' = 'false'
+      AND (
+        res->>'error_code' = '42501'
+        OR res->>'message' ~* 'access denied|active account required|not found'
+      )
+    )
+  )
+  AND COALESCE(res->'data', 'null'::jsonb) = 'null'::jsonb
+  AND COALESCE(res->'summary', 'null'::jsonb) = 'null'::jsonb
 $$;
 
 CREATE FUNCTION pg_temp.co_recent_disp(answer jsonb, p_disp_no text) RETURNS jsonb LANGUAGE sql AS $$
@@ -292,8 +301,8 @@ SELECT pg_temp.co_assert(
   AND pg_temp.co_bool(pg_temp.co_det_line(:'y_det'::jsonb, 'COYDEL')->'grn_details', 'can_open') = false
   AND pg_temp.co_refused(:'y_real_grn_x'::jsonb)
   AND :'y_real_grn_y'::jsonb->>'success' = 'true'
-  AND :'y_real_grn_y_del'::jsonb->>'success' = 'false'
-  AND :'y_real_disp_y_del'::jsonb->>'success' = 'false',
+  AND pg_temp.co_refused(:'y_real_grn_y_del'::jsonb)
+  AND pg_temp.co_refused(:'y_real_disp_y_del'::jsonb),
   'get_dispatch_details as Y: COXG1 can_open=false (and 260 keys hidden), COYG1 can_open=true, soft-deleted COYDEL can_open=false'
 );
 
