@@ -1723,6 +1723,11 @@ Items the server refused wait here for a supervisor or administrator; nothing in
   fallback `OPEN` order lookup, new `OPEN` order creation, and fallback `grns_customer_name`; `delete_dispatch_with_order_cleanup` passes
   `gr.customer_id`; and `update_dispatch_smart` restores and consumes against `gr.customer_id`'s `OPEN` order and guards source-order
   reopening by GRN customer ownership.
+- WH-548 (migration 269): a change on `public.dispatch` or `public.dispatch_trl` also emits a `'money'` stale mark in
+  `warehouse_sync.change_log` for the customer of each line's GRN (`goodsreceived.customer_id`), in addition to the dispatch's
+  customer, so a customer account (and an administrator's kept row for that customer) refreshes kept rent-not-yet-billed figures when a
+  dispatch carrying its lot for another customer changes (for example its `disp_date` or `deleted_at`). Feed format stays `8`; no RPC
+  signature or response shape changes.
 
 ### GRN and dispatch details: a deleted participant (migration "deleted participant flag", WH-493)
 
