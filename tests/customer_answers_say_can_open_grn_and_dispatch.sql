@@ -360,6 +360,84 @@ SELECT pg_temp.co_assert(
   'get_customer_dispatch_list as staff and admin: COXG1, COYG1, and COYDEL all true'
 );
 
+-- 6b. WH-563 (topic migration "customer dispatch list items carry grn id"): dispatches[].items[].grn_id is the id of the line's GRN.
+-- The app links the GRN cell only when can_open_grn is true; the id itself is also sent on a line the caller may not open.
+CREATE FUNCTION pg_temp.co_list_items_missing_grn_id(answer jsonb) RETURNS integer LANGUAGE sql AS $$
+  SELECT count(*)::integer
+    FROM jsonb_path_query(answer, '$.data.dispatches[*].items[*]') AS i
+   WHERE jsonb_typeof(i->'grn_id') IS DISTINCT FROM 'string'
+$$;
+CREATE FUNCTION pg_temp.co_list_items_wrong_grn_id(answer jsonb) RETURNS integer LANGUAGE sql AS $$
+  SELECT count(*)::integer
+    FROM jsonb_path_query(answer, '$.data.dispatches[*].items[*]') AS i
+    LEFT JOIN public.goodsreceived g ON g.id::text = i->>'grn_id'
+   WHERE g.gr_no IS DISTINCT FROM i->>'gr_no'
+$$;
+
+SELECT pg_temp.co_assert(
+  pg_temp.co_list_item(:'y_list'::jsonb, 'COYG1')->>'grn_id' = :'grn_y_live'
+  AND pg_temp.co_bool(pg_temp.co_list_item(:'y_list'::jsonb, 'COYG1'), 'can_open_grn') = true,
+  'get_customer_dispatch_list as Y: own live line COYG1 carries grn_id = the GRN id, can_open_grn true'
+);
+SELECT pg_temp.co_assert(
+  pg_temp.co_list_item(:'y_list'::jsonb, 'COXG1')->>'grn_id' = :'grn_x_live'
+  AND pg_temp.co_bool(pg_temp.co_list_item(:'y_list'::jsonb, 'COXG1'), 'can_open_grn') = false,
+  'get_customer_dispatch_list as Y: another customer''s line COXG1 carries that GRN''s id with can_open_grn false'
+);
+SELECT pg_temp.co_assert(
+  pg_temp.co_list_item(:'y_list'::jsonb, 'COYDEL')->>'grn_id' = :'grn_y_del'
+  AND pg_temp.co_bool(pg_temp.co_list_item(:'y_list'::jsonb, 'COYDEL'), 'can_open_grn') = false,
+  'get_customer_dispatch_list as Y: deleted GRN line COYDEL carries its grn_id, can_open_grn false'
+);
+SELECT pg_temp.co_assert(
+  pg_temp.co_list_item(:'both_list'::jsonb, 'COXG1')->>'grn_id'  = :'grn_x_live'
+  AND pg_temp.co_list_item(:'both_list'::jsonb, 'COYG1')->>'grn_id'  = :'grn_y_live'
+  AND pg_temp.co_list_item(:'both_list'::jsonb, 'COYDEL')->>'grn_id' = :'grn_y_del',
+  'get_customer_dispatch_list as X+Y account: grn_id is the GRN id on COXG1, COYG1 and COYDEL'
+);
+SELECT pg_temp.co_assert(
+  pg_temp.co_list_item(:'staff_list'::jsonb, 'COXG1')->>'grn_id'  = :'grn_x_live'
+  AND pg_temp.co_list_item(:'staff_list'::jsonb, 'COYG1')->>'grn_id'  = :'grn_y_live'
+  AND pg_temp.co_list_item(:'staff_list'::jsonb, 'COYDEL')->>'grn_id' = :'grn_y_del'
+  AND pg_temp.co_list_item(:'admin_list'::jsonb, 'COXG1')->>'grn_id'  = :'grn_x_live'
+  AND pg_temp.co_list_item(:'admin_list'::jsonb, 'COYG1')->>'grn_id'  = :'grn_y_live'
+  AND pg_temp.co_list_item(:'admin_list'::jsonb, 'COYDEL')->>'grn_id' = :'grn_y_del',
+  'get_customer_dispatch_list as staff and admin: grn_id is the GRN id on COXG1, COYG1 and COYDEL'
+);
+SELECT pg_temp.co_assert(
+  pg_temp.co_list_items_missing_grn_id(:'y_list'::jsonb) = 0
+  AND pg_temp.co_list_items_missing_grn_id(:'both_list'::jsonb) = 0
+  AND pg_temp.co_list_items_missing_grn_id(:'staff_list'::jsonb) = 0
+  AND pg_temp.co_list_items_missing_grn_id(:'admin_list'::jsonb) = 0
+  AND pg_temp.co_list_items_wrong_grn_id(:'y_list'::jsonb) = 0
+  AND pg_temp.co_list_items_wrong_grn_id(:'both_list'::jsonb) = 0
+  AND pg_temp.co_list_items_wrong_grn_id(:'staff_list'::jsonb) = 0
+  AND pg_temp.co_list_items_wrong_grn_id(:'admin_list'::jsonb) = 0
+  AND jsonb_array_length(jsonb_path_query_array(:'y_list'::jsonb, '$.data.dispatches[*].items[*]')) = 3,
+  'get_customer_dispatch_list: every item (3 for Y) has a grn_id string equal to the id of the GRN named by its gr_no'
+);
+SELECT pg_temp.co_assert(
+  pg_temp.co_list_item(:'y_list'::jsonb, 'COYG1') ?& ARRAY['gr_no', 'grn_item_id', 'can_open_grn', 'grn_id', 'grn_qty']
+  AND NOT (pg_temp.co_list_item(:'y_list'::jsonb, 'COXG1') ? 'grn_qty')
+  AND pg_temp.co_list_item(:'y_list'::jsonb, 'COXG1') ?& ARRAY['gr_no', 'grn_item_id', 'can_open_grn', 'grn_id'],
+  'get_customer_dispatch_list: grn_id sits beside gr_no, grn_item_id and can_open_grn; grn_qty still hidden on X''s line only'
+);
+-- Signature and grants: same argument types, jsonb result, one overload, and the same execute grants as the sibling answer
+-- get_customer_dispatch_activity (customer-callable list RPC; the grant set is not changed by WH-563).
+SELECT pg_temp.co_assert(
+  (SELECT count(*) FROM pg_proc WHERE proname = 'get_customer_dispatch_list' AND pronamespace = 'public'::regnamespace) = 1
+  AND (SELECT p.prorettype = 'jsonb'::regtype
+              AND p.proargtypes::oid[] = ARRAY['uuid'::regtype::oid, 'integer'::regtype::oid, 'integer'::regtype::oid, 'boolean'::regtype::oid]
+         FROM pg_proc p WHERE p.oid = 'public.get_customer_dispatch_list(uuid, integer, integer, boolean)'::regprocedure)
+  AND (SELECT p.prosecdef FROM pg_proc p WHERE p.oid = 'public.get_customer_dispatch_list(uuid, integer, integer, boolean)'::regprocedure)
+      = (SELECT p.prosecdef FROM pg_proc p WHERE p.oid = 'public.get_customer_dispatch_activity(uuid, date, date)'::regprocedure)
+  AND (SELECT array_agg(has_function_privilege(r, 'public.get_customer_dispatch_list(uuid, integer, integer, boolean)', 'EXECUTE') ORDER BY r)
+         FROM unnest(ARRAY['public', 'anon', 'authenticated', 'service_role']) r)
+      = (SELECT array_agg(has_function_privilege(r, 'public.get_customer_dispatch_activity(uuid, date, date)', 'EXECUTE') ORDER BY r)
+           FROM unnest(ARRAY['public', 'anon', 'authenticated', 'service_role']) r),
+  'get_customer_dispatch_list keeps its (uuid, integer, integer, boolean) -> jsonb signature and the grants of its sibling answers'
+);
+
 -- 7. Assertions: get_customer_dispatch_activity dispatches[].items[].can_open_grn (survives migration 260 key subtraction)
 SELECT pg_temp.co_assert(
   :'y_act'::jsonb->'summary' IS NOT NULL

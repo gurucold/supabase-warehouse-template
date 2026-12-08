@@ -504,6 +504,7 @@ mig_267=$(resolve_one_migration dispatch_trl_hide_order_columns)
 mig_268=$(resolve_one_migration cross_customer_dispatch_order_bookkeeping)
 mig_269=$(resolve_one_migration money_marks_for_dispatch_grn_customer)
 mig_270=$(resolve_one_migration customer_answers_say_can_open_grn_and_dispatch)
+mig_271=$(resolve_one_migration customer_dispatch_list_items_carry_grn_id)
 funcs_260="'public.get_dispatch_details(uuid)','public.get_grn_item_dispatches(uuid)','public.get_customer_dispatch_list(uuid,integer,integer,boolean)','public.get_customer_dispatch_activity(uuid,date,date)','public.get_order_change_log(uuid,uuid,timestamp with time zone,timestamp with time zone,uuid,text,integer,integer)'"
 funcs_266="'public.get_customer_activity_detail(uuid,date,date)','public.get_all_customer_activity_summary(date,date)','public.get_customer_stock_summary(uuid)'"
 funcs_268="'warehouse_security.restore_to_order(uuid,uuid,uuid,uuid,uuid,integer,uuid)','public.delete_dispatch_with_order_cleanup(uuid,uuid)'"
@@ -668,7 +669,7 @@ snapshot_can_open_grn_grants() {
 snapshot_functiondefs postgres "$funcs_260,$funcs_266,$funcs_268,$funcs_269,$funcs_270" > "$rerun_dir/latest_before.txt"
 grants_before=$(snapshot_dispatch_trl_grants)
 can_open_grants_before=$(snapshot_can_open_grn_grants)
-for mig_file in "$mig_260" "$mig_266" "$mig_267" "$mig_268" "$mig_269" "$mig_270"; do
+for mig_file in "$mig_260" "$mig_266" "$mig_267" "$mig_268" "$mig_269" "$mig_270" "$mig_271"; do
   if ! rerun_err=$(mig_psql < "$mig_file" 2>&1 >/dev/null); then
     echo "Idempotent rerun of $(basename "$mig_file") failed: $rerun_err" >&2; exit 1
   fi
@@ -681,7 +682,7 @@ diff -u "$rerun_dir/latest_before.txt" "$rerun_dir/latest_after.txt" || { echo '
   || { echo "Post-latest idempotent rerun changed dispatch_trl grants: $grants_before -> $grants_after" >&2; exit 1; }
 [[ "$can_open_grants_before" == 'f|f|f|f' && "$can_open_grants_after" == "$can_open_grants_before" ]] \
   || { echo "Post-latest idempotent rerun changed can_open_grn grants: $can_open_grants_before -> $can_open_grants_after" >&2; exit 1; }
-echo "Idempotent reruns of $(basename "$mig_260"), $(basename "$mig_266"), $(basename "$mig_267"), $(basename "$mig_268"), $(basename "$mig_269") and $(basename "$mig_270") passed."
+echo "Idempotent reruns of $(basename "$mig_260"), $(basename "$mig_266"), $(basename "$mig_267"), $(basename "$mig_268"), $(basename "$mig_269"), $(basename "$mig_270") and $(basename "$mig_271") passed."
 
 
 # Migration 123's guard (the block between the GUARD-BEGIN and GUARD-END lines of its file) refuses while a table to be dropped holds a
