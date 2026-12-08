@@ -1728,6 +1728,13 @@ Items the server refused wait here for a supervisor or administrator; nothing in
   customer, so a customer account (and an administrator's kept row for that customer) refreshes kept rent-not-yet-billed figures when a
   dispatch carrying its lot for another customer changes (for example its `disp_date` or `deleted_at`). Feed format stays `8`; no RPC
   signature or response shape changes.
+- WH-551 (migration 270): `warehouse_security.can_open_grn(p_grn_id uuid)` (no role
+  grant, mirrors `warehouse_security.can_open_dispatch`) returns `true` for administrators, supervisors and staff on any existing GRN,
+  and for a customer account on a non-deleted GRN of a customer it holds (`warehouse_security.owns_customer`); `false` otherwise. Added
+  fields (kept through migration 260's key subtraction; signatures, grants and callers unchanged): `get_customer_activity_detail`
+  `recent_dispatches[].can_open` (boolean via `can_open_dispatch`), `get_dispatch_details` `items[].grn_details.can_open` (boolean via
+  `can_open_grn`), `get_customer_dispatch_list` `items[].can_open_grn` (boolean via `can_open_grn`), and
+  `get_customer_dispatch_activity` `dispatches[].items[].can_open_grn` (boolean via `can_open_grn`). An older backend lacks these keys.
 
 ### GRN and dispatch details: a deleted participant (migration "deleted participant flag", WH-493)
 
