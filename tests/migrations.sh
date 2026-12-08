@@ -492,6 +492,37 @@ if refused=$(plan_of "$ROOT" | seed_psql seed_clash 2>&1); then echo 'A database
 mig_psql -c 'DROP DATABASE seed_clash WITH (FORCE)' >/dev/null
 echo 'The seed loads with its counts; with clashing names the plan refuses at migration 117 and changes nothing.'
 
+# WH-550: topic migrations resolve to a single file and rerun idempotently (no error, byte-for-byte identical definitions and grants).
+resolve_one_migration() {
+  local matches=("$ROOT"/migrations/*_"$1".sql)
+  [[ ${#matches[@]} -eq 1 && -f "${matches[0]}" ]] || { echo "Expected exactly one migration matching *_${1}.sql" >&2; exit 1; }
+  printf '%s\n' "${matches[0]}"
+}
+mig_260=$(resolve_one_migration customer_answers_hide_other_customer_details)
+mig_266=$(resolve_one_migration reports_count_dispatches_by_grn_customer)
+mig_267=$(resolve_one_migration dispatch_trl_hide_order_columns)
+mig_268=$(resolve_one_migration cross_customer_dispatch_order_bookkeeping)
+funcs_260="'public.get_dispatch_details(uuid)','public.get_grn_item_dispatches(uuid)','public.get_customer_dispatch_list(uuid,integer,integer,boolean)','public.get_customer_dispatch_activity(uuid,date,date)','public.get_order_change_log(uuid,uuid,timestamp with time zone,timestamp with time zone,uuid,text,integer,integer)'"
+funcs_266="'public.get_customer_activity_detail(uuid,date,date)','public.get_all_customer_activity_summary(date,date)','public.get_customer_stock_summary(uuid)'"
+funcs_268="'warehouse_security.restore_to_order(uuid,uuid,uuid,uuid,uuid,integer,uuid)','public.delete_dispatch_with_order_cleanup(uuid,uuid)'"
+snapshot_functiondefs() {
+  local db="$1" funcs="$2"
+  mig_psql -d "$db" -At -c "SELECT f || E'\n' || pg_get_functiondef(f::regprocedure) || E'\n--END-FN--' FROM unnest(ARRAY[$funcs]) AS f ORDER BY f COLLATE \"C\""
+}
+make_temp_dir rerun; rerun_dir=$REPLY
+# Pre-264 check for customer_answers_hide_other_customer_details: right after itself, get_grn_item_dispatches still carries 'Migration 260 (WH-539)'.
+make_probe rerun260_probe "$(basename "$mig_260")"
+[[ "$(mig_psql -d rerun260_probe -At -c "SELECT position('Migration 260 (WH-539)' IN pg_get_functiondef('public.get_grn_item_dispatches(uuid)'::regprocedure)) > 0 AND position('WH-544' IN pg_get_functiondef('public.get_grn_item_dispatches(uuid)'::regprocedure)) = 0")" == t ]] \
+  || { echo 'rerun260_probe get_grn_item_dispatches did not hold the pre-264 patch.' >&2; exit 1; }
+snapshot_functiondefs rerun260_probe "$funcs_260" > "$rerun_dir/pre264_before.txt"
+if ! rerun_err=$(mig_psql -d rerun260_probe < "$mig_260" 2>&1 >/dev/null); then
+  echo "Pre-264 idempotent rerun of $(basename "$mig_260") failed: $rerun_err" >&2; exit 1
+fi
+snapshot_functiondefs rerun260_probe "$funcs_260" > "$rerun_dir/pre264_after.txt"
+diff -u "$rerun_dir/pre264_before.txt" "$rerun_dir/pre264_after.txt" || { echo "Pre-264 rerun of $(basename "$mig_260") changed function definitions." >&2; exit 1; }
+mig_psql -c 'DROP DATABASE rerun260_probe WITH (FORCE)' >/dev/null
+echo "Pre-264 idempotent rerun of $(basename "$mig_260") passed."
+
 # Storage 1.80.2 guards storage.objects and storage.buckets with a statement trigger that refuses every DELETE unless
 # storage.allow_delete_query is 'true', also a DELETE that row-level security would leave with 0 rows. The SQL suites below delete
 # as staff to prove that the policies hide the rows, so the setting is on for them (database level of this disposable database
@@ -577,9 +608,9 @@ test_files=(
   "$ROOT/tests/orders_list_135.sql"
   "$ROOT/tests/sensor_hourly_136.sql"
   "$ROOT/tests/sensor_record_keeping_185.sql" "$ROOT/tests/sensor_stretches_186.sql" "$ROOT/tests/temperature_report_187.sql"
-  "$ROOT/tests/rls_wrapped_137.sql" "$ROOT/tests/customer_rpc_deleted_137.sql" "$ROOT/tests/list_clamps_138.sql"
+  "$ROOT/tests/rls_wrapped_137.sql" "$ROOT/tests/customer_rpc_deleted_137.sql" "$ROOT/tests/customer_answers_hide_other_customer_details.sql" "$ROOT/tests/reports_count_dispatches_by_grn_customer.sql" "$ROOT/tests/dispatch_trl_hide_order_columns.sql" "$ROOT/tests/cross_customer_dispatch_order_bookkeeping.sql" "$ROOT/tests/list_clamps_138.sql"
   "$ROOT/tests/invoice_date_rules_182_184.sql"
-  "$ROOT/tests/import_past_years_180.sql" "$ROOT/tests/grn_range_print_186.sql" "$ROOT/tests/dues_and_form_agree_187_188.sql" "$ROOT/tests/item_rate_pick_agreement.sql"
+  "$ROOT/tests/import_past_years_180.sql" "$ROOT/tests/import_other_customer_dispatch_lines.sql" "$ROOT/tests/grn_range_print_186.sql" "$ROOT/tests/dues_and_form_agree_187_188.sql" "$ROOT/tests/item_rate_pick_agreement.sql"
   "$ROOT/tests/dispatch_range_print_189.sql" "$ROOT/tests/invoice_number_taken_190.sql"
   "$ROOT/tests/grn_items_invoice_filter_202.sql" "$ROOT/tests/grn_invoice_state_once_198.sql" "$ROOT/tests/bills_need_gst_details.sql"
   "$ROOT/tests/accountant_pack.sql"
@@ -602,6 +633,36 @@ done
 # With the storage policies in place (configure-storage.sql ran above), the plan is still a no-op: nothing in it drops or rewrites them.
 third=$(plan_of "$ROOT" | mig_psql 2>&1) || { echo "$third" | tail -20 >&2; echo 'The ledger pass after the storage policies failed.' >&2; exit 1; }
 [[ "$third" == *'Already applied: 00000000000000_baseline.sql'* && "$third" != *'Applying:'* ]] || { echo "The ledger pass after the storage policies must skip every file: $third" >&2; exit 1; }
+
+# WH-550 / WH-555: on the fully migrated database (including WH-544 on get_grn_item_dispatches), rerunning the batch patch/grant
+# migrations directly with ON_ERROR_STOP=1 succeeds and leaves every patched function definition and dispatch_trl grant unchanged.
+[[ "$(mig_psql -At -c "SELECT position('WH-544' IN pg_get_functiondef('public.get_grn_item_dispatches(uuid)'::regprocedure)) > 0")" == t ]] \
+  || { echo 'get_grn_item_dispatches did not hold the WH-544 patch before rerun.' >&2; exit 1; }
+[[ "$(mig_psql -At -c "SELECT position('WH-555' IN pg_get_functiondef('warehouse_security.restore_to_order(uuid,uuid,uuid,uuid,uuid,integer,uuid)'::regprocedure)) > 0 AND position('WH-555' IN pg_get_functiondef('public.delete_dispatch_with_order_cleanup(uuid,uuid)'::regprocedure)) > 0")" == t ]] \
+  || { echo 'restore_to_order or delete_dispatch_with_order_cleanup did not hold the WH-555 patch before rerun.' >&2; exit 1; }
+snapshot_dispatch_trl_grants() {
+  mig_psql -At -c "SELECT concat_ws('|',
+    has_table_privilege('authenticated', 'public.dispatch_trl', 'SELECT'),
+    has_any_column_privilege('anon', 'public.dispatch_trl', 'SELECT'),
+    has_table_privilege('service_role', 'public.dispatch_trl', 'SELECT'),
+    (SELECT string_agg(attname, ',' ORDER BY attname COLLATE \"C\")
+     FROM pg_attribute
+     WHERE attrelid = 'public.dispatch_trl'::regclass AND attnum > 0 AND NOT attisdropped
+       AND has_column_privilege('authenticated', 'public.dispatch_trl', attname, 'SELECT')))"
+}
+snapshot_functiondefs postgres "$funcs_260,$funcs_266,$funcs_268" > "$rerun_dir/latest_before.txt"
+grants_before=$(snapshot_dispatch_trl_grants)
+for mig_file in "$mig_260" "$mig_266" "$mig_267" "$mig_268"; do
+  if ! rerun_err=$(mig_psql < "$mig_file" 2>&1 >/dev/null); then
+    echo "Idempotent rerun of $(basename "$mig_file") failed: $rerun_err" >&2; exit 1
+  fi
+done
+snapshot_functiondefs postgres "$funcs_260,$funcs_266,$funcs_268" > "$rerun_dir/latest_after.txt"
+grants_after=$(snapshot_dispatch_trl_grants)
+diff -u "$rerun_dir/latest_before.txt" "$rerun_dir/latest_after.txt" || { echo 'Post-latest idempotent rerun changed a function definition.' >&2; exit 1; }
+[[ "$grants_before" == 'f|f|t|disp_id,disp_qty,gr_id,gr_trl_id,id,source_type' && "$grants_after" == "$grants_before" ]] \
+  || { echo "Post-latest idempotent rerun changed dispatch_trl grants: $grants_before -> $grants_after" >&2; exit 1; }
+echo "Idempotent reruns of $(basename "$mig_260"), $(basename "$mig_266"), $(basename "$mig_267") and $(basename "$mig_268") passed."
 
 
 # Migration 123's guard (the block between the GUARD-BEGIN and GUARD-END lines of its file) refuses while a table to be dropped holds a

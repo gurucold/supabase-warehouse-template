@@ -212,6 +212,8 @@ BEGIN
                     'gr_id', v_item_record.dispatch_gr_id,
                     'gr_trl_id', v_item_record.dispatch_gr_trl_id,
                     'disp_id', v_item_record.dispatch_disp_id,
+                    -- WH-545 (migration 265): whether this caller may open the dispatch.
+                    'can_open', warehouse_security.can_open_dispatch(v_item_record.dispatch_disp_id),
                     'quantity', v_item_record.dispatch_quantity,
                     'disp_no', v_item_record.dispatch_no,
                     'disp_date', v_item_record.dispatch_date

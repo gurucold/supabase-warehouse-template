@@ -49,6 +49,8 @@ FROM unnest(ARRAY[
   -- WH-133 / WH-146 / WH-151 / WH-155: the LAN signer reads a session's network key (lan_signing_key), the pairing redeem (redeem_pairing_code), and the
   -- invoice PDF and the statement PDF read their figures with the caller's token (get_invoice_detail, get_customer_statement).
   'lan_signing_key','redeem_pairing_code','get_invoice_detail','get_customer_statement',
+  -- WH-540: a customer's own dispatch or invoice PDF reads the lines of another customer's goods with the caller's token.
+  'get_dispatch_details','get_invoice_data',
   -- WH-157: the temperature report PDF reads its figures with the caller's token.
   'get_temperature_report',
   -- WH-158: the accountant pack reads its vouchers with the caller's token.

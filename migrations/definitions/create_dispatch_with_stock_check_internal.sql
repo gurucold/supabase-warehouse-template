@@ -14,7 +14,6 @@ DECLARE
     v_affected_gr_ids uuid[];
     v_all_gr_ids uuid[];
     v_insufficient_stock text;
-    v_foreign_lots text;
     v_dispatch_items_result jsonb[];
     v_invoice_data jsonb;
     v_gr_id uuid;
@@ -298,24 +297,13 @@ BEGIN
     v_order_lots := ARRAY(SELECT (item->>'gr_trl_id')::uuid FROM unnest(p_dispatch_items) AS item);
     v_order_before := warehouse_security.order_lines_snapshot(v_order_lots);
 
-    -- A dispatch carries only its own customer's lots. The receipts are
-    -- key-share locked so update_grn cannot move one to another customer meanwhile.
+    -- A dispatch may carry lots of another customer's GRN (WH-537): the lot stays its GRN customer's, whose stock falls and who is
+    -- billed for it (WH-536). The receipts are key-share locked so update_grn cannot move one to another customer meanwhile.
     PERFORM gr.id
     FROM unnest(p_dispatch_items) AS item
     JOIN goodsreceived_trl gt ON gt.id = (item->>'gr_trl_id')::uuid
     JOIN goodsreceived gr ON gr.id = gt.gr_id
     FOR KEY SHARE OF gr;
-
-    SELECT string_agg(gt.item_name || ' (' || gr.gr_no || ')', ', ')
-    INTO v_foreign_lots
-    FROM unnest(p_dispatch_items) AS item
-    JOIN goodsreceived_trl gt ON gt.id = (item->>'gr_trl_id')::uuid
-    JOIN goodsreceived gr ON gr.id = gt.gr_id
-    WHERE gr.customer_id IS DISTINCT FROM (p_dispatch_data->>'customer_id')::uuid;
-
-    IF v_foreign_lots IS NOT NULL THEN
-        RAISE EXCEPTION 'Item belongs to another customer: %', v_foreign_lots USING ERRCODE = 'WH409';
-    END IF;
 
     -- The lots of a deleted receipt are not dispatched (migration 120).
     SELECT string_agg(gt.item_name || ' (' || gr.gr_no || ')', ', ')

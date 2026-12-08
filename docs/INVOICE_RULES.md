@@ -80,15 +80,15 @@ of each invoice more than one invoice would. Turning the setting off is refused 
 (`PARTIAL_INVOICES_OPEN`, with the count and up to five GRN numbers).
 `get_grn_details` answers `can_create_invoice` in its invoice summary (migration 174): the GRN is not deleted, `get_invoiceable_grns` would
 list it (both use `warehouse_security.grn_invoiceable`), and it has a dispatch line on no live invoice.
-**Only the GRN's customer's dispatches (WH-511).** An invoice made from a GRN takes only the dispatch lines whose dispatch is for the
-GRN's customer: the save has always refused any other (`Invoice contains a missing, duplicate or unrelated dispatch line`), and since
-WH-511 the form does not offer one (a line already on the invoice being edited stays, so an edit never drops a saved line) and says how
-many dispatches it left out (`other_customer_dispatches`). `get_invoiceable_grns` lists a GRN only with such a line it can bill. A save or
-an edit sent a line that is no longer the GRN's to bill is refused by name (`DISPATCH_LINE_CHANGED`, with the dispatch number). An invoice
-that already holds another customer's line (made before this rule) keeps it, and its edits save: only for the lines it held before the
-edit, the customer test is waived; every other line check stays. Such
-dispatches come only from data entered before migration 39; no amount, rate or billing rule changes, and Customer dues and the statement
-still count them in the GRN's goods that have left.
+**Dispatches that went to another customer are billed to the GRN's customer (WH-536, migration 261).** A dispatch made out to customer Y
+may carry goods of customer X's GRN. An invoice made from that GRN bills such a line to X like any other line of the GRN: from the GRN
+date to that dispatch's date, at the GRN's own rate or else X's item rate, with the item's tax treatment; Y's rates play no part, and Y is
+not billed for these goods (they are on none of Y's invoices, dues or statements). The form offers every unbilled line of the GRN
+(`other_customer_dispatches` is always 0, kept for the apps that read it), `get_invoiceable_grns` and `can_create_invoice` follow
+migration 174's rule, and the save and the edit accept such a line. A save or an edit sent a line of another GRN or of a deleted dispatch
+is refused by name (`DISPATCH_LINE_CHANGED`, with the dispatch number). Customer dues and the statement count these lines in X's goods
+that have left until they are billed, then in X's invoices. (WH-511, migration 256, had left such lines off every new invoice; the save
+had refused them since the baseline.)
 
 ### Before the upgrade to migration 174: the GRNs that will read partly_invoiced
 

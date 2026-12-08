@@ -646,7 +646,7 @@ and `save_invoice_internal` rolls the whole block back and answers it (nothing i
 | `RATES_WOULD_DROP` | `update_grn` (administrators and supervisors) | `gr_no`, `rates` (count), `items` | This change removes the rate set for this GRN. Set a new rate in Rates. |
 | `LINE_ON_ORDER` | `update_grn` | `line_id`, `item_name`, `customer_name` | {item} is on {customer}'s order. Remove it from the order first. |
 | `LINE_DISPATCHED_BEFORE` | `update_grn` | `line_id`, `item_name` | {item} was dispatched before, so this line can't be removed. |
-| `DISPATCH_LINE_CHANGED` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` (WH-511: a line of another GRN, of a deleted dispatch, or of a dispatch for another customer than the GRN's, not already on the invoice being edited) | `dispatch_no`, `disp_trl_id` (the first such line in the order sent) | Dispatch {dispatch_no} changed after this invoice was started. Close the invoice and start it again. |
+| `DISPATCH_LINE_CHANGED` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` (a line of another GRN or of a deleted dispatch, not already on the invoice being edited; since WH-536, migration 261, no longer a line of a dispatch for another customer than the GRN's) | `dispatch_no`, `disp_trl_id` (the first such line in the order sent) | Dispatch {dispatch_no} changed after this invoice was started. Close the invoice and start it again. |
 | `TOTAL_CHANGED` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` | `current_total`, `expected_total`, `lines` (`[{disp_trl_id, duration, no_of_days}]` as the server recomputed them) | The total is now {current}, not {expected}. Review the figures and save again. |
 | `INVOICE_DATE_FUTURE` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` (only when the invoice day changes) | `date`, `today` (India days, `YYYY-MM-DD`) | An invoice can't be dated in the future. Today is {today}. |
 | `INVOICE_PAIR_OTHER_YEAR` | `update_invoice` (a live document of a GST pair whose new date or `inv_fin_year` is in another financial year) | `first`, `second` (the two full numbers, lower first), `invoice_id`, `linked_invoice_id`, `fin_year` (the pair's), `new_fin_year` | This invoice has two documents, {first} and {second}. Their date can't move to another financial year. Delete both and make the invoice again. |
@@ -777,6 +777,14 @@ The figures are in [INVOICE_RULES.md](INVOICE_RULES.md), "Charging rule".
   `update_invoice` waives the customer test for the lines the invoice held before the edit (only that test; another GRN, a deleted
   dispatch, a missing or duplicate line, a line on another invoice and the rate, total and date checks still refuse). Removing such a
   line in an edit is allowed; adding one is refused as above.
+- WH-536 (migration 261, "invoice bills other customer dispatches") replaces the WH-511 rule above: an invoice made from a GRN bills
+  every dispatch line of the GRN, also a line whose dispatch went to another customer, to the GRN's customer at the GRN customer's rate
+  (the dispatch's customer plays no part in the price). `generate_invoice_data_for_grn_with_pricing` offers every unbilled line, and
+  `other_customer_dispatches` stays in the answer as the constant 0. `get_invoiceable_grns` and `can_create_invoice` are migration 174's
+  rule again (setting on: a dispatch line on no live invoice; off: out of stock and not invoiced). `save_invoice` and `update_invoice`
+  accept such a line, new or kept; `DISPATCH_LINE_CHANGED` names a line of another GRN or of a deleted dispatch only. Customer dues and
+  the statement are unchanged: they always counted these lines as the GRN customer's goods that have left, and the receiving customer
+  is not billed for them.
 
 ### Document numbering (migration 127, 2026-10-27)
 
@@ -1555,6 +1563,10 @@ History: migrations 87 (the outside review fixes of 2026-10-15), 120 and 121.
 - `create_dispatch_with_stock_check` (both overloads) and `update_dispatch_smart` refuse the same lot
   twice in the lines: `The same lot appears twice in the dispatch lines` (SQLSTATE `WH409`; the create answer
   is `{success:false, error, error_code:'WH409'}`, the edit answer `{success:false, error}`). Nothing is stored.
+- A dispatch may take lots of another customer's GRN (WH-537, migration 262): `create_dispatch_with_stock_check` and
+  `update_dispatch_smart` no longer refuse such a line (`Item belongs to another customer`), and the edit may change the dispatch's
+  customer with its lines kept (`Cannot change the dispatch customer: ...` is gone). The lot stays its GRN customer's: that stock falls,
+  and that customer is billed for it (WH-536). `update_grn` still refuses a customer change on a GRN with dispatch lines.
 - A dispatch made from a cart (`source_order_id`) must be for the cart's customer: create refuses a missing,
   deleted or other customer's cart with `The order belongs to another customer` (`WH409`);
   `update_dispatch_smart` refuses moving a dispatch that has a `source_order_id` to a customer other than
@@ -1673,6 +1685,44 @@ Items the server refused wait here for a supervisor or administrator; nothing in
 - `get_recent_dispatched_orders(p_limit, p_offset)`: each `data.dispatches[].items[]` object gains `grn_qty` and `grn_id`, beside `item_name`, `disp_qty`, `rack`,
   `package_mark`, `gr_no` and `weight`.
 - Fields are only added; signatures, grants and roles are unchanged, so an older app that ignores them keeps working. An older backend lacks them (the app shows plain text).
+- WH-537 (migration 262): each `items[]` object of `get_dispatch_list_with_items` also carries `grn_customer_id` and `grn_customer_name`
+  (the customer of the lot's GRN, the name as the GRN holds it), as does each item of a customer account's `get_customer_dispatch_list`;
+  each line's `grn_details` of `get_dispatch_details` carries `customer_id` next to `customer_name`, for every caller (a customer account
+  gets the owner's id and name and nothing else that migration 260 hides). A line whose
+  GRN customer differs from the dispatch's `customer_id` is goods of another customer; compare ids, never names.
+- WH-541 (migration 263): each `data.dispatches[]` entry of `get_grn_item_dispatches(p_grn_item_id)` whose dispatch is for a customer other
+  than the GRN's carries `dispatch_customer_name` (the name as the dispatch holds it). An entry of the GRN's own customer does not have the
+  key (nor does one with a blank stored name): the key present is the sign to show it. Every caller who may read the lot gets it.
+  `customer_name` stays on every entry, as before.
+- WH-544 (migration 264): every entry of `get_grn_item_dispatches` carries the dispatch's own `registration` and `note` (null when the
+  dispatch has none), also for the customer account of the GRN on a dispatch made for another customer (migration 260 had left the two keys
+  out there). That account still cannot open such a dispatch: `get_dispatch_details` answers it `success: false`, `data: null`, with a
+  message ending `Customer access denied`, and row-level security gives it no row of the dispatch, its lines or its photos.
+- WH-545 (migration 265): `can_open` (boolean) says whether this caller may open the dispatch with `get_dispatch_details`, on each
+  `data.dispatches[]` entry of `get_grn_item_dispatches` and on the `dispatch` object of each item of `get_invoice_data` and
+  `get_invoice_items_detailed`. True for administrators, supervisors and staff, and for a customer account that holds the dispatch's
+  customer (so an account holding both customers gets true); false otherwise, and when the line has no dispatch. Show the number as a link
+  only when it is true; do not work it out from `dispatch_customer_name`, which is absent for a blank stored name. An older backend lacks
+  the key.
+- WH-547 (migration 266): in the customer reports a dispatch line counts for the customer of its GRN, whichever customer the dispatch was
+  made for, so the goods of customer X dispatched for customer Y lower X's figures and none of Y's. `get_customer_activity_detail`:
+  `summary.total_dispatches` and `total_dispatch_quantity`, `monthly_trends[].dispatch_count`, `dispatch_quantity` and `stock_level_end`,
+  and `recent_dispatches[]` (`total_qty`, `packaging` of the customer's own lines; a dispatch that took none of its goods is not listed).
+  `get_all_customer_activity_summary`: `total_dispatches` and the last dispatch activity. `get_customer_stock_summary`:
+  `last_dispatch_date` and `last_dispatch_no` (the latest dispatch that took the customer's goods). A dispatch carrying the goods of two
+  customers counts once for each. Unchanged: `get_customer_stock_analysis_v2`, `get_stock_aging_report` and `get_customer_grn_activity`
+  already count by the lot; `get_customer_dispatch_activity`, `get_all_dispatch_activity` and `get_customer_dispatch_list` list the
+  dispatches made for the customer.
+- WH-549 (migration 267): `authenticated` holds column-level `SELECT (id, gr_id, gr_trl_id, disp_id, disp_qty, source_type)` on
+  `public.dispatch_trl` instead of table-wide `SELECT`, hiding `source_order_item_id` and `cart_quantity_consumed` from direct
+  PostgREST reads (so a customer account receiving another customer's lot cannot read that customer's open order line or consumed
+  quantity). `service_role` and `supabase_admin` (`SECURITY DEFINER` RPCs) keep full access; staff answers and order bookkeeping are
+  unchanged.
+- WH-555 (migration 268): direct-dispatch order bookkeeping always targets the lot's GRN customer (X), never the receiving dispatch
+  customer (Y). `warehouse_security.restore_to_order` enforces GRN customer ownership across `p_source_order_id`, `p_source_item_id`,
+  fallback `OPEN` order lookup, new `OPEN` order creation, and fallback `grns_customer_name`; `delete_dispatch_with_order_cleanup` passes
+  `gr.customer_id`; and `update_dispatch_smart` restores and consumes against `gr.customer_id`'s `OPEN` order and guards source-order
+  reopening by GRN customer ownership.
 
 ### GRN and dispatch details: a deleted participant (migration "deleted participant flag", WH-493)
 
@@ -1926,8 +1976,8 @@ too. `update_grn`: a line without `id` while the GRN is invoiced is `GRN_INVOICE
 ### `generate_invoice_data_for_grn_with_pricing(p_gr_id uuid, p_duration_mode text DEFAULT 'legacy')`: the invoice form's preview
 
 A successful answer is `{success, header, items, totals, message}`, and since WH-511 (topic migration "invoice other customer
-dispatches") `other_customer_dispatches` (integer, 0 when none): how many dispatches of the GRN have a line the form leaves out because
-the dispatch went to another customer than the GRN's (see "Invoicing goods as they leave" above). `rows`, `data` and the 49 per-line second names
+dispatches") `other_customer_dispatches` (integer): since WH-536 (migration 261) always 0, as the form leaves no line out (see "Invoicing goods as
+they leave" above); kept for the apps that read it. `rows`, `data` and the 49 per-line second names
 and unused figures were removed in migrations 100 and 101. Each of the `items` has 21 keys: `grn_items_id`,
 `grn_items_item_id`, `grn_items_item_name`, `grn_items_original_qty`, `grn_items_package_mark`, `grn_items_rack`,
 `grn_items_weight`, `grn_items_pricing_mode`, `dispatches_items_id`, `dispatches_items_disp_qty`, `dispatches_id`,

@@ -13,7 +13,6 @@ DECLARE
     v_user_id uuid;
     v_invoiced_items text;
     v_insufficient_stock text;
-    v_foreign_lots text;
     v_affected_gr_ids uuid[];
     v_dispatch_items_result jsonb[];
     v_locked_dispatch uuid;
@@ -209,10 +208,9 @@ BEGIN
         RAISE EXCEPTION 'The same lot appears twice in the dispatch lines' USING ERRCODE = 'WH409';
     END IF;
 
-    -- A dispatch carries only its own customer's lots: a line this edit adds
-    -- must belong to the dispatch customer, and the customer may change only
-    -- when every line the edit leaves belongs to the new one. The receipts are
-    -- key-share locked so update_grn cannot move one to another customer meanwhile.
+    -- A dispatch may carry lots of another customer's GRN (WH-537), added in an edit too, and its header customer may change with its
+    -- lines kept: each lot stays its GRN customer's. The receipts are key-share locked so update_grn cannot move one to another
+    -- customer meanwhile.
     PERFORM gr.id
     FROM goodsreceived gr
     WHERE gr.id IN (
@@ -223,43 +221,6 @@ BEGIN
         SELECT dt.gr_id FROM dispatch_trl dt WHERE dt.disp_id = p_dispatch_id
     )
     FOR KEY SHARE OF gr;
-
-    SELECT string_agg(gt.item_name || ' (' || gr.gr_no || ')', ', ')
-    INTO v_foreign_lots
-    FROM dispatch d
-    JOIN LATERAL (
-        -- Lines the edit leaves: the new list, or the present lines when no list is sent
-        SELECT (new_item->>'gr_trl_id')::uuid AS gr_trl_id
-        FROM unnest(p_dispatch_items) AS new_item
-        UNION
-        SELECT dt.gr_trl_id FROM dispatch_trl dt
-        WHERE dt.disp_id = d.id AND p_dispatch_items IS NULL
-    ) AS kept ON true
-    JOIN goodsreceived_trl gt ON gt.id = kept.gr_trl_id
-    JOIN goodsreceived gr ON gr.id = gt.gr_id
-    WHERE d.id = p_dispatch_id
-    AND gr.customer_id IS DISTINCT FROM COALESCE((p_dispatch_data->>'customer_id')::uuid, d.customer_id)
-    AND (
-        -- The header customer is changing
-        d.customer_id IS DISTINCT FROM COALESCE((p_dispatch_data->>'customer_id')::uuid, d.customer_id)
-        OR
-        -- The line is being added
-        NOT EXISTS (
-            SELECT 1 FROM dispatch_trl dt
-            WHERE dt.disp_id = d.id AND dt.gr_trl_id = kept.gr_trl_id
-        )
-    );
-
-    IF v_foreign_lots IS NOT NULL THEN
-        IF EXISTS (
-            SELECT 1 FROM dispatch d
-            WHERE d.id = p_dispatch_id
-            AND d.customer_id IS DISTINCT FROM COALESCE((p_dispatch_data->>'customer_id')::uuid, d.customer_id)
-        ) THEN
-            RAISE EXCEPTION 'Cannot change the dispatch customer: items belong to another customer: %', v_foreign_lots USING ERRCODE = 'WH409';
-        END IF;
-        RAISE EXCEPTION 'Item belongs to another customer: %', v_foreign_lots USING ERRCODE = 'WH409';
-    END IF;
 
     -- A dispatch made from a cart stays with the cart's customer (migration 87).
     IF EXISTS (
@@ -672,7 +633,8 @@ BEGIN
                   FROM jsonb_array_elements(v_old_lines) AS x(e)) AS o
             LEFT JOIN (SELECT (ni->>'gr_trl_id')::uuid AS lot, (ni->>'disp_qty')::integer AS qty
                        FROM unnest(p_dispatch_items) AS ni) AS n ON n.lot = o.lot
-            WHERE COALESCE(n.qty, 0) < o.qty AND o.consumed > COALESCE(n.qty, 0)) THEN
+            WHERE COALESCE(n.qty, 0) < o.qty AND o.consumed > COALESCE(n.qty, 0)
+              AND EXISTS (SELECT 1 FROM goodsreceived_trl gt JOIN goodsreceived gr ON gr.id = gt.gr_id JOIN orders src_o ON src_o.id = v_src_order_id WHERE gt.id = o.lot AND gr.customer_id = src_o.customer_id)) THEN
             UPDATE orders
             SET status = 'OPEN',
                 deleted_at = NULL,
@@ -688,12 +650,15 @@ BEGIN
                    COALESCE(o.qty, 0) AS old_qty,
                    COALESCE(n.qty, 0) AS new_qty,
                    COALESCE(o.consumed, 0) AS consumed,
-                   o.item AS old_item
+                   o.item AS old_item,
+                   gr.customer_id AS grn_customer_id
             FROM (SELECT (x.e->>'lot')::uuid AS lot, (x.e->>'qty')::integer AS qty,
                          (x.e->>'consumed')::integer AS consumed, NULLIF(x.e->>'item', '')::uuid AS item
                   FROM jsonb_array_elements(v_old_lines) AS x(e)) AS o
             FULL JOIN (SELECT (ni->>'gr_trl_id')::uuid AS lot, (ni->>'disp_qty')::integer AS qty
                        FROM unnest(p_dispatch_items) AS ni) AS n ON n.lot = o.lot
+            LEFT JOIN goodsreceived_trl gt ON gt.id = COALESCE(o.lot, n.lot)
+            LEFT JOIN goodsreceived gr ON gr.id = gt.gr_id
             WHERE COALESCE(o.qty, 0) <> COALESCE(n.qty, 0)
             ORDER BY COALESCE(o.lot, n.lot)
         LOOP
@@ -716,8 +681,9 @@ BEGIN
                             v_use_item := NULL;
                         END IF;
                     END IF;
+                    -- WH-555: restore each lot to its own GRN customer's order, never another dispatch customer's.
                     v_cart := warehouse_security.restore_to_order(
-                        p_dispatch_id, v_use_src, v_use_item, v_cust_id, v_sync.lot, v_back, v_user_id);
+                        p_dispatch_id, v_use_src, v_use_item, COALESCE(v_sync.grn_customer_id, v_cust_id), v_sync.lot, v_back, v_user_id);
                     IF v_cart IS NOT NULL THEN
                         v_gave := v_back;
                         v_given_back := v_given_back + v_back;
@@ -742,9 +708,10 @@ BEGIN
                     FROM orders o
                     WHERE o.id = v_src_order_id AND o.status = 'OPEN' AND o.deleted_at IS NULL;
                 ELSE
+                    -- WH-555: direct-dispatch raise/add checks the lot's GRN customer's OPEN order (matching create_dispatch_with_stock_check_internal).
                     SELECT o.id INTO v_cart
                     FROM orders o
-                    WHERE o.customer_id = v_cust_id AND o.status = 'OPEN' AND o.deleted_at IS NULL
+                    WHERE o.customer_id = v_sync.grn_customer_id AND o.status = 'OPEN' AND o.deleted_at IS NULL
                     ORDER BY o.created_at, o.id
                     LIMIT 1;
                 END IF;

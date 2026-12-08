@@ -17,6 +17,40 @@ const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 // migration 189, may hold '/' too). An invoice number is the whole number inv_no.
 const documentNumber = /^[A-Za-z0-9/-]{1,20}$/;
 
+// A dispatch made for one customer may carry goods of another customer's GRN (WH-539, WH-540). Row-level security then hides, from a
+// customer account's table read, the other customer's lot under the dispatch's line and the other customer's dispatch line under the
+// invoice's line, so the PDF would print an empty item or "Details not available". Such lines are read again from the document's own
+// RPC, which authorize_rpc lets the caller call for this document only, and filled with the fields a staff caller's table read gives.
+// A staff caller's read has none of these gaps, except a line whose lot or dispatch line is gone; the RPC has none for it either.
+const one = (value: unknown): any => (Array.isArray(value) ? value[0] : value);
+
+async function fillDispatchLots(reader: ReturnType<typeof restClient>, dispatchId: string, lines: any[]): Promise<void> {
+  if (!lines.some(line => !one(line.goodsreceived_trl))) return;
+  const answer = await reader.rpc('get_dispatch_details',{ p_dispatch_id: dispatchId });
+  const items = answer.data?.data?.dispatch?.items;
+  if (answer.error || answer.data?.success !== true || !Array.isArray(items)) throw { status: 503, message: 'Document items unavailable' };
+  const lots = new Map(items.map((item: any) => [item?.id, item?.grn_item_details]));
+  for (const line of lines) {
+    const lot = one(line.goodsreceived_trl) ? null : lots.get(line.id);
+    if (lot) line.goodsreceived_trl = { item_name: lot.item_name ?? null, packaging: lot.packaging ?? null, package_mark: lot.package_mark ?? null };
+  }
+}
+
+async function fillInvoiceDispatches(reader: ReturnType<typeof restClient>, invoiceId: string, lines: any[]): Promise<void> {
+  if (!lines.some(line => line.details_kept_at == null && !one(line.dispatch_trl))) return;
+  const answer = await reader.rpc('get_invoice_data',{ p_invoice_id: invoiceId });
+  const items = answer.data?.data?.items;
+  if (answer.error || answer.data?.success !== true || !Array.isArray(items)) throw { status: 503, message: 'Document items unavailable' };
+  const byLine = new Map(items.map((item: any) => [item?.item_id, item]));
+  for (const line of lines) {
+    if (line.details_kept_at != null || one(line.dispatch_trl)) continue;
+    const item = byLine.get(line.id);
+    if (!item?.dispatch?.id) continue;
+    line.dispatch_trl = { disp_qty: item.dispatch.quantity ?? null, dispatch: { disp_no: item.dispatch.disp_no ?? null },
+                          goodsreceived_trl: { item_name: item.grn_item?.name ?? null } };
+  }
+}
+
 export const documentPdf = (kind: Kind) => async (req: Request): Promise<Response> => {
   try {
     if (req.method !== 'POST') throw { status: 405, message: 'POST required' };
@@ -90,6 +124,7 @@ export const documentPdf = (kind: Kind) => async (req: Request): Promise<Respons
         rows = details.data?.map(line => [line.item_name,line.packaging,line.qty,line.stock,kgEach(line.weight),line.rack,line.package_mark]);
       } else if (kind === 'dispatch') {
         details = await readDocumentLines(reader,kind,'dispatch_trl','disp_qty,goodsreceived_trl(item_name,packaging,package_mark)',query => query.eq('disp_id',header.id));
+        await fillDispatchLots(reader,header.id,details.data);
         columns = ['Item','Packaging','Quantity','Mark'];
         rows = details.data?.map(line => {
           const item = Array.isArray(line.goodsreceived_trl) ? line.goodsreceived_trl[0] : line.goodsreceived_trl;
@@ -98,12 +133,14 @@ export const documentPdf = (kind: Kind) => async (req: Request): Promise<Respons
       } else if (gstInvoice) {
         const invoice = gstInvoice;
         details = await readDocumentLines(reader,kind,'invoice_trl',invoiceGstLineColumns,query => query.eq('invoice_id',header.id));
+        await fillInvoiceDispatches(reader,header.id,details.data);
         columns = gstColumns(invoice);
         rows = details.data ? gstRows(invoice, details.data) : undefined;
       } else if (imported) {
         // Migration 191 (WH-180): an imported invoice's lines with each line's amount as issued (taxable_value = storage + labour, else
         // the storage as issued); nothing is worked out again.
         details = await readDocumentLines(reader,kind,'invoice_trl',invoiceImportedLineColumns,query => query.eq('invoice_id',header.id));
+        await fillInvoiceDispatches(reader,header.id,details.data);
         columns = ['Item','Quantity','Duration','Days','Labour rate','Charge','Tax','Amount'];
         rows = details.data?.map(line => {
           const dispatch = Array.isArray(line.dispatch_trl) ? line.dispatch_trl[0] : line.dispatch_trl;
@@ -114,6 +151,7 @@ export const documentPdf = (kind: Kind) => async (req: Request): Promise<Respons
         });
       } else {
         details = await readDocumentLines(reader,kind,'invoice_trl','duration,no_of_days,labour_rate,charge,tax,details_kept_at,kept_item_name,kept_disp_qty,dispatch_trl(disp_qty,goodsreceived_trl(item_name))',query => query.eq('invoice_id',header.id));
+        await fillInvoiceDispatches(reader,header.id,details.data);
         columns = ['Item','Quantity','Duration','Days','Labour rate','Charge','Tax'];
         rows = details.data?.map(line => {
           const dispatch = Array.isArray(line.dispatch_trl) ? line.dispatch_trl[0] : line.dispatch_trl;
