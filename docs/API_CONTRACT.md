@@ -1735,6 +1735,9 @@ Items the server refused wait here for a supervisor or administrator; nothing in
   `recent_dispatches[].can_open` (boolean via `can_open_dispatch`), `get_dispatch_details` `items[].grn_details.can_open` (boolean via
   `can_open_grn`), `get_customer_dispatch_list` `items[].can_open_grn` (boolean via `can_open_grn`), and
   `get_customer_dispatch_activity` `dispatches[].items[].can_open_grn` (boolean via `can_open_grn`). An older backend lacks these keys.
+- WH-563 (topic migration `customer_dispatch_list_items_carry_grn_id`): `get_customer_dispatch_list` `items[].grn_id` (uuid, the id of
+  the line's GRN) is sent for every line, to every caller of the function. It does not say the GRN may be opened: `can_open_grn` does
+  (`false` for a GRN of a customer the account does not hold). Signature and grants unchanged. An older backend lacks the key.
 
 ### GRN and dispatch details: a deleted participant (migration "deleted participant flag", WH-493)
 
