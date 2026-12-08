@@ -263,8 +263,8 @@ SELECT pg_temp.dwt_assert((:'staff_quince'::jsonb)#>>'{summary,total_weight}' = 
   AND (:'staff_quince'::jsonb)#>>'{summary,total_dispatches}' = '3' AND (:'staff_quince'::jsonb)#>>'{summary,total_quantity}' = '14'
   AND jsonb_typeof((:'staff_quince'::jsonb)#>'{summary,total_weight}') = 'number',
   'staff: summary.total_weight is 425, the sum of the dispatches'' total_weight and the table''s: ' || :'staff_quince');
--- The earlier keys and values are all still there, and the only new keys are weight and total_weight:
--- the exact key set of the answer, its summary, a dispatch and a line.
+-- The earlier keys and values are all still there, and the only new keys are weight and total_weight
+-- (migration 270 / WH-551 later added can_open_grn to a line): the exact key set of the answer, its summary, a dispatch and a line.
 SELECT pg_temp.dwt_assert(pg_temp.dwt_keys(:'staff_quince'::jsonb) = 'dispatches,summary'
   AND pg_temp.dwt_keys((:'staff_quince'::jsonb)->'summary') = 'total_dispatches,total_quantity,total_weight'
   AND pg_temp.dwt_column(:'staff_quince'::jsonb, 'disp_date') = ARRAY['2026-10-12', '2026-10-11', '2026-10-10']
@@ -272,7 +272,7 @@ SELECT pg_temp.dwt_assert(pg_temp.dwt_keys(:'staff_quince'::jsonb) = 'dispatches
   'staff: the keys of the answer and of its summary, the days and the supervisors');
 SELECT pg_temp.dwt_assert(count(*) = 4
     AND bool_and(pg_temp.dwt_keys(x) = 'disp_date,disp_id,disp_no,items,supervisor_name,total_qty,total_weight')
-    AND bool_and(pg_temp.dwt_keys(i) = 'item_name,orig_qty,package_mark,packaging,qty,rack,source_grn,source_grn_id,weight')
+    AND bool_and(pg_temp.dwt_keys(i) = 'can_open_grn,item_name,orig_qty,package_mark,packaging,qty,rack,source_grn,source_grn_id,weight')
     AND bool_and(x->>'disp_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
   'staff: the keys of each dispatch and of each of its lines')
 FROM jsonb_array_elements((:'staff_quince'::jsonb)->'dispatches') AS t(x)
