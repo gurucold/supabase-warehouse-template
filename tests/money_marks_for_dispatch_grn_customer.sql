@@ -132,13 +132,17 @@ INSERT INTO public.goodsreceived_trl(gr_id, item_id, item_name, packaging, qty, 
   JOIN (VALUES
     ('MM548X1', 60, 40, 'MRX1', 'MMX1A'),
     ('MM548X1', 50, 35, 'MRX2', 'MMX1B'),
+    ('MM548X1', 25, 20, 'MRX4', 'MMX1C'),
     ('MM548X2', 40, 30, 'MRX3', 'MMX2A'),
-    ('MM548Y1', 30, 20, 'MRY1', 'MMYY1')
+    ('MM548Y1', 30, 20, 'MRY1', 'MMYY1'),
+    ('MM548Y1', 15, 15, 'MRY2', 'MMYY2')
   ) v(gr_no, qty, stock, rack, mark) ON v.gr_no = g.gr_no;
 SELECT id AS lot_x1a FROM public.goodsreceived_trl WHERE package_mark = 'MMX1A' \gset
 SELECT id AS lot_x1b FROM public.goodsreceived_trl WHERE package_mark = 'MMX1B' \gset
+SELECT id AS lot_x1c FROM public.goodsreceived_trl WHERE package_mark = 'MMX1C' \gset
 SELECT id AS lot_x2a FROM public.goodsreceived_trl WHERE package_mark = 'MMX2A' \gset
 SELECT id AS lot_y1  FROM public.goodsreceived_trl WHERE package_mark = 'MMYY1' \gset
+SELECT id AS lot_y2  FROM public.goodsreceived_trl WHERE package_mark = 'MMYY2' \gset
 
 -- Dispatches (all made for Y):
 --   D_CROSS: carries 1 lot from X1
@@ -209,7 +213,7 @@ SELECT pg_temp.mm548_expect_marks(
 -- 4. dispatch_trl INSERT, UPDATE (gr_id X1 -> X2, and disp_qty), and DELETE.
 DELETE FROM warehouse_sync.change_log;
 INSERT INTO public.dispatch_trl(gr_id, gr_trl_id, disp_id, disp_qty)
-  VALUES (:'grn_x1', :'lot_x1a', :'d_cross', 3)
+  VALUES (:'grn_x1', :'lot_x1c', :'d_cross', 3)
   RETURNING id AS dt_probe \gset
 SELECT pg_temp.mm548_expect_marks(
   '4a. dispatch_trl INSERT (X1 lot on Y dispatch)',
@@ -254,7 +258,7 @@ SELECT pg_temp.mm548_expect_marks(
 
 DELETE FROM warehouse_sync.change_log;
 INSERT INTO public.dispatch_trl(gr_id, gr_trl_id, disp_id, disp_qty)
-  VALUES (:'grn_y', :'lot_y1', :'d_own', 2)
+  VALUES (:'grn_y', :'lot_y2', :'d_own', 2)
   RETURNING id AS dt_own_probe \gset
 SELECT pg_temp.mm548_expect_marks(
   '5b. own-customer dispatch_trl INSERT',
