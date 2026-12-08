@@ -427,15 +427,14 @@ SELECT pg_temp.co_assert(
 SELECT pg_temp.co_assert(
   (SELECT count(*) FROM pg_proc WHERE proname = 'get_customer_dispatch_list' AND pronamespace = 'public'::regnamespace) = 1
   AND (SELECT p.prorettype = 'jsonb'::regtype
-              AND p.proargtypes::oid[] = ARRAY['uuid'::regtype::oid, 'integer'::regtype::oid, 'integer'::regtype::oid, 'boolean'::regtype::oid]
+              AND oidvectortypes(p.proargtypes) = 'uuid, integer, integer, boolean'
          FROM pg_proc p WHERE p.oid = 'public.get_customer_dispatch_list(uuid, integer, integer, boolean)'::regprocedure)
   AND (SELECT p.prosecdef FROM pg_proc p WHERE p.oid = 'public.get_customer_dispatch_list(uuid, integer, integer, boolean)'::regprocedure)
       = (SELECT p.prosecdef FROM pg_proc p WHERE p.oid = 'public.get_customer_dispatch_activity(uuid, date, date)'::regprocedure)
   AND (SELECT array_agg(has_function_privilege(r, 'public.get_customer_dispatch_list(uuid, integer, integer, boolean)', 'EXECUTE') ORDER BY r)
-         FROM unnest(ARRAY['public', 'anon', 'authenticated', 'service_role']) r)
-      = (SELECT array_agg(has_function_privilege(r, 'public.get_customer_dispatch_activity(uuid, date, date)', 'EXECUTE') ORDER BY r)
-           FROM unnest(ARRAY['public', 'anon', 'authenticated', 'service_role']) r),
-  'get_customer_dispatch_list keeps its (uuid, integer, integer, boolean) -> jsonb signature and the grants of its sibling answers'
+         FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) r)
+      = ARRAY[false, true, true],
+  'get_customer_dispatch_list keeps its (uuid, integer, integer, boolean) -> jsonb signature and its grants (anon no; authenticated and service_role yes)'
 );
 
 -- 7. Assertions: get_customer_dispatch_activity dispatches[].items[].can_open_grn (survives migration 260 key subtraction)
