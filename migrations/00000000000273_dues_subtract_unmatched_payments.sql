@@ -1,4 +1,4 @@
--- Statement and "Customer dues" take a customer's unmatched payments off what is due (WH-578, migration topic "dues subtract unmatched payments").
+-- Statement and "Customer dues" take a customer's unmatched payments off what is due (WH-578, migration 273).
 -- An unmatched payment is a row of public.payments with no invoice and a customer (the code calls it "unlinked").
 --   unpaid    = what is due on the customer's live invoices, as worked out before this migration (unchanged)
 --   unmatched = the customer's unmatched payments, never below 0
