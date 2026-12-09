@@ -2181,6 +2181,7 @@ first appearance of a line stays, and the count and the paging follow the filter
 - A line put back after it was removed (0 before) has `quantity_change.change_type = 'added'`, like a first add (`previous_quantity` stays 0).
 
 `get_grn_prefixes_with_stock(p_customer_id uuid DEFAULT NULL)` (migration 133): unchanged arguments and shape (`data: [{prefix, grn_count}]`, ordered by prefix).
+WH-580 (migration `grn_prefixes_stock_quantity`): each entry also carries `stock_quantity`, a JSON number: the sum of `goodsreceived_trl.stock` over the same lines the count uses (stock above 0, same filters and prefix rule), whatever the packaging. Shape: `data: [{prefix, grn_count, stock_quantity}]`. Arguments, access and the other two keys are unchanged; an older server sends no `stock_quantity`.
 `prefix` is now the whole run of non-digit characters at the start of the GRN number, trimmed and upper-cased: `DV0102` gives `DV`, `X0001` gives `X`, `T-12` gives `T-`,
 `G 14` gives `G`, `dv01` joins `DV`, `GRN/26-27/0001` gives `GRN/`. A number that starts with a digit has no such run: its prefix is its first character (`0001` gives `0`,
 `26-27/0001` gives `2`, as before 133), so no GRN with stock is left without a button. A prefix is a real leading part of the number, so the app's search for it (the anchored, case-insensitive pattern `<prefix>%<digits>%`, not a "contains" search) finds the GRNs. An older app that shows the prefix as given keeps working.
