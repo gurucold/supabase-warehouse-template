@@ -36,6 +36,6 @@
     "baseline:verify": "bash scripts/baseline/verify-baseline.sh"
   },
   "devDependencies": {
-    "jose": "6.2.18"
+    "jose": "6.3.0"
   }
 }
