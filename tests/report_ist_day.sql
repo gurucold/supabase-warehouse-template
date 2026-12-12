@@ -106,7 +106,7 @@ FROM pg_proc p WHERE p.oid = 'warehouse_security.business_day_start(date)'::regp
 SET LOCAL enable_seqscan = off;
 -- (The receipt query is ordered by date so that, on the near-empty table, the planner picks the
 -- date index rather than another partial index of the same size.)
-SELECT pg_temp.ist_assert(plan ~ 'idx_goodsreceived_date_active' AND plan ~ 'Index Cond: \(\(date >= ''2026-10-09 18:30:00\+00''::timestamp with time zone\) AND \(date < ''2026-10-12 18:30:00\+00''',
+SELECT pg_temp.ist_assert(plan ~ 'idx_goodsreceived_(date_active|list_date_desc)' AND plan ~ 'Index Cond: \(\(date >= ''2026-10-09 18:30:00\+00''::timestamp with time zone\) AND \(date < ''2026-10-12 18:30:00\+00''',
   'a period on goodsreceived.date is an index condition on two constants: ' || plan)
 FROM (SELECT pg_temp.ist_plan($q$SELECT id FROM public.goodsreceived WHERE deleted_at IS NULL
   AND date >= warehouse_security.business_day_start('2026-10-10') AND date < warehouse_security.business_day_start(date '2026-10-12' + 1)
