@@ -95,6 +95,7 @@ DECLARE
     v_item_packaging character varying(40);
     v_rates_only boolean := false;
     v_line_invoiced boolean := false;
+    v_grn_invoice_state text;
 BEGIN
   PERFORM warehouse_security.authorize_rpc('update_grn',jsonb_build_object('p_grn_id',p_grn_id,'p_customer_id',p_customer_id));
   -- Migration 190 (WH-180): a GRN imported from the previous system is read-only (IMPORTED_READ_ONLY), except its rates: a call whose
@@ -333,6 +334,9 @@ BEGIN
         ORDER BY i.inv_fin_year, i.inv_no, i.id
         LIMIT 1;
         v_is_invoiced := v_inv_no IS NOT NULL OR v_stored_invoiced;
+        IF v_is_invoiced THEN
+            v_grn_invoice_state := warehouse_security.grn_invoice_state(p_grn_id);
+        END IF;
 
         -- Migration 130 (D10): a GRN date that changes is not a future day (today in India). A stored future date that is sent
         -- back as it is stays editable.
@@ -377,7 +381,7 @@ BEGIN
 
         -- D9: a line without an id is a new lot; an invoiced GRN takes none. Migration 165: a partly invoiced GRN (the facility
         -- invoices goods as they leave) takes new lots; with that setting off no GRN is partly invoiced.
-        IF v_is_invoiced AND warehouse_security.grn_invoice_state(p_grn_id) IS DISTINCT FROM 'partly_invoiced' AND EXISTS (SELECT 1 FROM jsonb_array_elements(p_items) AS x(e) WHERE x.e->>'id' IS NULL) THEN
+        IF v_is_invoiced AND v_grn_invoice_state IS DISTINCT FROM 'partly_invoiced' AND EXISTS (SELECT 1 FROM jsonb_array_elements(p_items) AS x(e) WHERE x.e->>'id' IS NULL) THEN
             RETURN warehouse_security.refuse('GRN_INVOICED',
                 CASE WHEN v_inv_no IS NULL
                      THEN format('GRN %s is invoiced. A line can''t be added. Delete the invoice first.', v_stored_gr_no)
@@ -614,8 +618,9 @@ BEGIN
 
                 IF v_dispatched_qty = 0 THEN
                     -- WH-44: derive/enforce an unlocked line's packaging word from the matched catalog item (when defined).
-                    -- Preserve stored packaging on rates-only saves (WH-250) and live-invoiced GRNs/lots (even when 0 dispatched).
-                    v_line_invoiced := v_is_invoiced
+                    -- Preserve stored packaging on rates-only saves (WH-250) and live-invoiced GRNs/lots (even when 0 dispatched,
+                    -- except uninvoiced lots on a partly_invoiced GRN).
+                    v_line_invoiced := (v_is_invoiced AND v_grn_invoice_state IS DISTINCT FROM 'partly_invoiced')
                         OR EXISTS (
                             SELECT 1
                             FROM invoice_trl it
