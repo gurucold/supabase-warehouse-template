@@ -287,14 +287,14 @@ SELECT pg_temp.pf_assert(
 -- ---------------------------------------------------------------------------
 SELECT pg_temp.pf_as(:'staff_claims'::jsonb, 'SELECT public.get_grn_list(NULL, NULL, ''date'', ''desc'', 50, 0, ''{"gr_no":"GPF"}''::jsonb)') AS f_date_desc \gset
 SELECT pg_temp.pf_assert(
-  (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(:'f_date_desc'::jsonb->'data') k)
+  (SELECT array_agg(k ORDER BY k COLLATE "C") FROM jsonb_object_keys(:'f_date_desc'::jsonb->'data') k)
     = ARRAY['filters_applied', 'grns', 'pagination', 'summary']
-  AND (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(:'f_date_desc'::jsonb#>'{data,pagination}') k)
+  AND (SELECT array_agg(k ORDER BY k COLLATE "C") FROM jsonb_object_keys(:'f_date_desc'::jsonb#>'{data,pagination}') k)
     = ARRAY['has_more', 'limit', 'offset', 'total_count']
-  AND (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(:'f_date_desc'::jsonb#>'{data,summary}') k)
+  AND (SELECT array_agg(k ORDER BY k COLLATE "C") FROM jsonb_object_keys(:'f_date_desc'::jsonb#>'{data,summary}') k)
     = ARRAY['total_grns', 'total_items', 'total_qty', 'total_stock', 'total_weight']
   AND (SELECT bool_and(
-        (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(e) k)
+        (SELECT array_agg(k ORDER BY k COLLATE "C") FROM jsonb_object_keys(e) k)
           = ARRAY['customer_id', 'customer_name', 'date', 'gr_no', 'id', 'imported', 'invoice_state',
                   'invoiced', 'items_count', 'supervisor_id', 'supervisor_name', 'total_qty', 'total_stock', 'total_weight'])
        FROM jsonb_array_elements(:'f_date_desc'::jsonb#>'{data,grns}') e),
