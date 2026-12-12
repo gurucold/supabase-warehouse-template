@@ -152,7 +152,7 @@ The `publish-images` job runs after the checks above, with `packages: write` and
 every Compose image of the tagged commit with `--no-cache`, scans each with `npm run scan:images` (the section "Image scan before a
 release" above, run on the runner with Trivy 0.76.0 pinned by checksum in the workflow; a HIGH or CRITICAL row no valid exception covers, or an
 expired exception, fails the job before anything is pushed), logs in to `ghcr.io`, pushes each image as
-`ghcr.io/abhiguru/supabase-warehouse-template/<service>:<tag>` (`scripts/publish-images.sh`), checks that every image can be read
+`ghcr.io/gurucold/supabase-warehouse-template/<service>:<tag>` (`scripts/publish-images.sh`), checks that every image can be read
 without credentials, and attaches `release-images.json` to the GitHub Release (a draft is made when the release does not exist yet).
 Every image carries the labels `org.opencontainers.image.revision` (the commit) and `org.opencontainers.image.version` (the tag), and a facility
 refuses a pulled image whose revision is not its checkout's commit. Facilities at the tag pull by those digests
@@ -190,7 +190,7 @@ names the candidate it was built for; the revision is the commit of both.
 - [ ] **Once, with the first release candidate (nothing in this job has run against `ghcr.io` before it):** if the push is refused
       (`denied: permission_denied`), open each package's settings, "Manage Actions access", and add this repository with the Write role,
       then re-run the job. GitHub creates each package private. For every package of the repository
-      (`github.com/abhiguru?tab=packages`: `db`, `functions`, `gateway`, `pdf-renderer`, `storage` and the optional `cups`, `sensor-bridge` and
+      (`github.com/orgs/gurucold/packages`: `db`, `functions`, `gateway`, `pdf-renderer`, `storage` and the optional `cups`, `sensor-bridge` and
       `supavisor`) open Package settings, link it to this repository if it is not, and set its visibility to **Public**; then re-run the job. The
       step "Check that the images pull without credentials" fails until every package is public, so a private package is never
       discovered by a facility silently building instead.
@@ -201,7 +201,7 @@ names the candidate it was built for; the revision is the commit of both.
       images do not verify: a facility that cannot verify them refuses the upgrade (or builds locally).
 - [ ] In the release (a draft, or published) check the asset `release-images.json`: `release` is the tag, `commit` is
       `git rev-parse vX.Y.Z^{commit}`, there is one image for every recipe (`jq -r '.images | keys[]' release-images.json`: the services of
-      `docker/docker-compose.yml` that have `build:`), and each `ref` is `ghcr.io/abhiguru/supabase-warehouse-template/<service>@sha256:<64 hex>`.
+      `docker/docker-compose.yml` that have `build:`), and each `ref` is `ghcr.io/gurucold/supabase-warehouse-template/<service>@sha256:<64 hex>`.
 - [ ] A release candidate's draft is **published as a pre-release before the rehearsal** (`gh release edit vX.Y.Z-rc.N --draft=false
       --prerelease`), or the rehearsal's `setup.sh` finds no file and builds, which proves nothing about the pull. The rehearsal output must
       say `Taken from the release: N (M already on this host) (...)`. The final's job needs the candidate's list, so keep the candidate's release (draft or

@@ -1,8 +1,10 @@
 # Support
 
 Use GitHub Discussions for setup and usage questions and GitHub Issues for
-reproducible bugs and feature requests. Report security vulnerabilities using
-the private process in [SECURITY.md](SECURITY.md).
+reproducible bugs and feature requests. Report security vulnerabilities or
+code-of-conduct concerns privately to `project@gurucold.in` (see
+[SECURITY.md](SECURITY.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)); do not
+open a public issue.
 
 This community project is provided without an SLA or warranty.
 

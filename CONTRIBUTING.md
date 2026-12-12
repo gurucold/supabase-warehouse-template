@@ -31,10 +31,32 @@ new migrations instead of editing applied files; migrations 000 to 110 are one b
 - Do not machine-translate Gujarati. Leave it to the maintainer, who writes it from the app repository's `docs/GUJARATI_GLOSSARY.md`. If you do add Gujarati, it is accepted and checked against the glossary before the release.
 - Printed and PDF documents are English only.
 
+## Sign-off (DCO)
+
+Every commit in a pull request must carry a `Signed-off-by:` trailer whose name
+and email match the commit's author. By signing off, you certify the
+[Developer Certificate of Origin (DCO) 1.1](https://developercertificate.org/).
+
+Add the trailer automatically when creating a commit:
+
+```bash
+git commit -s -m "Your commit message"
+```
+
+If you already created commits without a sign-off (or with a mismatched name or
+email), add sign-offs to the commits on your branch before pushing:
+
+```bash
+git rebase --signoff origin/main
+```
+
+CI checks every commit on a pull request (`dco` job in `.github/workflows/ci.yml`);
+commits authored by Dependabot and GitHub bots are exempt.
+
 ## Mobile companion pin (`MOBILE_REF`)
 
 The `contract` job in `.github/workflows/ci.yml` checks this backend's API
-surface against one exact commit of `abhiguru/rn-warehouse-template`, declared
+surface against one exact commit of `gurucold/rn-warehouse-template`, declared
 once as the workflow-level `env: MOBILE_REF`. When a change here alters an
 endpoint, response shape or manifest field the app consumes, or when the mobile
 branch moves, bump `MOBILE_REF` to the full 40-character SHA of the mobile

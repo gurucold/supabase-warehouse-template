@@ -57,6 +57,71 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/ci-skip-repeat.mjs
+  dco:
+    name: Developer Certificate of Origin (DCO) sign-off
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check DCO sign-off on pull request commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BASE_SHA:-}" ] || [ -z "${HEAD_SHA:-}" ]; then
+            echo "::error title=DCO check failed::BASE_SHA and HEAD_SHA are required."
+            exit 1
+          fi
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || ! git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+            echo "::error title=DCO check failed::Base or head commit is not available in this checkout."
+            exit 1
+          fi
+          failed=0
+          while IFS= read -r sha; do
+            [ -n "$sha" ] || continue
+            author_name="$(git show -s --format='%an' "$sha")"
+            author_email="$(git show -s --format='%ae' "$sha")"
+            subject="$(git show -s --format='%s' "$sha")"
+            case "$author_name" in
+              *"[bot]") continue ;;
+            esac
+            case "$author_email" in
+              *"[bot]"*@users.noreply.github.com) continue ;;
+            esac
+            expected="${author_name} <${author_email}>"
+            trailers="$(git show -s --format='%(trailers:key=Signed-off-by,valueonly)' "$sha")"
+            has_any=0
+            matched=0
+            while IFS= read -r trailer; do
+              trailer="${trailer%$'\r'}"
+              [ -n "$trailer" ] || continue
+              has_any=1
+              if [ "$trailer" = "$expected" ]; then
+                matched=1
+                break
+              fi
+            done <<< "$trailers"
+            if [ "$matched" -eq 0 ]; then
+              if [ "$has_any" -eq 0 ]; then
+                reason="missing Signed-off-by trailer (expected: Signed-off-by: $expected)"
+              else
+                reason="Signed-off-by trailer mismatch (expected: Signed-off-by: $expected)"
+              fi
+              echo "::error::Commit $sha ($subject): $reason"
+              failed=1
+            fi
+          done < <(git rev-list --reverse "${BASE_SHA}..${HEAD_SHA}")
+          if [ "$failed" -ne 0 ]; then
+            echo "::error title=DCO sign-off check failed::Every commit in a pull request must carry a Signed-off-by line matching its author (git commit -s, or git rebase --signoff for existing commits). See CONTRIBUTING.md."
+            exit 1
+          fi
   validate:
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     steps:
@@ -290,7 +355,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: abhiguru/rn-warehouse-template
+          repository: gurucold/rn-warehouse-template
           # Operator mobile companion, pinned to the tested commit.
           ref: ${{ env.MOBILE_REF }}
           path: mobile

@@ -7,7 +7,7 @@ To install this backend from scratch (an agent doing the install for an operator
 ## What this backend is for
 
 This is the backend that **one cold-storage facility runs on its own premises**. It serves
-the [rn-warehouse-template](https://github.com/abhiguru/rn-warehouse-template) app, which
+the [rn-warehouse-template](https://github.com/gurucold/rn-warehouse-template) app, which
 the facility's **owner**, **staff** and **clients** use for orders, tracking, goods receipts
 (GRN), dispatch, invoices and stock.
 
@@ -24,7 +24,7 @@ the facility's **owner**, **staff** and **clients** use for orders, tracking, go
   this backend only.
 
 The target design is in the app repository's
-[docs/CENTRAL_LOGIN.md](https://github.com/abhiguru/rn-warehouse-template/blob/main/docs/CENTRAL_LOGIN.md).
+[docs/CENTRAL_LOGIN.md](https://github.com/gurucold/rn-warehouse-template/blob/main/docs/CENTRAL_LOGIN.md).
 The facility half of it is implemented here (migrations 49 and 64, 2026-10-12; 81, 2026-10-15). The central
 service and the app's central screens were built and tested on 2026-10-12 (what ran and what
 did not: [docs/CENTRAL_LOGIN.md](docs/CENTRAL_LOGIN.md), "Tested, and not tested"); central
