@@ -368,6 +368,83 @@ SELECT pg_temp.gp_assert(
     AND (SELECT packaging = 'box' FROM public.goodsreceived_trl WHERE id = :'line_inv'::uuid),
   'Case 4b: explicitly changing invoiced line packaging still trips LOT_INVOICED: ' || :'upd_inv_locked');
 
+-- 4c: partly_invoiced GRN (invoice_as_goods_leave enabled):
+--   - Line 1 is dispatched and invoiced (historical packaging preserved).
+--   - Line 2 is undispatched and uninvoiced (unlocked): changing line 2's item_id derives the new item's
+--     packaging instead of keeping stale packaging (v_is_invoiced must not freeze unlocked lots).
+UPDATE warehouse_security.charging_rule SET invoice_as_goods_leave = true WHERE id;
+
+SELECT set_config('request.jwt.claims', :'admin_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT pg_temp.gp_assert(public.update_item(:'item_crate'::uuid, 'Pack44 Apples', 'crate')->>'success' = 'true', 'reset item_crate to crate for 4c');
+SELECT pg_temp.gp_assert(public.update_item(:'item_box'::uuid, 'Pack44 Mangoes', 'box')->>'success' = 'true', 'reset item_box to box for 4c');
+
+SELECT public.save_grn(
+  p_sender_name => 'Fixture Sender',
+  p_supervisor_id => :'admin_profile'::uuid,
+  p_supervisor_name => 'GRN Packaging Administrator',
+  p_gr_no => 'G44-PART',
+  p_date => '2026-04-01T12:00:00Z',
+  p_customer_id => :'cust_id'::uuid,
+  p_customer_name => 'GRN Packaging Orchard',
+  p_pricing_mode => 'MONTHLY',
+  p_idempotency_key => 'gp44-part-grn',
+  p_items => jsonb_build_array(
+    jsonb_build_object('item_id', :'item_box', 'item_name', 'Pack44 Mangoes', 'packaging', 'box', 'qty', 5, 'weight', 10, 'rack', 'F1', 'package_mark', '61'),
+    jsonb_build_object('item_id', :'item_box', 'item_name', 'Pack44 Mangoes', 'packaging', 'box', 'qty', 5, 'weight', 10, 'rack', 'F2', 'package_mark', '62')
+  )) AS save_part \gset
+SELECT pg_temp.gp_assert(:'save_part'::jsonb->>'success' = 'true', 'save G44-PART: ' || :'save_part');
+SELECT (:'save_part'::jsonb#>>'{data,grn_id}')::uuid AS grn_part,
+       (:'save_part'::jsonb#>>'{data,item_ids,0}')::uuid AS line_part_inv,
+       (:'save_part'::jsonb#>>'{data,item_ids,1}')::uuid AS line_part_open \gset
+
+SELECT public.create_dispatch_with_stock_check(
+  jsonb_build_object('disp_date', '2026-05-02', 'customer_id', :'cust_id', 'customer_name', 'GRN Packaging Orchard',
+    'supervisor_id', :'admin_profile', 'supervisor_name', 'GRN Packaging Administrator', 'disp_no', 'D44-3'),
+  ARRAY[jsonb_build_object('gr_trl_id', :'line_part_inv', 'disp_qty', 5)],
+  0, 'gp44-disp-3') AS disp3 \gset
+SELECT pg_temp.gp_assert(:'disp3'::jsonb->>'success' = 'true', 'dispatch 5 from line_part_inv: ' || :'disp3');
+RESET ROLE;
+
+SELECT id AS dt_part_inv FROM public.dispatch_trl WHERE disp_id = (:'disp3'::jsonb->>'dispatch_id')::uuid \gset
+
+SELECT set_config('request.jwt.claims', :'admin_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT public.save_invoice(
+  NULL::uuid,
+  jsonb_build_object('inv_fin_year', 2026, 'inv_no', 44002, 'customer_id', :'cust_id', 'customer_name', 'GRN Packaging Orchard',
+    'inv_date', '2026-06-20', 'total', 0, 'tax_amount', 0, 'labour', 0, 'discount', 0, 'duration_mode', 'legacy',
+    'gr_id', :'grn_part', 'gr_no', 'G44-PART'),
+  ARRAY[jsonb_build_object('disp_trl_id', :'dt_part_inv', 'grn_item_id', :'line_part_inv', 'duration', 1, 'charge', 10, 'tax', 0, 'labour_rate', 2)]) AS inv_part_saved \gset
+SELECT pg_temp.gp_assert(:'inv_part_saved'::jsonb->>'success' = 'true', 'partly_invoiced invoice saved: ' || :'inv_part_saved');
+RESET ROLE;
+
+SELECT pg_temp.gp_assert(
+    warehouse_security.grn_invoice_state(:'grn_part'::uuid) = 'partly_invoiced',
+  'Case 4c setup: GRN is partly_invoiced');
+
+-- Change catalog item_box packaging to 'carton' while keeping item_crate as 'crate'.
+SELECT set_config('request.jwt.claims', :'admin_claims', true);
+SET LOCAL ROLE authenticated;
+SELECT pg_temp.gp_assert(public.update_item(:'item_box'::uuid, 'Pack44 Mangoes', 'carton')->>'success' = 'true', 'change item_box to carton for 4c');
+
+-- Edit partly_invoiced GRN: keep line_part_inv at historical 'box', and switch line_part_open to item_crate with stale 'box'.
+SELECT public.update_grn(
+  p_grn_id => :'grn_part'::uuid,
+  p_items => jsonb_build_array(
+    jsonb_build_object('id', :'line_part_inv',  'item_id', :'item_box',   'item_name', 'Pack44 Mangoes', 'packaging', 'box', 'qty', 5, 'weight', 10, 'rack', 'F1', 'package_mark', '61'),
+    jsonb_build_object('id', :'line_part_open', 'item_id', :'item_crate', 'item_name', 'Pack44 Apples',  'packaging', 'box', 'qty', 5, 'weight', 10, 'rack', 'F2', 'package_mark', '62')
+  )) AS upd_part_ok \gset
+RESET ROLE;
+
+SELECT pg_temp.gp_assert(
+    :'upd_part_ok'::jsonb->>'success' = 'true'
+    AND (SELECT item_id = :'item_box'::uuid AND packaging = 'box' FROM public.goodsreceived_trl WHERE id = :'line_part_inv'::uuid)
+    AND (SELECT item_id = :'item_crate'::uuid AND packaging = 'crate' FROM public.goodsreceived_trl WHERE id = :'line_part_open'::uuid)
+    AND (SELECT (e->>'packaging') = 'box' FROM jsonb_array_elements(:'upd_part_ok'::jsonb#>'{grn,items}') e WHERE e->>'id' = :'line_part_inv')
+    AND (SELECT (e->>'packaging') = 'crate' FROM jsonb_array_elements(:'upd_part_ok'::jsonb#>'{grn,items}') e WHERE e->>'id' = :'line_part_open'),
+  'Case 4c: partly_invoiced GRN preserves invoiced line packaging and derives new item packaging on unlocked line: ' || :'upd_part_ok');
+
 -- ===========================================================================
 -- Case 5: authorize_rpc refuses customer and anon on save_grn and update_grn.
 -- ===========================================================================

@@ -338,6 +338,29 @@ SELECT pg_temp.pf_assert(
     = ARRAY['GPF10', 'GPF3', 'GPF2', 'GPF4', 'GPF100', 'GPF9'],
   'all 6 sort fields asc/desc and tie-breakers match exact order');
 
+-- NULL sort params normalize to defaults ('date', 'desc') without DATABASE_ERROR
+SELECT pg_temp.pf_as(:'staff_claims'::jsonb, 'SELECT public.get_grn_list(NULL, NULL, ''date'', ''asc'', 50, 0, ''{"gr_no":"GPF"}''::jsonb)') AS f_date_asc \gset
+SELECT pg_temp.pf_as(:'staff_claims'::jsonb, 'SELECT public.get_grn_list(NULL, NULL, ''gr_no'', ''desc'', 50, 0, ''{"gr_no":"GPF"}''::jsonb)') AS f_grno_desc \gset
+SELECT pg_temp.pf_as(:'staff_claims'::jsonb, 'SELECT public.get_grn_list(NULL, NULL, NULL, NULL, 50, 0, ''{"gr_no":"GPF"}''::jsonb)') AS f_null_both \gset
+SELECT pg_temp.pf_as(:'staff_claims'::jsonb, 'SELECT public.get_grn_list(NULL, NULL, NULL, ''asc'', 50, 0, ''{"gr_no":"GPF"}''::jsonb)') AS f_null_col \gset
+SELECT pg_temp.pf_as(:'staff_claims'::jsonb, 'SELECT public.get_grn_list(NULL, NULL, ''gr_no'', NULL, 50, 0, ''{"gr_no":"GPF"}''::jsonb)') AS f_null_ord \gset
+SELECT pg_temp.pf_as(:'staff_claims'::jsonb, 'SELECT public.get_grn_list(NULL, NULL, NULL, NULL, 2, 0, ''{}''::jsonb)') AS unf_null_both \gset
+
+SELECT pg_temp.pf_assert(
+  :'f_null_both'::jsonb->>'success' = 'true'
+  AND :'f_null_both'::jsonb = :'f_date_desc'::jsonb
+  AND pg_temp.pf_numbers(:'f_null_both'::jsonb) = ARRAY['GPF4', 'GPF3', 'GPF2', 'GPF100', 'GPF10', 'GPF9']
+  AND :'f_null_col'::jsonb->>'success' = 'true'
+  AND :'f_null_col'::jsonb = :'f_date_asc'::jsonb
+  AND pg_temp.pf_numbers(:'f_null_col'::jsonb) = ARRAY['GPF10', 'GPF9', 'GPF100', 'GPF2', 'GPF3', 'GPF4']
+  AND :'f_null_ord'::jsonb->>'success' = 'true'
+  AND :'f_null_ord'::jsonb = :'f_grno_desc'::jsonb
+  AND pg_temp.pf_numbers(:'f_null_ord'::jsonb) = ARRAY['GPF100', 'GPF10', 'GPF9', 'GPF4', 'GPF3', 'GPF2']
+  AND :'unf_null_both'::jsonb->>'success' = 'true'
+  AND :'unf_null_both'::jsonb = :'unf_p0'::jsonb
+  AND pg_temp.pf_all_ids(:'unf_null_both'::jsonb) = pg_temp.pf_all_ids(:'unf_p0'::jsonb),
+  'NULL p_sort_by and p_sort_order default to date/desc without DATABASE_ERROR on filtered and unfiltered paths');
+
 -- ---------------------------------------------------------------------------
 -- 6. Pagination across pages: summary stays across ALL matching GRNs, has_more exact
 -- ---------------------------------------------------------------------------
