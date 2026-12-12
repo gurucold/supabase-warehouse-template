@@ -31,7 +31,7 @@ if [[ -z "$cosign_bin" ]]; then
   echo "Image signature of $ref: cannot be checked, cosign is not installed on this host (docs/OPERATOR_INSTALL.md, \"Check the image signatures\")." >&2
   exit 11
 fi
-identity="${WAREHOUSE_COSIGN_IDENTITY_REGEXP:-^https://github\\.com/abhiguru/supabase-warehouse-template/\\.github/workflows/release\\.yml@refs/tags/v[0-9].*\$}"
+identity="${WAREHOUSE_COSIGN_IDENTITY_REGEXP:-^https://github\\.com/gurucold/supabase-warehouse-template/\\.github/workflows/release\\.yml@refs/tags/v[0-9].*\$}"
 issuer="${WAREHOUSE_COSIGN_ISSUER:-https://token.actions.githubusercontent.com}"
 if out="$("$cosign_bin" verify --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer" "$ref" 2>&1 >/dev/null)"; then
   echo "Image signature of $ref: verified (signed by the release workflow)."

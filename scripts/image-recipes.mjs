@@ -15,7 +15,7 @@
 //     (scripts/publish-images.sh)
 //   docker compose ... config --format json | node image-recipes.mjs manifest RELEASE COMMIT <service>=<reference> ...
 //     prints release-images.json: the release, its commit and, for every recipe, the published image
-//     (ghcr.io/abhiguru/supabase-warehouse-template/<service>@sha256:...) with the recipe's fingerprint (scripts/publish-images.sh)
+//     (ghcr.io/gurucold/supabase-warehouse-template/<service>@sha256:...) with the recipe's fingerprint (scripts/publish-images.sh)
 //   node image-recipes.mjs release-select RELEASE_IMAGES_JSON TAG COMMIT <service>=<fingerprint> ...
 //     checks a release-images.json that was downloaded for TAG against this checkout's COMMIT and, for each service named,
 //     prints "pull\t<service>\t<reference>" when the release holds an image of the same recipe, or
@@ -43,8 +43,11 @@ const SERVICE = '[a-zA-Z0-9][a-zA-Z0-9._-]*';
 const LAN_SERVICES = new Set(['gateway-lan', 'lan-signer']);
 // The release workflow pushes here (scripts/publish-images.sh) and a facility pulls from here (scripts/build-images.sh --from-release).
 // A reference to any other place is refused, whatever release-images.json says.
-const REGISTRY = 'ghcr.io/abhiguru/supabase-warehouse-template';
-const PUBLISHED_REFERENCE = new RegExp(`^${REGISTRY.replace(/[./]/g, '\\$&')}/([a-z0-9][a-z0-9-]*)@(sha256:[0-9a-f]{64})$`);
+const DEFAULT_REGISTRY = 'ghcr.io/gurucold/supabase-warehouse-template';
+const REGISTRY_RE = /^[a-z0-9][a-z0-9._-]*(?::[0-9]+)?(?:\/[a-z0-9][a-z0-9._-]*)+$/;
+const REGISTRY = (process.env.WAREHOUSE_IMAGE_REGISTRY ?? '').trim().replace(/\/+$/, '') || DEFAULT_REGISTRY;
+const escapeRegex = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const PUBLISHED_REFERENCE = new RegExp(`^${escapeRegex(REGISTRY)}/([a-z0-9][a-z0-9-]*)@(sha256:[0-9a-f]{64})$`);
 const [mode, ...rest] = process.argv.slice(2);
 // These take no record file.
 const WITHOUT_RECORD = ['optional', 'fingerprints', 'manifest', 'release-select'];
@@ -55,6 +58,7 @@ if (!['plan', 'record', 'adopt', ...WITHOUT_RECORD].includes(mode) || (!WITHOUT_
   process.exit(2);
 }
 const fail = message => { console.error(message); process.exit(1); };
+if (!REGISTRY_RE.test(REGISTRY)) fail(`Invalid WAREHOUSE_IMAGE_REGISTRY: ${REGISTRY}`);
 
 function readRecord(path = recordPath) {
   const record = new Map();

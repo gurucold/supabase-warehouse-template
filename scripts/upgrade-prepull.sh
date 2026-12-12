@@ -2,7 +2,7 @@
 # Pre-pull of an upgrade, run by scripts/upgrade-preflight.sh of the release an installation moves to, before the API is closed. The images
 # the move needs are fetched while the facility still serves, so that the setup inside the downtime window (and the way back, which runs the
 # old images again) does not depend on a registry that may be slow or unreachable at that moment:
-#   - every image that release-images.json of the release lists (ghcr.io/abhiguru/supabase-warehouse-template/<service>@sha256:<digest>),
+#   - every image that release-images.json of the release lists (ghcr.io/gurucold/supabase-warehouse-template/<service>@sha256:<digest>),
 #     fetched the way scripts/build-images.sh --from-release fetches it, checked against the tag and the commit, and pulled by its digest;
 #   - every image that docker/docker-compose.yml of the release names by digest (the Docker Hub images, such as PostgREST).
 # Pulling is all it does: it never runs `docker tag`, because the tag <project>-<service> names the images the facility runs now (upgrade.sh
@@ -36,7 +36,7 @@ command -v curl >/dev/null || skip 'curl is not installed; setup builds the imag
 command -v docker >/dev/null || refuse 'docker is not installed, so the images of the release cannot be pulled.'
 
 # The same address and the same curl as scripts/build-images.sh (select_release_images); tests/upgrade-prepull.test.mjs compares the two.
-url="https://github.com/abhiguru/supabase-warehouse-template/releases/download/${TO_LABEL//+/%2B}/release-images.json"
+url="https://github.com/gurucold/supabase-warehouse-template/releases/download/${TO_LABEL//+/%2B}/release-images.json"
 file="$(mktemp "$STATE/config/.release-images.XXXXXX")" || refuse "a temporary file cannot be made in $STATE/config."
 trap 'rm -f -- "$file"' EXIT
 err="$(mktemp "$STATE/config/.release-images-err.XXXXXX")" || refuse "a temporary file cannot be made in $STATE/config."
