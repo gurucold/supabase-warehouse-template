@@ -92,6 +92,7 @@ DECLARE
     v_sender_missing boolean;
     v_supervisor_missing boolean;
     v_held boolean;
+    v_item_packaging character varying(40);
 BEGIN
   PERFORM warehouse_security.authorize_rpc('update_grn',jsonb_build_object('p_grn_id',p_grn_id,'p_customer_id',p_customer_id));
   -- Migration 190 (WH-180): a GRN imported from the previous system is read-only (IMPORTED_READ_ONLY), except its rates: a call whose
@@ -607,10 +608,16 @@ BEGIN
                 WHERE gr_trl_id = (v_item->>'id')::uuid;
 
                 IF v_dispatched_qty = 0 THEN
+                    -- WH-44: derive/enforce an unlocked line's packaging word from the matched catalog item (when defined).
+                    SELECT NULLIF(warehouse_security.clean_packaging(i.packaging), '')
+                    INTO v_item_packaging
+                    FROM public.items i
+                    WHERE i.id = v_item_master_id;
+
                     UPDATE goodsreceived_trl SET
                         item_id = v_item_master_id,
                         item_name = v_item_name,
-                        packaging = v_item->>'packaging',
+                        packaging = COALESCE(v_item_packaging, NULLIF(warehouse_security.clean_packaging(v_item->>'packaging'), '')),
                         qty = (v_item->>'qty')::int,
                         stock = (v_item->>'qty')::int,
                         weight = COALESCE((v_item->>'weight')::int, 0),
@@ -627,9 +634,9 @@ BEGIN
                 ELSE
                     -- WH-303: a changed quantity of a dispatched lot was checked above (at least what has left, not invoiced);
                     -- it is written with stock = quantity less what has left. An unchanged one leaves quantity and stock as they are.
+                    -- WH-44: keep a locked (dispatched/invoiced) lot's historical packaging untouched.
                     UPDATE goodsreceived_trl SET
                         item_id = v_item_master_id,
-                        packaging = v_item->>'packaging',
                         qty = CASE WHEN (v_item->>'qty')::int IS DISTINCT FROM v_current_qty AND v_item->>'qty' IS NOT NULL
                                    THEN (v_item->>'qty')::int ELSE qty END,
                         stock = CASE WHEN (v_item->>'qty')::int IS DISTINCT FROM v_current_qty AND v_item->>'qty' IS NOT NULL
@@ -649,10 +656,17 @@ BEGIN
 
                 v_provided_grn_item_ids := array_append(v_provided_grn_item_ids, (v_item->>'id')::uuid);
             ELSE
+                -- WH-44: derive/enforce a new line's packaging word from the matched catalog item (when defined).
+                SELECT NULLIF(warehouse_security.clean_packaging(i.packaging), '')
+                INTO v_item_packaging
+                FROM public.items i
+                WHERE i.id = v_item_master_id;
+
                 INSERT INTO goodsreceived_trl (
                     gr_id, item_id, item_name, packaging, qty, stock, weight, rack, package_mark
                 ) VALUES (
-                    p_grn_id, v_item_master_id, v_item_name, v_item->>'packaging',
+                    p_grn_id, v_item_master_id, v_item_name,
+                    COALESCE(v_item_packaging, NULLIF(warehouse_security.clean_packaging(v_item->>'packaging'), '')),
                     (v_item->>'qty')::int, (v_item->>'qty')::int,
                     COALESCE((v_item->>'weight')::int, 0), warehouse_security.ascii_digits(v_item->>'rack'),
                     warehouse_security.ascii_digits(v_item->>'package_mark')
