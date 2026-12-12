@@ -938,24 +938,31 @@ test('operator-install: the off-site drill step runs after the backup tools, ski
 
 // ---- WH-135: DCO sign-off job and organisation / mailbox / DCO docs guard -----------------------------------------------------------
 
-test('dco CI job runs on pull requests with full history, read-only permissions, no workflow interpolation in shell, and passes BASE_SHA/HEAD_SHA via env', () => {
+test('dco CI job runs on pull requests with full history, read-only permissions, no workflow interpolation in shell, and passes BASE_SHA/HEAD_SHA and PR user env vars', () => {
   const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
   const dco = ci.slice(ci.indexOf('\n  dco:\n') + 1).split(/\n  [a-z-]+:\n/)[0];
   assert.ok(dco.length > 100, 'the dco job exists');
   assert.match(dco, /\n    if: github\.event_name == 'pull_request'\n/);
   assert.match(dco, /\n    permissions:\n      contents: read\n/);
+  assert.match(dco, /\n          ref: \$\{\{ github\.event\.pull_request\.head\.sha \}\}\n/);
   assert.match(dco, /\n          fetch-depth: 0\n/);
   assert.match(dco, /\n          persist-credentials: false\n/);
   assert.doesNotMatch(dco, /continue-on-error|\|\| true|contents:\s*write|actions:\s*write|write-all/);
+  assert.doesNotMatch(dco, /<\s*<\(\s*git rev-list/, 'git rev-list must not run inside process substitution');
   const script = stepScript('ci.yml', 'Check DCO sign-off on pull request commits');
   assert.doesNotMatch(script, /\$\{\{/, 'no GitHub expression interpolation inside run:');
+  assert.match(script, /<<< "\$commits"/, 'loops over captured commits string');
   assert.match(dco, /BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/);
   assert.match(dco, /HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/);
+  assert.match(dco, /PR_USER_TYPE: \$\{\{ github\.event\.pull_request\.user\.type \}\}/);
+  assert.match(dco, /PR_USER_LOGIN: \$\{\{ github\.event\.pull_request\.user\.login \}\}/);
 });
 
-test('dco CI script rejects unsigned and mismatched commits naming SHA, subject, and reason, and accepts matching sign-offs and Dependabot/GitHub bots', () => {
+test('dco CI script rejects unsigned and mismatched commits naming SHA, subject, and reason, fails closed on bad ranges, and prevents bot spoofing', () => {
   const script = stepScript('ci.yml', 'Check DCO sign-off on pull request commits');
   const dir = mkdtempSync(join(tmpdir(), 'warehouse-dco-'));
+  const realGit = spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  assert.ok(realGit, 'git executable found');
   const gitCommit = (name, email, message, signoff = false) => {
     const args = ['-c', `user.name=${name}`, '-c', `user.email=${email}`, '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty'];
     if (signoff) args.push('-s');
@@ -966,10 +973,10 @@ test('dco CI script rejects unsigned and mismatched commits naming SHA, subject,
     assert.equal(rev.status, 0, rev.stderr);
     return rev.stdout.trim();
   };
-  const runDco = (baseSha, headSha) => spawnSync('bash', ['-e', '-c', script], {
+  const runDco = (baseSha, headSha, extraEnv = {}) => spawnSync('bash', ['-c', script], {
     cwd: dir,
     encoding: 'utf8',
-    env: { ...process.env, BASE_SHA: baseSha, HEAD_SHA: headSha },
+    env: { ...process.env, BASE_SHA: baseSha, HEAD_SHA: headSha, ...extraEnv },
   });
   try {
     const init = spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir, encoding: 'utf8' });
@@ -1010,20 +1017,59 @@ test('dco CI script rejects unsigned and mismatched commits naming SHA, subject,
     const okBranch = spawnSync('git', ['checkout', '-q', '-B', 'signed', base], { cwd: dir, encoding: 'utf8' });
     assert.equal(okBranch.status, 0, okBranch.stderr);
     const signedSha = gitCommit('Alice Contributor', 'alice@example.invalid', 'feat: properly signed commit', true);
-    const signedRun = runDco(base, signedSha);
+    const signedRun = runDco(base, signedSha, { PR_USER_TYPE: 'User', PR_USER_LOGIN: 'alice' });
     assert.equal(signedRun.status, 0, signedRun.stdout + signedRun.stderr);
 
-    // 5. Dependabot and GitHub bot commits without Signed-off-by pass.
-    const botBranch = spawnSync('git', ['checkout', '-q', '-B', 'bots', base], { cwd: dir, encoding: 'utf8' });
-    assert.equal(botBranch.status, 0, botBranch.stderr);
-    gitCommit('dependabot[bot]', '49699333+dependabot[bot]@users.noreply.github.com', 'build(deps): bump actions/checkout', false);
-    const botHead = gitCommit('github-actions[bot]', '41898282+github-actions[bot]@users.noreply.github.com', 'chore: automated update', false);
-    const botRun = runDco(base, botHead);
-    assert.equal(botRun.status, 0, botRun.stdout + botRun.stderr);
+    // 5. Bot spoofing prevention: unsigned bot commit fails for human PRs / mismatched actors / unapproved bots,
+    // and passes ONLY when PR_USER_TYPE=Bot, PR_USER_LOGIN is an allowlisted bot, and commit author matches.
+    const dependabotBranch = spawnSync('git', ['checkout', '-q', '-B', 'bot-dependabot', base], { cwd: dir, encoding: 'utf8' });
+    assert.equal(dependabotBranch.status, 0, dependabotBranch.stderr);
+    const dependabotSha = gitCommit('dependabot[bot]', '49699333+dependabot[bot]@users.noreply.github.com', 'build(deps): bump actions/checkout', false);
 
-    // 6. Missing or unknown BASE_SHA/HEAD_SHA fails closed.
-    assert.equal(runDco('', signedSha).status, 1);
-    assert.equal(runDco('0'.repeat(40), signedSha).status, 1);
+    assert.equal(runDco(base, dependabotSha, { PR_USER_TYPE: 'User', PR_USER_LOGIN: 'alice' }).status, 1, 'forged dependabot[bot] commit fails on human PR');
+    assert.equal(runDco(base, dependabotSha, { PR_USER_TYPE: 'User', PR_USER_LOGIN: 'dependabot[bot]' }).status, 1, 'PR_USER_TYPE=User cannot impersonate bot');
+    assert.equal(runDco(base, dependabotSha).status, 1, 'unset PR_USER_TYPE/PR_USER_LOGIN does not exempt bot commit');
+    assert.equal(runDco(base, dependabotSha, { PR_USER_TYPE: 'Bot', PR_USER_LOGIN: 'github-actions[bot]' }).status, 1, 'mismatched bot login does not exempt dependabot commit');
+    const dependabotOk = runDco(base, dependabotSha, { PR_USER_TYPE: 'Bot', PR_USER_LOGIN: 'dependabot[bot]' });
+    assert.equal(dependabotOk.status, 0, dependabotOk.stdout + dependabotOk.stderr);
+
+    const ghActionsBranch = spawnSync('git', ['checkout', '-q', '-B', 'bot-gh-actions', base], { cwd: dir, encoding: 'utf8' });
+    assert.equal(ghActionsBranch.status, 0, ghActionsBranch.stderr);
+    const ghActionsSha = gitCommit('github-actions[bot]', '41898282+github-actions[bot]@users.noreply.github.com', 'chore: automated update', false);
+    assert.equal(runDco(base, ghActionsSha, { PR_USER_TYPE: 'User', PR_USER_LOGIN: 'alice' }).status, 1, 'forged github-actions[bot] fails on human PR');
+    const ghActionsOk = runDco(base, ghActionsSha, { PR_USER_TYPE: 'Bot', PR_USER_LOGIN: 'github-actions[bot]' });
+    assert.equal(ghActionsOk.status, 0, ghActionsOk.stdout + ghActionsOk.stderr);
+
+    const customBotBranch = spawnSync('git', ['checkout', '-q', '-B', 'bot-custom', base], { cwd: dir, encoding: 'utf8' });
+    assert.equal(customBotBranch.status, 0, customBotBranch.stderr);
+    const customBotSha = gitCommit('custom-bot[bot]', '12345+custom-bot[bot]@users.noreply.github.com', 'chore: custom bot commit', false);
+    assert.equal(runDco(base, customBotSha, { PR_USER_TYPE: 'Bot', PR_USER_LOGIN: 'custom-bot[bot]' }).status, 1, 'non-allowlisted bot is not exempt');
+
+    const badBotEmailBranch = spawnSync('git', ['checkout', '-q', '-B', 'bot-bad-email', base], { cwd: dir, encoding: 'utf8' });
+    assert.equal(badBotEmailBranch.status, 0, badBotEmailBranch.stderr);
+    const badBotEmailSha = gitCommit('dependabot[bot]', 'dependabot@evil.example', 'build(deps): spoofed email', false);
+    assert.equal(runDco(base, badBotEmailSha, { PR_USER_TYPE: 'Bot', PR_USER_LOGIN: 'dependabot[bot]' }).status, 1, 'bot commit without users.noreply.github.com email is rejected');
+
+    // 6. Missing/unknown SHAs, empty range (BASE_SHA == HEAD_SHA), and failing git rev-list all fail closed.
+    assert.equal(runDco('', signedSha).status, 1, 'missing BASE_SHA fails closed');
+    assert.equal(runDco(base, '').status, 1, 'missing HEAD_SHA fails closed');
+    assert.equal(runDco('0'.repeat(40), signedSha).status, 1, 'unknown BASE_SHA fails closed');
+    assert.equal(runDco(base, '0'.repeat(40)).status, 1, 'unknown HEAD_SHA fails closed');
+    const emptyRange = runDco(signedSha, signedSha);
+    assert.equal(emptyRange.status, 1, 'empty range BASE_SHA == HEAD_SHA fails closed');
+    assert.match(emptyRange.stdout, /No commits found in range/);
+
+    const fakeBin = join(dir, 'fake-bin');
+    mkdirSync(fakeBin);
+    writeFileSync(join(fakeBin, 'git'), `#!/bin/sh
+if [ "\${1:-}" = "rev-list" ]; then
+  echo "fatal: simulated rev-list failure" >&2
+  exit 128
+fi
+exec ${JSON.stringify(realGit)} "$@"
+`, { mode: 0o700 });
+    const revListFail = runDco(base, signedSha, { PATH: `${fakeBin}:${process.env.PATH}` });
+    assert.notEqual(revListFail.status, 0, 'failing git rev-list fails closed');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

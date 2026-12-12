@@ -1392,8 +1392,8 @@ test('publish-images honors WAREHOUSE_IMAGE_REGISTRY for fork push, --rehearsed,
     const finalManifest = JSON.parse(readFileSync(finalOut, 'utf8'));
     assert.deepEqual(finalManifest.images, rcManifest.images);
 
-    // A manifest naming the upstream gurucold registry is rejected when WAREHOUSE_IMAGE_REGISTRY points to a fork.
-    preReleaseList(f, 'v1.2.3-rc.1');
+    // A manifest whose db image names the upstream gurucold registry is rejected when WAREHOUSE_IMAGE_REGISTRY points to a fork.
+    preReleaseList(f, 'v1.2.3-rc.1', manifest => { manifest.images.db.ref = refOf('db', REGISTRY); }, forkRegistry);
     const mismatched = publish(f, ['--rehearsed', 'v1.2.3', join(f.scratch, 'mismatch.json')], { GITHUB_REPOSITORY: forkRepo, WAREHOUSE_IMAGE_REGISTRY: forkRegistry });
     assert.equal(mismatched.status, 0, mismatched.stderr);
     assert.equal(mismatched.stdout, '');
