@@ -13,9 +13,9 @@ umask 077
 #   --from-release
 #                as without an option, but an image that has to be built is first pulled from the release this checkout is
 #                at, when there is one for the same recipe (setup.sh uses it). A checkout exactly at a release tag (v1.2.3)
-#                fetches that release's release-images.json (https://github.com/abhiguru/supabase-warehouse-template/releases)
+#                fetches that release's release-images.json (https://github.com/gurucold/supabase-warehouse-template/releases)
 #                and, for each service whose recipe fingerprint equals the one in the file, pulls
-#                ghcr.io/abhiguru/supabase-warehouse-template/<service>@sha256:<digest> (the image the release workflow built
+#                ghcr.io/gurucold/supabase-warehouse-template/<service>@sha256:<digest> (the image the release workflow built
 #                with --no-cache, scanned with docs/CONTAINER_SECURITY.md's ledger and pushed), checks that the pulled image
 #                has exactly that digest and that its label org.opencontainers.image.revision is this checkout's commit (the
 #                release workflow puts it on every image it pushes), tags it <project>-<service> and records it as a build
@@ -212,7 +212,7 @@ select_release_images() {
   arch="$(uname -m 2>/dev/null || true)"
   [[ "$arch" == x86_64 ]] || { echo "Not pulling the images of release $tag: they are built for x86-64 and this host is ${arch:-of an unknown architecture}, so the images are built here."; return 0; }
   commit="$(git -C "$ROOT" rev-parse HEAD)" || { echo "Not pulling the images of release $tag: this checkout's commit cannot be read, so the images are built here."; return 0; }
-  url="https://github.com/abhiguru/supabase-warehouse-template/releases/download/${tag//+/%2B}/release-images.json"
+  url="https://github.com/gurucold/supabase-warehouse-template/releases/download/${tag//+/%2B}/release-images.json"
   file="$(mktemp "$state/config/.release-images.XXXXXX" 2>/dev/null)" || { echo "Not pulling the images of release $tag: a temporary file cannot be made in $state/config, so the images are built here."; return 0; }
   release_file="$file"
   if [[ -n "${WAREHOUSE_OFFLINE_BUNDLE:-}" ]]; then

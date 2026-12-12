@@ -3,7 +3,7 @@
 #   bash scripts/publish-images.sh TAG RELEASE_IMAGES_JSON
 #       after scripts/scan-images.sh has built every image with --no-cache and scanned it. For every service that has a recipe in
 #       docker/docker-compose.yml (the optional ones too) it tags the image the scan built, the project's `<project>-<service>`, as
-#       ghcr.io/abhiguru/supabase-warehouse-template/<service>:<tag>, adds the OCI labels org.opencontainers.image.revision (the commit)
+#       ghcr.io/gurucold/supabase-warehouse-template/<service>:<tag>, adds the OCI labels org.opencontainers.image.revision (the commit)
 #       and org.opencontainers.image.version (the tag) to that tag, pushes it, takes the digest the registry answers with, and writes
 #       RELEASE_IMAGES_JSON: the release, its commit and, for each service, the reference by digest and the fingerprint of its recipe
 #       (scripts/image-recipes.mjs). `build-images.sh --from-release` reads that file from the GitHub Release and pulls an image only when
@@ -17,7 +17,7 @@
 #       are built and scanned.
 #   bash scripts/publish-images.sh --retag TAG PRERELEASE LIST_FILE RELEASE_IMAGES_JSON
 #       the final release re-tags the images of that pre-release (`docker buildx imagetools create --prefer-index=false`: a carbon copy
-#       of the manifest, so the digest does not change) as ghcr.io/abhiguru/supabase-warehouse-template/<service>:<tag> and writes
+#       of the manifest, so the digest does not change) as ghcr.io/gurucold/supabase-warehouse-template/<service>:<tag> and writes
 #       RELEASE_IMAGES_JSON with the same digests and `release: TAG`. Nothing is built or scanned: the bytes are the ones that were
 #       scanned and rehearsed for the pre-release. The labels stay those of the pre-release (the revision is the same commit).
 # It needs WAREHOUSE_STATE_DIR (the throwaway state the scan used: its project's images are the ones pushed), a Docker that is logged
@@ -27,8 +27,13 @@
 set -euo pipefail
 umask 077
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-REGISTRY=ghcr.io/abhiguru/supabase-warehouse-template
+REGISTRY="${WAREHOUSE_IMAGE_REGISTRY:-ghcr.io/gurucold/supabase-warehouse-template}"
+REGISTRY="${REGISTRY%/}"
 die() { echo "$*" >&2; exit 1; }
+if ! [[ "$REGISTRY" =~ ^[a-z0-9][a-z0-9._-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+$ ]]; then
+  die "Invalid WAREHOUSE_IMAGE_REGISTRY: $REGISTRY"
+fi
+export WAREHOUSE_IMAGE_REGISTRY="$REGISTRY"
 info() { echo "$*" >&2; }
 USAGE='Usage: bash scripts/publish-images.sh TAG RELEASE_IMAGES_JSON | --rehearsed TAG LIST_FILE | --retag TAG PRERELEASE LIST_FILE RELEASE_IMAGES_JSON'
 mode=push
@@ -87,7 +92,7 @@ if [[ "$mode" == rehearsed ]]; then
   rc_commit="$(git -C "$ROOT" rev-parse -q --verify "refs/tags/$rc^{commit}" || true)"
   [[ "$rc_commit" == "$commit" ]] || { info "Building and scanning the images: the newest pre-release, $rc, is at ${rc_commit:-no commit}, and $tag is at $commit."; exit 0; }
   command -v gh >/dev/null || { info "Building and scanning the images: gh is not installed, so the list of $rc cannot be downloaded."; exit 0; }
-  if ! why="$(gh release download "$rc" --repo "${GITHUB_REPOSITORY:-abhiguru/supabase-warehouse-template}" --pattern release-images.json --output "$file" --clobber 2>&1)"; then
+  if ! why="$(gh release download "$rc" --repo "${GITHUB_REPOSITORY:-gurucold/supabase-warehouse-template}" --pattern release-images.json --output "$file" --clobber 2>&1)"; then
     rm -f -- "$file"
     info "Building and scanning the images: the list of images of $rc could not be downloaded (${why##*$'\n'})."
     exit 0

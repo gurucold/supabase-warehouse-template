@@ -139,18 +139,20 @@ SELECT pg_temp.cw_assert((SELECT count(*) FROM public.goodsreceived)=:grns_befor
   AND NOT EXISTS (SELECT 1 FROM public.goodsreceived WHERE gr_no IN ('CWLN','CWLP')),
  'a refused save_grn wrote no GRN and no line');
 -- A line with a packaging of NULL or a short name is unaffected by the check.
+-- WH-44: a line without packaging stays NULL only on a legacy NULL-packaging item.
+INSERT INTO public.items(name,packaging) VALUES ('CW Legacy Short',NULL) RETURNING id AS legacy_item \gset
 SELECT pg_temp.cw_save(:'staff_claims'::jsonb,'CWS1',:'orchard'::uuid,
-  jsonb_build_array(jsonb_build_object('item_id',:'wide_item'::uuid,'item_name','Short','qty',2,'weight',40,'rack','R1'))) AS short_save \gset
+  jsonb_build_array(jsonb_build_object('item_id',:'legacy_item'::uuid,'item_name','Short','qty',2,'weight',40,'rack','R1'))) AS short_save \gset
 SELECT pg_temp.cw_assert(:'short_save'::jsonb->>'success'='true','a short name without packaging is still saved: '||:'short_save');
 
 -- update_grn: the same two codes, and the GRN stays as it was.
 SELECT id AS wide_grn FROM public.goodsreceived WHERE gr_no='CWS1' \gset
 SELECT t.id AS short_line FROM public.goodsreceived_trl t WHERE t.gr_id=:'wide_grn'::uuid \gset
-SELECT pg_temp.cw_upd(:'staff_claims'::jsonb,:'wide_grn'::uuid, jsonb_build_array(jsonb_build_object('id',:'short_line'::uuid,'item_id',:'wide_item'::uuid,
+SELECT pg_temp.cw_upd(:'staff_claims'::jsonb,:'wide_grn'::uuid, jsonb_build_array(jsonb_build_object('id',:'short_line'::uuid,'item_id',:'legacy_item'::uuid,
   'item_name',:'name81','packaging','Bag','qty',2,'weight',40,'rack','R1'))) AS upd_name \gset
 SELECT pg_temp.cw_assert(:'upd_name'::jsonb->>'error_code'='item_name_too_long' AND (:'upd_name'::jsonb#>>'{data,limit}')::int=80
   AND (:'upd_name'::jsonb#>>'{data,index}')::int=0,'update_grn: an 81 character item name answers item_name_too_long: '||:'upd_name');
-SELECT pg_temp.cw_upd(:'staff_claims'::jsonb,:'wide_grn'::uuid, jsonb_build_array(jsonb_build_object('id',:'short_line'::uuid,'item_id',:'wide_item'::uuid,
+SELECT pg_temp.cw_upd(:'staff_claims'::jsonb,:'wide_grn'::uuid, jsonb_build_array(jsonb_build_object('id',:'short_line'::uuid,'item_id',:'legacy_item'::uuid,
   'item_name','Short','packaging',:'pack41','qty',2,'weight',40,'rack','R1'))) AS upd_pack \gset
 SELECT pg_temp.cw_assert(:'upd_pack'::jsonb->>'error_code'='packaging_too_long' AND (:'upd_pack'::jsonb#>>'{data,limit}')::int=40,
  'update_grn: a 41 character packaging answers packaging_too_long: '||:'upd_pack');

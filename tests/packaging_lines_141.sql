@@ -53,6 +53,10 @@ SELECT pg_temp.pk_assert(public.create_customer('Packaging Test Customer','98777
 SELECT pg_temp.pk_assert(public.create_item('Packaging Test Garlic','Bag')->>'success'='true','catalog item');
 SELECT id AS cust FROM public.customers WHERE name='Packaging Test Customer' \gset
 SELECT id AS item_id FROM public.items WHERE name='Packaging Test Garlic' \gset
+-- WH-44: keep Packaging Test Garlic as a legacy NULL-packaging item so caller-supplied Box/Bag lines test mixed lots on one item_id.
+RESET ROLE;
+UPDATE public.items SET packaging=NULL WHERE id=:'item_id'::uuid;
+SET LOCAL ROLE authenticated;
 SELECT pg_temp.pk_assert(public.replace_item_rates(:'item_id'::uuid,:'cust'::uuid,'monthly','2026-01-01'::date,jsonb_build_array(jsonb_build_object('weight_min',0,'weight_max',100,'unit_price',5,'labour_rate',2,'tax_percent',5)))->>'success'='true','rate');
 -- PK1 is dispatched in full and invoiced; PK2 keeps stock. The lots carry different packaging words on purpose (PK3 'Box' next to PK2 'Bag').
 SELECT pg_temp.pk_assert(public.save_grn(p_sender_name=>'Fixture Sender',p_supervisor_id=>(SELECT id FROM public.user_profiles WHERE NOT is_service_account ORDER BY created_at LIMIT 1),p_supervisor_name=>'Fixture Supervisor',p_gr_no=>'PK1',p_date=>'2026-04-01T12:00:00Z',p_customer_id=>:'cust'::uuid,p_customer_name=>'Packaging Test Customer',

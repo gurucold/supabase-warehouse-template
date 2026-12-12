@@ -89,6 +89,10 @@ SELECT id AS cc FROM public.customers WHERE name='Decision Customer C' \gset
 SELECT id AS cd FROM public.customers WHERE name='Decision Customer D' \gset
 SELECT id AS potatoes FROM public.items WHERE name='Decision Potatoes' \gset
 SELECT id AS onions FROM public.items WHERE name='Decision Onions' \gset
+-- WH-44: keep Decision Onions as a legacy NULL-packaging item so D2's unlocked-lot packaging change (Bag -> Sack on DG1-O) keeps testing caller packaging edits.
+RESET ROLE;
+UPDATE public.items SET packaging=NULL WHERE id=:'onions'::uuid;
+SET LOCAL ROLE authenticated;
 -- DG1  A  dispatched-not-invoiced lot (potatoes 100, 5 dispatched on DDX1 dated 2026-05-02), a second lot nothing touches
 -- DGI  A  potatoes 10, fully dispatched on DDI (2026-05-02) and invoiced 92001: the invoiced GRN, lot and dispatch
 SELECT pg_temp.rd_assert(public.save_grn(p_sender_name=>'Fixture Sender',p_supervisor_id=>(SELECT id FROM public.user_profiles WHERE NOT is_service_account ORDER BY created_at LIMIT 1),p_supervisor_name=>'Fixture Supervisor',p_gr_no=>'DG1',p_date=>'2026-04-01T12:00:00Z',p_customer_id=>:'ca'::uuid,p_customer_name=>'Decision Customer A',

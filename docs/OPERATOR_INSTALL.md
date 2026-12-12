@@ -170,7 +170,7 @@ private state and provider files. A checkout cloned under 077 makes PostgreSQL f
 `Permission denied` while still reporting a healthy process.
 
 ```bash
-(umask 022; git clone https://github.com/abhiguru/supabase-warehouse-template.git backend)
+(umask 022; git clone https://github.com/gurucold/supabase-warehouse-template.git backend)
 cd backend
 (umask 022; git checkout --detach vX.Y.Z)    # the newest release tag, from the GitHub releases page; main is development, not a release
 ```
@@ -1436,7 +1436,7 @@ If the external doctor reports `fetch failed` right after you routed the hostnam
 `otp_daily_provider_attempt_cap` set, or the first sign-in tests can cost real SMS money without limit
 ([Authentication and OTP limits](#authentication-and-otp-limits); the `INSERT` and the read-back are there).
 
-Install the companion app ([rn-warehouse-template](https://github.com/abhiguru/rn-warehouse-template)), select this
+Install the companion app ([rn-warehouse-template](https://github.com/gurucold/rn-warehouse-template)), select this
 origin and confirm the company name it discovers. Then, with fictional data and owned phones:
 
 1. Sign in as the administrator with a real SMS code.
@@ -2861,14 +2861,14 @@ and cost only disk; `docker image rm <ref>` removes one).
   (`vX.Y.Z`, which is what `upgrade.sh vX.Y.Z` leaves and what a fresh clone of the tag is) downloads that release's
   `release-images.json` from the GitHub Release (https, one file, 60 seconds). The release workflow built every image of the tag
   without the build cache, scanned it with the exception ledger ([CONTAINER_SECURITY.md](CONTAINER_SECURITY.md#exception-ledger-and-the-image-scan))
-  and pushed it to `ghcr.io/abhiguru/supabase-warehouse-template/<service>`; the file lists each image by digest with the fingerprint of
+  and pushed it to `ghcr.io/gurucold/supabase-warehouse-template/<service>`; the file lists each image by digest with the fingerprint of
   its recipe. For each service setup would build whose fingerprint equals the one in the file, it runs `docker pull` of
   `<service>@sha256:<digest>`, checks that the image on the host carries that digest, tags it `<project>-<service>` and records it as a build
   would, so nothing downstream differs. It prints which services were pulled and which built, for example
   `Taken from the release: 4 (0 already on this host) (db functions pdf-renderer storage); built 1 here (gateway).` ("already on this host" counts the images the upgrade preflight pulled ahead) Everything else builds here as
   always, with one line that says why: a checkout that is not at a tag (`main`, a branch, a copy you changed), a release whose file
   is missing or cannot be read (the release is still a draft, GitHub or `ghcr.io` cannot be reached), a file that names another
-  commit or release, or a reference outside `ghcr.io/abhiguru/supabase-warehouse-template`, a recipe in your checkout that is not
+  commit or release, or a reference outside `ghcr.io/gurucold/supabase-warehouse-template`, a recipe in your checkout that is not
   the released one (a file below `docker/<service>` is not as released: changed, but also untracked or ignored, such as a `.env` left in `docker/sensor-bridge` or a `__pycache__` folder), an image that cannot be pulled, or one whose digest is not the one asked
   for. Nothing is fetched when no image needs building. Pulling needs about the same disk and less time than building; it
   does not need Debian, npm or Chrome for Testing to answer. The trust is GitHub's account of the repository, as for `git fetch`: the

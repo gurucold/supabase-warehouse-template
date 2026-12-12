@@ -122,8 +122,7 @@ jobs:
 
   publish-images:
     needs: release
-    # A fork has no right to this registry namespace; its tags are still validated by the job above.
-    if: github.repository == 'abhiguru/supabase-warehouse-template'
+    # Each repository (gurucold or a fork) publishes to its own ghcr.io/${GITHUB_REPOSITORY,,} namespace.
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     permissions:
       contents: write
@@ -136,6 +135,7 @@ jobs:
           install -d -m 700 "$RUNNER_TEMP/docker-config" "$RUNNER_TEMP/trivy-cache"
           echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"
           echo "TRIVY_CACHE_DIR=$RUNNER_TEMP/trivy-cache" >> "$GITHUB_ENV"
+          echo "WAREHOUSE_IMAGE_REGISTRY=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
       - name: Tools this job needs on the runner
         run: |
           for t in jq gh curl sha256sum; do command -v "$t" >/dev/null || { echo "::error::$t is not installed on this runner"; exit 1; }; done
@@ -224,7 +224,7 @@ jobs:
           [[ -n "$refs" ]] || { echo "::error::release-images.json lists no image."; exit 1; }
           for ref in $refs; do
             cosign sign "$ref" || { echo "::error::Could not sign $ref."; exit 1; }
-            bash scripts/verify-image-signature.sh "$ref" || { echo "::error::The signature of $ref does not check."; exit 1; }
+            WAREHOUSE_COSIGN_IDENTITY_REGEXP="^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/release\\.yml@refs/tags/v[0-9].*$" bash scripts/verify-image-signature.sh "$ref" || { echo "::error::The signature of $ref does not check."; exit 1; }
             if WAREHOUSE_COSIGN_IDENTITY_REGEXP='^https://github\.com/example/not-this-repository/.*$' bash scripts/verify-image-signature.sh "$ref" 2> /dev/null; then
               echo "::error::The check accepted $ref against a wrong identity."; exit 1
             fi
@@ -232,7 +232,7 @@ jobs:
       - name: Check that the images pull without credentials
         # A package GitHub creates on the first push can start private. A facility could not pull it and would build silently, which
         # defeats the point: this run fails instead, before the list is attached. After the first release, set each package under
-        # github.com/abhiguru?tab=packages to Public (docs/RELEASE_CHECKLIST.md), then run this workflow again.
+        # github.com/orgs/gurucold/packages (or the repository owner's Packages page for a fork) to Public (docs/RELEASE_CHECKLIST.md), then run this workflow again.
         run: |
           docker logout ghcr.io
           refs="$(jq -r '.images[].ref' "$RUNNER_TEMP/release-images.json")"
@@ -263,7 +263,7 @@ jobs:
         run: |
           docker logout ghcr.io
           if [[ -n "${WAREHOUSE_STATE_DIR:-}" && -d "$WAREHOUSE_STATE_DIR" ]]; then
-            registry=ghcr.io/abhiguru/supabase-warehouse-template
+            registry="${WAREHOUSE_IMAGE_REGISTRY:-ghcr.io/${GITHUB_REPOSITORY,,}}"
             image_tag="${GITHUB_REF_NAME//+/_}"
             recipes="$(bash scripts/compose.sh --profile '*' config --format json | node scripts/image-recipes.mjs fingerprints)" || { echo "::warning::could not list the image recipes; nothing removed"; recipes=''; }
             while IFS=$'\t' read -r service _ image; do

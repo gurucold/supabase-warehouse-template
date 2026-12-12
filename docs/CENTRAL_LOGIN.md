@@ -7,7 +7,7 @@ this backend checks the token and what it answers.
 
 The overall design, the app screens and the open questions are in the app
 repository's
-[docs/CENTRAL_LOGIN.md](https://github.com/abhiguru/rn-warehouse-template/blob/main/docs/CENTRAL_LOGIN.md).
+[docs/CENTRAL_LOGIN.md](https://github.com/gurucold/rn-warehouse-template/blob/main/docs/CENTRAL_LOGIN.md).
 
 Central login is **off** until the operator configures the association's
 issuer (see [Operator settings](#operator-settings)). Local SMS sign-in
@@ -347,7 +347,7 @@ key file; for an older backup it prints the one rerun that puts the key file bac
 
 ## Built, and not built
 
-Built: the central identity service (the public, open source repository [abhiguru/central-identity-template](https://github.com/abhiguru/central-identity-template)), the app's central sign-in, My facilities and the code step for
+Built: the central identity service (the public, open source repository [gurucold/central-identity-template](https://github.com/gurucold/central-identity-template)), the app's central sign-in, My facilities and the code step for
 a facility that asks for its own code, and this endpoint with migration 81 (the association's sign-in opens an existing
 person profile; a facility's own code only when it asks; service accounts refused).
 

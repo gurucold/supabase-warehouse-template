@@ -4,7 +4,7 @@ Self-hosted backend for a cold-storage warehouse: goods receipts, dispatches,
 invoices, customer orders and phone-OTP login on PostgreSQL, PostgREST,
 Storage, Deno edge functions and a PDF renderer, one installation
 per warehouse. It is used from the companion
-[React Native app](https://github.com/abhiguru/rn-warehouse-template).
+[React Native app](https://github.com/gurucold/rn-warehouse-template).
 
 Built for cold storages in India: sign-in uses +91 phone numbers and MSG91 SMS codes, amounts are in rupees with GST, and dates and times are India time. Use in another country is not supported yet.
 
@@ -64,7 +64,7 @@ Point an AI coding agent at this repository and tell it to install the backend. 
    6. A Slack webhook file (`off` only for a test install).
    7. The ping URL of an external heartbeat, a dead-man switch such as healthchecks.io ([External heartbeat](docs/MONITORING.md#external-heartbeat-the-dead-man-switch)), given as a private file (`--heartbeat-url-file`), or `off`. An association member is told the URL of its association check; if the operator declines, doctor keeps a warning unless they record the decision.
    8. A letterhead file, or `off`.
-   9. Central sign-in, yes or no; if yes, the issuer and the key URL or file ([Central sign-in](docs/OPERATOR_INSTALL.md#central-sign-in)); if no, SMS sign-in only. If yes, also ask whether to require this facility's own SMS code at every central sign-in (`--central-local-code on`, default off; read the trade-off in [Central sign-in](docs/OPERATOR_INSTALL.md#central-sign-in)). Also ask whether a central sign-in alone may open an existing administrator's profile (`--central-admin-trust yes|no`, default yes: today's rule for members; no = administrators also enter a code this facility sends by SMS). A facility on central sign-in also needs its own SMS provider (`--provider-env`), so customers can still sign in when the central service can't send codes. The operator gives the association this facility's exact public origin (the `--api-url`) for its catalogue. The central identity service is not part of a facility install, and it is optional and open source ([central-identity-template](https://github.com/abhiguru/central-identity-template)): an association or group of facilities runs one, and its primary operator installs it once from that repository. A single facility does not need it. A facility that joins one needs only the issuer and the key set from the operator of that service.
+   9. Central sign-in, yes or no; if yes, the issuer and the key URL or file ([Central sign-in](docs/OPERATOR_INSTALL.md#central-sign-in)); if no, SMS sign-in only. If yes, also ask whether to require this facility's own SMS code at every central sign-in (`--central-local-code on`, default off; read the trade-off in [Central sign-in](docs/OPERATOR_INSTALL.md#central-sign-in)). Also ask whether a central sign-in alone may open an existing administrator's profile (`--central-admin-trust yes|no`, default yes: today's rule for members; no = administrators also enter a code this facility sends by SMS). A facility on central sign-in also needs its own SMS provider (`--provider-env`), so customers can still sign in when the central service can't send codes. The operator gives the association this facility's exact public origin (the `--api-url`) for its catalogue. The central identity service is not part of a facility install, and it is optional and open source ([central-identity-template](https://github.com/gurucold/central-identity-template)): an association or group of facilities runs one, and its primary operator installs it once from that repository. A single facility does not need it. A facility that joins one needs only the issuer and the key set from the operator of that service.
    10. The SMS ceilings: SMS sends an hour (default 60) and a day (default 300) for the whole facility (`--sms-hourly-ceiling`, `--sms-daily-ceiling`; `otp_global_hourly_cap`, `otp_daily_provider_attempt_cap`).
    11. The host time zone, the facility's own.
    12. The state directory (absolute, outside the checkout; the guide uses `/srv/warehouse/<name>`).
@@ -78,7 +78,7 @@ The installation user needs `sudo` for a few commands (Docker's install, the sta
 **Read the guide from a local clone at the release tag, never through a web fetch:** [docs/OPERATOR_INSTALL.md](docs/OPERATOR_INSTALL.md) is about 244,000 characters, which a fetch cuts or summarises, and `main` is not a release. Clone it first, with the commands of the guide's [Host prerequisites](docs/OPERATOR_INSTALL.md#host-prerequisites) (Node and Docker come first there):
 
 ```bash
-(umask 022; git clone https://github.com/abhiguru/supabase-warehouse-template.git backend)
+(umask 022; git clone https://github.com/gurucold/supabase-warehouse-template.git backend)
 cd backend
 (umask 022; git checkout --detach "$(git tag --list 'v[0-9]*' --sort=-v:refname | grep -v -- '-' | head -n 1)")   # the newest release tag, not an -rc
 ```
@@ -110,7 +110,7 @@ Then read the guide's sections in pieces with the file reader (the table of cont
    ([Setup](docs/OPERATOR_INSTALL.md#setup)), then the full
    [external doctor](docs/OPERATOR_INSTALL.md#external-doctor) through the public origin.
 
-If the operator chose the app too, continue with the app's [Install with an AI agent](https://github.com/abhiguru/rn-warehouse-template#install-with-an-ai-agent) (Expo Go), using this origin and, with central sign-in, the issuer from input 9.
+If the operator chose the app too, continue with the app's [Install with an AI agent](https://github.com/gurucold/rn-warehouse-template#install-with-an-ai-agent) (Expo Go), using this origin and, with central sign-in, the issuer from input 9.
 
 **Stop and ask the operator** when an input is missing, when a step needs a payment or licence decision or an account outside the host,
 or when a step fails the same way twice; look in [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) first.

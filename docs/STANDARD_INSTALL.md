@@ -115,7 +115,7 @@ The Slack webhook is an incoming webhook of a Slack app ([MONITORING.md](MONITOR
 
 ```bash
 cd ~
-(umask 022; git clone https://github.com/abhiguru/supabase-warehouse-template.git backend)
+(umask 022; git clone https://github.com/gurucold/supabase-warehouse-template.git backend)
 cd backend
 (umask 022; git checkout --detach "$(git tag --list 'v[0-9]*' --sort=-v:refname | grep -v -- '-' | head -n 1)")
 git describe --tags
@@ -312,7 +312,7 @@ The daily backup runs at 02:30 in the machine's time zone (set in step 1).
 
 **Type** (on the administrator's phone, Android 12 or newer, 4 GB of memory)
 
-Install the app as the app repository's README describes ([Install the app](https://github.com/abhiguru/rn-warehouse-template#install-the-app)),
+Install the app as the app repository's README describes ([Install the app](https://github.com/gurucold/rn-warehouse-template#install-the-app)),
 open it, tap **Choose your warehouse server**, enter `https://warehouse.example.com` (the `--api-url` of step 4), then sign in with the
 administrator's mobile number and the SMS code that arrives.
 

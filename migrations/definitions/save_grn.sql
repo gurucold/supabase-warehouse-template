@@ -36,6 +36,7 @@ AS $function$
       v_pre_ids uuid[];
       v_pre_mapping jsonb;
       v_accepter uuid;
+      v_item_packaging character varying(40);
 BEGIN
   PERFORM warehouse_security.authorize_rpc('save_grn',jsonb_build_object('p_customer_id',p_customer_id));
   -- Migration 90: rates typed on the GRN sheet are an administrator's or a supervisor's.
@@ -337,6 +338,12 @@ BEGIN
                   RAISE EXCEPTION 'Weight must be at most 9999 for item at index %', v_item_index;
               END IF;
 
+              -- WH-44: derive/enforce each line's packaging word from the matched catalog item (when defined).
+              SELECT NULLIF(warehouse_security.clean_packaging(i.packaging), '')
+              INTO v_item_packaging
+              FROM public.items i
+              WHERE i.id = (v_item->>'item_id')::uuid;
+
               INSERT INTO goodsreceived_trl (
                   id,
                   gr_id,
@@ -353,7 +360,7 @@ BEGIN
                   v_grn_id,
                   (v_item->>'item_id')::uuid,
                   v_item->>'item_name',
-                  v_item->>'packaging',
+                  COALESCE(v_item_packaging, NULLIF(warehouse_security.clean_packaging(v_item->>'packaging'), '')),
                   (v_item->>'qty')::int,
                   (v_item->>'qty')::int,
                   COALESCE((v_item->>'weight')::int, 0),
@@ -458,7 +465,14 @@ BEGIN
           -- of the block, after every write and every refusal above: the answer is raised as 'dup_warn' (the handler returns the
           -- DETAIL), the block is rolled back, and the answer is never stored under the key.
           IF COALESCE(p_warn_duplicate, false) AND p_idempotency_key IS NOT NULL THEN
-              v_duplicate := warehouse_security.possible_duplicate_grn(p_customer_id, p_date, p_items, v_grn_id, p_recorded_at);
+              v_duplicate := warehouse_security.possible_duplicate_grn(
+                  p_customer_id,
+                  p_date,
+                  (SELECT COALESCE(jsonb_agg(jsonb_build_object('item_id', t.item_id, 'packaging', t.packaging)), '[]'::jsonb)
+                     FROM goodsreceived_trl t
+                    WHERE t.gr_id = v_grn_id),
+                  v_grn_id,
+                  p_recorded_at);
               IF v_duplicate IS NOT NULL THEN
                   RAISE EXCEPTION 'dup_warn' USING ERRCODE = 'P0001', DETAIL = v_duplicate::text;
               END IF;

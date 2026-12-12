@@ -92,6 +92,10 @@ DECLARE
     v_sender_missing boolean;
     v_supervisor_missing boolean;
     v_held boolean;
+    v_item_packaging character varying(40);
+    v_rates_only boolean := false;
+    v_line_invoiced boolean := false;
+    v_grn_invoice_state text;
 BEGIN
   PERFORM warehouse_security.authorize_rpc('update_grn',jsonb_build_object('p_grn_id',p_grn_id,'p_customer_id',p_customer_id));
   -- Migration 190 (WH-180): a GRN imported from the previous system is read-only (IMPORTED_READ_ONLY), except its rates: a call whose
@@ -330,6 +334,9 @@ BEGIN
         ORDER BY i.inv_fin_year, i.inv_no, i.id
         LIMIT 1;
         v_is_invoiced := v_inv_no IS NOT NULL OR v_stored_invoiced;
+        IF v_is_invoiced THEN
+            v_grn_invoice_state := warehouse_security.grn_invoice_state(p_grn_id);
+        END IF;
 
         -- Migration 130 (D10): a GRN date that changes is not a future day (today in India). A stored future date that is sent
         -- back as it is stays editable.
@@ -374,7 +381,7 @@ BEGIN
 
         -- D9: a line without an id is a new lot; an invoiced GRN takes none. Migration 165: a partly invoiced GRN (the facility
         -- invoices goods as they leave) takes new lots; with that setting off no GRN is partly invoiced.
-        IF v_is_invoiced AND warehouse_security.grn_invoice_state(p_grn_id) IS DISTINCT FROM 'partly_invoiced' AND EXISTS (SELECT 1 FROM jsonb_array_elements(p_items) AS x(e) WHERE x.e->>'id' IS NULL) THEN
+        IF v_is_invoiced AND v_grn_invoice_state IS DISTINCT FROM 'partly_invoiced' AND EXISTS (SELECT 1 FROM jsonb_array_elements(p_items) AS x(e) WHERE x.e->>'id' IS NULL) THEN
             RETURN warehouse_security.refuse('GRN_INVOICED',
                 CASE WHEN v_inv_no IS NULL
                      THEN format('GRN %s is invoiced. A line can''t be added. Delete the invoice first.', v_stored_gr_no)
@@ -490,6 +497,16 @@ BEGIN
         --   WH-233's rules still hold for them: an edit that changes the sender name may not leave it blank, and one that changes the
         --   supervisor (id or name) must leave both. The same id (or still none) with the same name, both trimmed, is as stored.
         -- These come after every refusal above and before anything is written, so the GRN is unchanged after a refusal.
+        -- WH-44 / WH-250: detect a rates-only save before any write so stored line packaging stays untouched.
+        -- The comparison is sent the arguments as this function received them: a sent blank name or registration (NULL after the
+        -- trimming above) goes as '' so that it is compared with the stored value, and an omitted one as NULL ("as stored").
+        v_rates_only := p_rates IS NOT NULL
+                        AND warehouse_security.grn_save_keeps_stored(p_grn_id, p_gr_no, p_date, p_customer_id, p_customer_name,
+                              p_sender_id, CASE WHEN v_sender_name_sent THEN COALESCE(p_sender_name, '') END,
+                              p_supervisor_id, CASE WHEN v_supervisor_name_sent THEN COALESCE(p_supervisor_name, '') END,
+                              CASE WHEN v_registration_sent THEN COALESCE(p_registration, '') END, p_note, p_leon,
+                              p_pricing_mode, p_items, p_images, p_duration_mode, true);
+
         SELECT g.sender_name, g.supervisor_id, g.supervisor_name
         INTO v_stored_sender_name, v_stored_supervisor_id, v_stored_supervisor_name
         FROM goodsreceived g
@@ -500,16 +517,9 @@ BEGIN
         v_sender_missing := warehouse_security.is_blank_text(v_result_sender_name);
         v_supervisor_missing := v_result_supervisor_id IS NULL OR warehouse_security.is_blank_text(v_result_supervisor_name);
         IF v_sender_missing OR v_supervisor_missing THEN
-            -- The comparison is sent the arguments as this function received them: a sent blank name or registration (NULL after the
-            -- trimming above) goes as '' so that it is compared with the stored value, and an omitted one as NULL ("as stored").
             v_held := NOT (session_user = 'supabase_admin'
                            AND NOT warehouse_security.is_blank_text(current_setting('fas.session', true)))
-                      AND NOT (p_rates IS NOT NULL
-                               AND warehouse_security.grn_save_keeps_stored(p_grn_id, p_gr_no, p_date, p_customer_id, p_customer_name,
-                                     p_sender_id, CASE WHEN v_sender_name_sent THEN COALESCE(p_sender_name, '') END,
-                                     p_supervisor_id, CASE WHEN v_supervisor_name_sent THEN COALESCE(p_supervisor_name, '') END,
-                                     CASE WHEN v_registration_sent THEN COALESCE(p_registration, '') END, p_note, p_leon,
-                                     p_pricing_mode, p_items, p_images, p_duration_mode, true));
+                      AND NOT v_rates_only;
             IF v_sender_missing AND (v_held OR NOT warehouse_security.is_blank_text(v_stored_sender_name)) THEN
                 RETURN warehouse_security.refuse('SENDER_REQUIRED', 'Sender name is required', '{}'::jsonb);
             END IF;
@@ -607,10 +617,33 @@ BEGIN
                 WHERE gr_trl_id = (v_item->>'id')::uuid;
 
                 IF v_dispatched_qty = 0 THEN
+                    -- WH-44: derive/enforce an unlocked line's packaging word from the matched catalog item (when defined).
+                    -- Preserve stored packaging on rates-only saves (WH-250) and live-invoiced GRNs/lots (even when 0 dispatched,
+                    -- except uninvoiced lots on a partly_invoiced GRN).
+                    v_line_invoiced := (v_is_invoiced AND v_grn_invoice_state IS DISTINCT FROM 'partly_invoiced')
+                        OR EXISTS (
+                            SELECT 1
+                            FROM invoice_trl it
+                            JOIN dispatch_trl dt ON dt.id = it.disp_trl_id
+                            JOIN invoice i ON i.id = it.invoice_id AND i.deleted_at IS NULL AND i.cancelled_at IS NULL
+                            WHERE dt.gr_trl_id = (v_item->>'id')::uuid
+                        );
+
+                    v_item_packaging := NULL;
+                    IF NOT v_rates_only AND NOT v_line_invoiced THEN
+                        SELECT NULLIF(warehouse_security.clean_packaging(i.packaging), '')
+                        INTO v_item_packaging
+                        FROM public.items i
+                        WHERE i.id = v_item_master_id;
+                    END IF;
+
                     UPDATE goodsreceived_trl SET
                         item_id = v_item_master_id,
                         item_name = v_item_name,
-                        packaging = v_item->>'packaging',
+                        packaging = CASE
+                            WHEN v_rates_only OR v_line_invoiced THEN packaging
+                            ELSE COALESCE(v_item_packaging, NULLIF(warehouse_security.clean_packaging(v_item->>'packaging'), ''))
+                        END,
                         qty = (v_item->>'qty')::int,
                         stock = (v_item->>'qty')::int,
                         weight = COALESCE((v_item->>'weight')::int, 0),
@@ -627,9 +660,9 @@ BEGIN
                 ELSE
                     -- WH-303: a changed quantity of a dispatched lot was checked above (at least what has left, not invoiced);
                     -- it is written with stock = quantity less what has left. An unchanged one leaves quantity and stock as they are.
+                    -- WH-44: keep a locked (dispatched/invoiced) lot's historical packaging untouched.
                     UPDATE goodsreceived_trl SET
                         item_id = v_item_master_id,
-                        packaging = v_item->>'packaging',
                         qty = CASE WHEN (v_item->>'qty')::int IS DISTINCT FROM v_current_qty AND v_item->>'qty' IS NOT NULL
                                    THEN (v_item->>'qty')::int ELSE qty END,
                         stock = CASE WHEN (v_item->>'qty')::int IS DISTINCT FROM v_current_qty AND v_item->>'qty' IS NOT NULL
@@ -649,10 +682,17 @@ BEGIN
 
                 v_provided_grn_item_ids := array_append(v_provided_grn_item_ids, (v_item->>'id')::uuid);
             ELSE
+                -- WH-44: derive/enforce a new line's packaging word from the matched catalog item (when defined).
+                SELECT NULLIF(warehouse_security.clean_packaging(i.packaging), '')
+                INTO v_item_packaging
+                FROM public.items i
+                WHERE i.id = v_item_master_id;
+
                 INSERT INTO goodsreceived_trl (
                     gr_id, item_id, item_name, packaging, qty, stock, weight, rack, package_mark
                 ) VALUES (
-                    p_grn_id, v_item_master_id, v_item_name, v_item->>'packaging',
+                    p_grn_id, v_item_master_id, v_item_name,
+                    COALESCE(v_item_packaging, NULLIF(warehouse_security.clean_packaging(v_item->>'packaging'), '')),
                     (v_item->>'qty')::int, (v_item->>'qty')::int,
                     COALESCE((v_item->>'weight')::int, 0), warehouse_security.ascii_digits(v_item->>'rack'),
                     warehouse_security.ascii_digits(v_item->>'package_mark')

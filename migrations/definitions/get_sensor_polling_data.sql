@@ -32,7 +32,9 @@ BEGIN
         'latest_temperature', s.temperature,
         'latest_humidity', s.humidity,
         'latest_reading_timestamp', s.measured_at,
-        'earliest_reading_at', (SELECT min(r.measured_at) FROM public.sensor_readings r WHERE r.device_id = s.device_id),
+        -- WH-54: include 24-month sensor_hourly alongside 90-day sensor_readings (LEAST ignores NULL).
+        'earliest_reading_at', LEAST((SELECT min(h.hour) FROM public.sensor_hourly h WHERE h.device_id = s.device_id),
+                                     (SELECT min(r.measured_at) FROM public.sensor_readings r WHERE r.device_id = s.device_id)),
         'measured_at', s.measured_at,
         'temperature_at', s.temperature_at,
         'humidity_at', s.humidity_at,

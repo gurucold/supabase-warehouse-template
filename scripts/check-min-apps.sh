@@ -27,7 +27,7 @@ done
 if [[ "$(printf '%s\n' "${refs[@]}" | sort -u | wc -l)" -ne "${#refs[@]}" ]]; then echo "::error title=MOBILE_MIN_REF::MOBILE_MIN_REF lists a commit twice."; exit 1; fi
 
 mkdir -p "$work"
-git clone --quiet "${APP_REPO:-https://github.com/abhiguru/rn-warehouse-template.git}" "$work/app"
+git clone --quiet "${APP_REPO:-https://github.com/gurucold/rn-warehouse-template.git}" "$work/app"
 status=0
 index=0
 for ref in "${refs[@]}"; do

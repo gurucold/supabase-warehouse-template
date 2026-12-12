@@ -696,8 +696,8 @@ test('no built service names its own image: Compose tags each `<project>-<servic
 // scripts/build-images.sh --from-release against a checkout that is (or is not) at a release tag, a fake curl that serves
 // release-images.json and a fake docker that pulls. The file is made with scripts/image-recipes.mjs manifest from the fixture's tree,
 // so its fingerprints are the ones a facility with that tree computes.
-const REGISTRY = 'ghcr.io/abhiguru/supabase-warehouse-template';
-const refOf = service => `${REGISTRY}/${service}@sha256:${sha(service)}`;
+const REGISTRY = 'ghcr.io/gurucold/supabase-warehouse-template';
+const refOf = (service, registry = REGISTRY) => `${registry}/${service}@sha256:${sha(service)}`;
 function git(f, ...args) {
   const result = spawnSync('git', ['-C', f.root, '-c', 'user.name=Release Test', '-c', 'user.email=release@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
@@ -712,16 +712,16 @@ function atTag(f, ...names) {
 }
 // What the maintainer's recipe check recomputes: the hash over "<fingerprint>  <service>" lines, in service order.
 const recipesOf = images => sha(Object.entries(images).sort(([a], [b]) => a.localeCompare(b)).map(([service, { fingerprint }]) => `${fingerprint}  ${service}\n`).join(''));
-function releaseFile(f, tag = 'v1.2.3', change) {
-  const refs = Object.entries(f.services).filter(([, definition]) => definition.build).map(([service]) => `${service}=${refOf(service)}`);
-  const made = spawnSync('node', [join(f.root, 'scripts/image-recipes.mjs'), 'manifest', tag, git(f, 'rev-parse', 'HEAD'), ...refs], { input: readFileSync(join(f.scratch, 'config.json')), encoding: 'utf8' });
+function releaseFile(f, tag = 'v1.2.3', change, registry = REGISTRY) {
+  const refs = Object.entries(f.services).filter(([, definition]) => definition.build).map(([service]) => `${service}=${refOf(service, registry)}`);
+  const made = spawnSync('node', [join(f.root, 'scripts/image-recipes.mjs'), 'manifest', tag, git(f, 'rev-parse', 'HEAD'), ...refs], { input: readFileSync(join(f.scratch, 'config.json')), encoding: 'utf8', env: { ...process.env, WAREHOUSE_IMAGE_REGISTRY: registry } });
   assert.equal(made.status, 0, made.stderr);
   const manifest = JSON.parse(made.stdout);
   if (change) { change(manifest); manifest.recipes = recipesOf(manifest.images); }
   writeFileSync(join(f.scratch, 'release-images.json'), JSON.stringify(manifest));
   return manifest;
 }
-const URL_OF = tag => `https://github.com/abhiguru/supabase-warehouse-template/releases/download/${tag}/release-images.json`;
+const URL_OF = tag => `https://github.com/gurucold/supabase-warehouse-template/releases/download/${tag}/release-images.json`;
 const FROM_RELEASE = { args: ['--from-release'] };
 
 test('--from-release at a release tag pulls each image that needs building by digest, checks it, tags and records it as a build would, saves it, and builds nothing', () => {
@@ -738,7 +738,7 @@ test('--from-release at a release tag pulls each image that needs building by di
     assert.match(result.stdout, /Taken from the release: 2 \(0 already on this host\) \(db functions\); built 0 here \(none\)\./);
     // The URL is the release's asset over https, and the call refuses anything else.
     assert.equal(result.curls.split('\n').length, 1);
-    assert.match(result.curls, /^--fail .*--proto =https --proto-redir =https --tlsv1\.2 --max-time 60 --max-filesize \d+ --output \S+ https:\/\/github\.com\/abhiguru\/supabase-warehouse-template\/releases\/download\/v1\.2\.3\/release-images\.json$/);
+    assert.match(result.curls, /^--fail .*--proto =https --proto-redir =https --tlsv1\.2 --max-time 60 --max-filesize \d+ --output \S+ https:\/\/github\.com\/gurucold\/supabase-warehouse-template\/releases\/download\/v1\.2\.3\/release-images\.json$/);
     assert.deepEqual(readdirSync(join(f.state, 'config')).filter(name => name.startsWith('.release-images')), [], 'the download is removed');
     // Recorded with the recipe's fingerprint and the pulled image's ID, like a build; saved and signed like a build.
     const lines = recorded(f.record);
@@ -917,7 +917,7 @@ test('--from-release: a release-images.json that cannot be trusted is not used a
     const cases = [
       ['another release', manifest => { manifest.release = 'v1.2.2'; }, /release-images\.json is not usable: it is for release "v1\.2\.2", not v1\.2\.3/],
       ['another commit', manifest => { manifest.commit = 'a'.repeat(40); }, /it names commit "a{40}", and this checkout is at [0-9a-f]{40}/],
-      ['an image from another registry', manifest => { manifest.images.db.ref = `ghcr.io/someone-else/warehouse/db@sha256:${sha('db')}`; }, /the reference of db is not ghcr\.io\/abhiguru\/supabase-warehouse-template\/db@sha256:<digest>/],
+      ['an image from another registry', manifest => { manifest.images.db.ref = `ghcr.io/someone-else/warehouse/db@sha256:${sha('db')}`; }, /the reference of db is not ghcr\.io\/gurucold\/supabase-warehouse-template\/db@sha256:<digest>/],
       ['a reference of another service', manifest => { manifest.images.db.ref = refOf('functions'); }, /the reference of db is not /],
       ['a tag instead of a digest', manifest => { manifest.images.db.ref = `${REGISTRY}/db:v1.2.3`; }, /the reference of db is not /],
       ['a short digest', manifest => { manifest.images.db.ref = `${REGISTRY}/db@sha256:${'a'.repeat(63)}`; }, /the reference of db is not /],
@@ -1084,7 +1084,7 @@ test('image-recipes manifest refuses a list that does not match the recipes: a m
     const extra = manifest('v1.2.3', commit, ...all, `nosuch=${refOf('nosuch')}`);
     assert.equal(extra.status, 1); assert.match(extra.stderr, /services without a recipe: nosuch/);
     const foreign = manifest('v1.2.3', commit, ...all.map(item => (item.startsWith('db=') ? `db=docker.io/library/postgres@sha256:${sha('db')}` : item)));
-    assert.equal(foreign.status, 1); assert.match(foreign.stderr, /Not a ghcr\.io\/abhiguru\/supabase-warehouse-template\/db@sha256:<digest> reference/);
+    assert.equal(foreign.status, 1); assert.match(foreign.stderr, /Not a ghcr\.io\/gurucold\/supabase-warehouse-template\/db@sha256:<digest> reference/);
     const short = manifest('v1.2.3', 'abc123', ...all);
     assert.equal(short.status, 1); assert.match(short.stderr, /COMMIT is the 40-digit commit/);
   } finally { cleanup(f); }
@@ -1183,8 +1183,8 @@ test('--from-release builds here, and says why, on a host that is not x86-64 or 
 
 // ---------------------------------------------------------------- a final release re-tags the images of its pre-release (publish-images.sh --rehearsed / --retag)
 // The list a pre-release's job attached to its release, served by the fake gh.
-function preReleaseList(f, tag, change) {
-  const manifest = releaseFile(f, tag, change);
+function preReleaseList(f, tag, change, registry = REGISTRY) {
+  const manifest = releaseFile(f, tag, change, registry);
   copyFileSync(join(f.scratch, 'release-images.json'), join(f.scratch, 'rc-lists', `${tag}.json`));
   return manifest;
 }
@@ -1203,7 +1203,7 @@ test('a final tag on the commit of its newest pre-release reuses that pre-releas
       assert.match(result.stderr, new RegExp(`${quote(tag)} is the same commit as the pre-release v1\\.2\\.3-rc\\.1, whose images were built, scanned and rehearsed: they are re-tagged, not built again\\.`));
       assert.deepEqual(JSON.parse(readFileSync(list, 'utf8')), manifest);
     }
-    assert.equal(publish(f, ['--rehearsed', 'v1.2.3', join(f.scratch, 'again.json')]).gh.split('\n').pop(), `release download v1.2.3-rc.1 --repo abhiguru/supabase-warehouse-template --pattern release-images.json --output ${join(f.scratch, 'again.json')} --clobber`, 'the repository defaults to this one');
+    assert.equal(publish(f, ['--rehearsed', 'v1.2.3', join(f.scratch, 'again.json')]).gh.split('\n').pop(), `release download v1.2.3-rc.1 --repo gurucold/supabase-warehouse-template --pattern release-images.json --output ${join(f.scratch, 'again.json')} --clobber`, 'the repository defaults to this one');
     assert.equal(publish(f, ['--rehearsed', 'v1.2.3', join(f.scratch, 'x.json')], { GITHUB_REPOSITORY: 'example/warehouse' }).gh.split('\n').pop(), `release download v1.2.3-rc.1 --repo example/warehouse --pattern release-images.json --output ${join(f.scratch, 'x.json')} --clobber`);
   } finally { cleanup(f); }
 });
@@ -1259,7 +1259,7 @@ test('a pre-release list that cannot be had or does not fit this checkout is not
     ['a list for another commit', f => preReleaseList(f, 'v1.2.3-rc.1', manifest => { manifest.commit = 'a'.repeat(40); }), /the list of images of v1\.2\.3-rc\.1 cannot be used for v1\.2\.3 \(release-images\.json is not usable: it names commit "a{40}"/],
     ['a list for another release', f => { preReleaseList(f, 'v1.2.3-rc.1', manifest => { manifest.release = 'v1.2.2-rc.1'; }); }, /cannot be used for v1\.2\.3 \(release-images\.json is not usable: it is for release "v1\.2\.2-rc\.1", not v1\.2\.3-rc\.1/],
     ['a recipe that is not the one of the list', f => preReleaseList(f, 'v1.2.3-rc.1', manifest => { manifest.images.db.fingerprint = 'f'.repeat(64); }), /the list of v1\.2\.3-rc\.1 has no usable image of db \(its recipe differs from the release's/],
-    ['an image from another registry', f => preReleaseList(f, 'v1.2.3-rc.1', manifest => { manifest.images.db.ref = `ghcr.io/someone-else/warehouse/db@sha256:${sha('db')}`; }), /the reference of db is not ghcr\.io\/abhiguru\/supabase-warehouse-template\/db@sha256:<digest>/],
+    ['an image from another registry', f => preReleaseList(f, 'v1.2.3-rc.1', manifest => { manifest.images.db.ref = `ghcr.io/someone-else/warehouse/db@sha256:${sha('db')}`; }), /the reference of db is not ghcr\.io\/gurucold\/supabase-warehouse-template\/db@sha256:<digest>/],
   ];
   for (const [label, make, why] of cases) {
     const f = fixture();
@@ -1357,5 +1357,46 @@ test('--retag writes no list when a re-tag fails, when the registry answers anot
     assert.match(moved.stderr, /The pre-release v1\.2\.3-rc\.1 is not at this checkout's commit\. Nothing was published\./);
     assert.equal(moved.retags, '', 'nothing was copied');
     assert.equal(existsSync(out), false);
+  } finally { cleanup(f); }
+});
+
+test('publish-images honors WAREHOUSE_IMAGE_REGISTRY for fork push, --rehearsed, and --retag', () => {
+  const forkRepo = 'ExampleOrg/supabase-warehouse-template';
+  const forkRegistry = `ghcr.io/${forkRepo.toLowerCase()}`;
+  const f = fixture();
+  try {
+    atTag(f, 'v1.2.3-rc.1', 'v1.2.3');
+    scanned(f);
+    const rcOut = join(f.scratch, 'rc.json');
+    const pushed = publish(f, ['v1.2.3-rc.1', rcOut], { GITHUB_REPOSITORY: forkRepo, WAREHOUSE_IMAGE_REGISTRY: forkRegistry });
+    assert.equal(pushed.status, 0, pushed.stderr);
+    assert.equal(pushed.tags, SCANNED.map(service => `${PROJECT}-${service} ${forkRegistry}/${service}:v1.2.3-rc.1`).join('\n'));
+    assert.equal(pushed.pushes, SCANNED.map(service => `${forkRegistry}/${service}:v1.2.3-rc.1`).join('\n'));
+    const rcManifest = JSON.parse(readFileSync(rcOut, 'utf8'));
+    for (const service of SCANNED) {
+      assert.equal(rcManifest.images[service].ref, `${forkRegistry}/${service}@sha256:${sha(`${forkRegistry}/${service}:v1.2.3-rc.1`)}`);
+    }
+
+    // --rehearsed accepts the fork's pre-release manifest and --retag re-tags within the fork's registry.
+    copyFileSync(rcOut, join(f.scratch, 'rc-lists', 'v1.2.3-rc.1.json'));
+    const list = join(f.scratch, 'rehearsed-fork.json');
+    const rehearsed = publish(f, ['--rehearsed', 'v1.2.3', list], { GITHUB_REPOSITORY: forkRepo, WAREHOUSE_IMAGE_REGISTRY: forkRegistry });
+    assert.equal(rehearsed.status, 0, rehearsed.stderr);
+    assert.equal(rehearsed.stdout, 'v1.2.3-rc.1\n');
+    assert.equal(rehearsed.gh.split('\n').pop(), `release download v1.2.3-rc.1 --repo ${forkRepo} --pattern release-images.json --output ${list} --clobber`);
+
+    const finalOut = join(f.scratch, 'final.json');
+    const retagged = publish(f, ['--retag', 'v1.2.3', 'v1.2.3-rc.1', list, finalOut], { GITHUB_REPOSITORY: forkRepo, WAREHOUSE_IMAGE_REGISTRY: forkRegistry });
+    assert.equal(retagged.status, 0, retagged.stderr);
+    assert.equal(retagged.retags, SCANNED.map(service => `buildx imagetools create --prefer-index=false --tag ${forkRegistry}/${service}:v1.2.3 ${rcManifest.images[service].ref}\nbuildx imagetools inspect ${forkRegistry}/${service}:v1.2.3 --format {{.Manifest.Digest}}`).join('\n'));
+    const finalManifest = JSON.parse(readFileSync(finalOut, 'utf8'));
+    assert.deepEqual(finalManifest.images, rcManifest.images);
+
+    // A manifest whose db image names the upstream gurucold registry is rejected when WAREHOUSE_IMAGE_REGISTRY points to a fork.
+    preReleaseList(f, 'v1.2.3-rc.1', manifest => { manifest.images.db.ref = refOf('db', REGISTRY); }, forkRegistry);
+    const mismatched = publish(f, ['--rehearsed', 'v1.2.3', join(f.scratch, 'mismatch.json')], { GITHUB_REPOSITORY: forkRepo, WAREHOUSE_IMAGE_REGISTRY: forkRegistry });
+    assert.equal(mismatched.status, 0, mismatched.stderr);
+    assert.equal(mismatched.stdout, '');
+    assert.match(mismatched.stderr, new RegExp(`the reference of db is not ${quote(forkRegistry)}/db@sha256:<digest>`));
   } finally { cleanup(f); }
 });

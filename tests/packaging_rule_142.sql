@@ -82,6 +82,10 @@ SELECT pg_temp.pr_assert(public.create_customer('Packaging Rule Customer','98777
 SELECT id AS cust FROM public.customers WHERE name='Packaging Rule Customer' \gset
 SELECT pg_temp.pr_assert(public.create_item(n,'Bag')->>'success'='true','catalog item '||n)
   FROM unnest(ARRAY['Rule AllNull','Rule Blank','Rule BagPlural','Rule BoxNull','Rule BoxCrate']) n;
+-- WH-44: legacy NULL-packaging items so caller-supplied packaging variations (NULL, blank, plural, Box, Crate) are saved on the lots.
+RESET ROLE;
+UPDATE public.items SET packaging=NULL WHERE name LIKE 'Rule %';
+SET LOCAL ROLE authenticated;
 SELECT pg_temp.pr_assert(public.replace_item_rates(i.id,:'cust'::uuid,'monthly','2026-01-01'::date,jsonb_build_array(jsonb_build_object('weight_min',0,'weight_max',100,'unit_price',5,'labour_rate',2,'tax_percent',5)))->>'success'='true','rate '||i.name)
   FROM public.items i WHERE i.name LIKE 'Rule %';
 SELECT id AS i_null FROM public.items WHERE name='Rule AllNull' \gset
@@ -155,6 +159,9 @@ BEGIN
     p_customer_name=>cname::varchar,p_pricing_mode=>'ONE_TIME',p_idempotency_key=>'pr6-'||no,p_items=>lots)->>'success'='true','receipt '||no);
 END $$;
 SELECT pg_temp.pr_assert(public.create_item('Rule Six '||n,'Bag')->>'success'='true','catalog item six '||n) FROM generate_series(1,6) n;
+RESET ROLE;
+UPDATE public.items SET packaging=NULL WHERE name LIKE 'Rule Six %';
+SET LOCAL ROLE authenticated;
 SELECT pg_temp.pr_six('Six Bags Customer', ARRAY['Bag',NULL,'bags','BAG','  ','Bag']) AS six_bag \gset
 SELECT pg_temp.pr_assert(jsonb_array_length(COALESCE(:'six_bag'::jsonb#>'{data,top_stock_items}',:'six_bag'::jsonb->'top_stock_items'))=5
   AND COALESCE(:'six_bag'::jsonb#>>'{data,summary,current_stock_packaging}',:'six_bag'::jsonb#>>'{summary,current_stock_packaging}')='Bag','six items in bags: Bag: '||:'six_bag');
@@ -176,6 +183,9 @@ SELECT pg_temp.pr_assert(COALESCE(:'zero_stock'::jsonb#>>'{data,summary,current_
 
 -- WH-10: a fully dispatched lot holds no stock and a deleted receipt is not stock: neither counts in the word. Either would read Box here if it were counted.
 SELECT pg_temp.pr_assert(public.create_item(n,'Bag')->>'success'='true','catalog item '||n) FROM unnest(ARRAY['Rule Gone','Rule Kept','Rule Deleted']) n;
+RESET ROLE;
+UPDATE public.items SET packaging=NULL WHERE name IN ('Rule Gone','Rule Kept','Rule Deleted');
+SET LOCAL ROLE authenticated;
 SELECT pg_temp.pr_assert(public.create_customer(c,p)->>'success'='true','customer '||c) FROM (VALUES ('Fully Dispatched Customer','9877722221'),('Deleted Receipt Customer','9877722222'),('Only Deleted Customer','9877722223')) v(c,p);
 SELECT pg_temp.pr_assert(public.replace_item_rates(i.id,c.id,'monthly','2026-01-01'::date,jsonb_build_array(jsonb_build_object('weight_min',0,'weight_max',100,'unit_price',5,'labour_rate',2,'tax_percent',5)))->>'success'='true','rate '||i.name||' '||c.name)
   FROM public.items i JOIN public.customers c ON (i.name,c.name) IN (('Rule Gone','Fully Dispatched Customer'),('Rule Kept','Deleted Receipt Customer'),('Rule Deleted','Deleted Receipt Customer'),('Rule Deleted','Only Deleted Customer'));
