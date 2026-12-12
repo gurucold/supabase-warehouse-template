@@ -77,6 +77,10 @@ BEGIN
         p_offset := 0;
     END IF;
 
+    -- Normalize NULL sort defaults (NULL NOT IN (...) evaluates to NULL in SQL)
+    p_sort_by := COALESCE(p_sort_by, 'date');
+    p_sort_order := COALESCE(p_sort_order, 'desc');
+
     -- Validate sort_by
     IF p_sort_by NOT IN ('date', 'gr_no', 'customer', 'qty', 'stock', 'weight') THEN
         RETURN jsonb_build_object(
