@@ -4896,14 +4896,14 @@ test('the checker\'s own release lookup asks GitHub through its fetch: no redire
     writeFileSync(join(h.state, 'public/release.json'), JSON.stringify({ backendRelease: 'v0.7.0' }));
     const sha = 'b'.repeat(40);
     h.runs['ls-remote'] = ok(`${sha}\trefs/tags/v0.7.0\n${sha}\trefs/tags/v0.7.1\n`);
-    h.runs['get-url'] = ok('https://github.com/abhiguru/supabase-warehouse-template.git\n');
+    h.runs['get-url'] = ok('https://github.com/gurucold/supabase-warehouse-template.git\n');
     h.runs['git -C'] = ok('');
     const seen = [];
     h.deps.fetch = async (url, options) => { seen.push({ url, options }); return { ok: true, json: async () => [{ tag_name: 'v0.7.1', name: 'v0.7.1 Security: x', published_at: '2026-10-01T00:00:00Z' }] }; };
     const text = await h.ctx().releaseLine();
     assert.equal(text, 'v0.7.1 is available (this facility runs v0.7.0) — Security release');
     assert.equal(seen.length, 1);
-    assert.equal(seen[0].url, 'https://api.github.com/repos/abhiguru/supabase-warehouse-template/releases?per_page=100');
+    assert.equal(seen[0].url, 'https://api.github.com/repos/gurucold/supabase-warehouse-template/releases?per_page=100');
     assert.equal(seen[0].options.redirect, 'error');
     assert.ok(seen[0].options.signal instanceof AbortSignal);
   } finally { clean(h); }

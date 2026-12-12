@@ -36,7 +36,7 @@ test('the mobile companion is pinned once, by full commit, and the contract job 
   assert.match(minPins[0], /^  MOBILE_MIN_REF: [0-9a-f]{40}(?: [0-9a-f]{40})*$/, `MOBILE_MIN_REF must be full commit SHAs: ${minPins[0].trim()}`);
   // Every checkout of the app by a workflow step takes its ref from a pin, never from a name written in the step; the pin is found by the path.
   const checkouts = ci.split(/\n\s*- uses: actions\/checkout@/).slice(1).map(step => step.split(/\n\s*- /)[0]);
-  const mobile = checkouts.filter(step => /repository: abhiguru\/rn-warehouse-template/.test(step));
+  const mobile = checkouts.filter(step => /repository: gurucold\/rn-warehouse-template/.test(step));
   const pinFor = { mobile: 'MOBILE_REF' };
   const seen = new Set();
   for (const step of mobile) {
@@ -619,7 +619,11 @@ test('release.yml publishes the release images in a job of their own: build, sca
   assert.ok(publish, 'a publish-images job exists');
   assert.doesNotMatch(checks.replace('\n    permissions:\n      contents: read\n      checks: read\n', ''), /\n    permissions:|packages:\s*write|contents:\s*write/, 'the checks job writes nothing, and its only own permissions are contents: read and checks: read');
   assert.match(publish, /^    needs: release\n/, 'it runs only after the validation, tests and audit of the release job pass');
-  assert.match(publish, /\n    if: github\.repository == 'abhiguru\/supabase-warehouse-template'\n/, 'a fork has no right to the registry namespace');
+  assert.doesNotMatch(publish, /\n    if: github\.repository ==/, 'both gurucold and forks publish to their own registry namespace');
+  assert.doesNotMatch(publish, /abhiguru/, 'no personal account name remains in publish-images');
+  assert.match(publish, /echo "WAREHOUSE_IMAGE_REGISTRY=ghcr\.io\/\$\{GITHUB_REPOSITORY,,\}" >> "\$GITHUB_ENV"/, 'the publishing job derives the registry from the repository owner');
+  assert.match(publish, /registry="\$\{WAREHOUSE_IMAGE_REGISTRY:-ghcr\.io\/\$\{GITHUB_REPOSITORY,,\}\}"/, 'the cleanup step removes images from the derived registry');
+  assert.match(publish, /github\.com\/orgs\/gurucold\/packages/);
   assert.match(publish, /\n    permissions:\n      contents: write\n      packages: write\n      id-token: write [^\n]*\n    steps:\n/, 'the two write permissions plus id-token for the keyless signature, on this job');
   assert.doesNotMatch(checks, /id-token/, 'the OIDC token is available to the publishing job only');
   assert.doesNotMatch(publish, /write-all|actions:\s*write|pull-requests:\s*write/);
@@ -866,7 +870,7 @@ test('release.yml signs every published image with a pinned cosign, checks it wi
   assert.match(sign, /jq -r '\.images\[\]\.ref' "\$RUNNER_TEMP\/release-images\.json"/);
   assert.match(sign, /\[\[ -n "\$refs" \]\] \|\| \{[^}]*exit 1; \}/, 'an empty list fails');
   assert.match(sign, /cosign sign "\$ref" \|\| \{[^}]*exit 1; \}/, 'signing is by digest reference and a failure stops the run');
-  assert.match(sign, /bash scripts\/verify-image-signature\.sh "\$ref" \|\| \{[^}]*exit 1; \}/);
+  assert.match(sign, /WAREHOUSE_COSIGN_IDENTITY_REGEXP="\^https:\/\/github\\\\\.com\/\$\{GITHUB_REPOSITORY\}\/\\\\\.github\/workflows\/release\\\\\.yml@refs\/tags\/v\[0-9\]\.\*\$" bash scripts\/verify-image-signature\.sh "\$ref" \|\| \{[^}]*exit 1; \}/, 'signatures verify against the running repository release workflow');
   assert.match(sign, /WAREHOUSE_COSIGN_IDENTITY_REGEXP='\^https:\/\/github\\\.com\/example\/not-this-repository\/\.\*\$' bash scripts\/verify-image-signature\.sh "\$ref" 2> \/dev\/null; then\n\s+echo "::error::The check accepted \$ref against a wrong identity\."; exit 1/, 'a wrong identity must be refused');
   assert.doesNotMatch(sign, /\|\| true|continue-on-error/);
   // Order: after the push or re-tag, before the anonymous pull check and the attach.
@@ -895,7 +899,7 @@ test('the signature check script: wrong use is 2, a tree without docker/images-s
     assert.equal(missing.status, 11, missing.stdout + missing.stderr);
     assert.match(missing.stderr, /cosign is not installed on this host/);
   } finally { rmSync(scratch, { recursive: true, force: true }); }
-  assert.match(readFileSync(script, 'utf8'), /\^https:\/\/github\\\\\.com\/abhiguru\/supabase-warehouse-template\/\\\\\.github\/workflows\/release\\\\\.yml@refs\/tags\/v\[0-9\]/);
+  assert.match(readFileSync(script, 'utf8'), /\^https:\/\/github\\\\\.com\/gurucold\/supabase-warehouse-template\/\\\\\.github\/workflows\/release\\\\\.yml@refs\/tags\/v\[0-9\]/);
 });
 
 test('operator-install: the off-site drill step runs after the backup tools, skips with a warning (never fails, never installs) where rclone is missing, and the drill pins its image and removes its container', () => {
@@ -930,4 +934,134 @@ test('operator-install: the off-site drill step runs after the backup tools, ski
   assert.match(drill, /^trap cleanup EXIT$/m);
   assert.match(drill, /docker rm -f "\$NAME"/);
   assert.doesNotMatch(drill, /docker (system |image |container |volume )?prune|secrets\.|GITHUB_TOKEN|\$\{\{/);
+});
+
+// ---- WH-135: DCO sign-off job and organisation / mailbox / DCO docs guard -----------------------------------------------------------
+
+test('dco CI job runs on pull requests with full history, read-only permissions, no workflow interpolation in shell, and passes BASE_SHA/HEAD_SHA via env', () => {
+  const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const dco = ci.slice(ci.indexOf('\n  dco:\n') + 1).split(/\n  [a-z-]+:\n/)[0];
+  assert.ok(dco.length > 100, 'the dco job exists');
+  assert.match(dco, /\n    if: github\.event_name == 'pull_request'\n/);
+  assert.match(dco, /\n    permissions:\n      contents: read\n/);
+  assert.match(dco, /\n          fetch-depth: 0\n/);
+  assert.match(dco, /\n          persist-credentials: false\n/);
+  assert.doesNotMatch(dco, /continue-on-error|\|\| true|contents:\s*write|actions:\s*write|write-all/);
+  const script = stepScript('ci.yml', 'Check DCO sign-off on pull request commits');
+  assert.doesNotMatch(script, /\$\{\{/, 'no GitHub expression interpolation inside run:');
+  assert.match(dco, /BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/);
+  assert.match(dco, /HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/);
+});
+
+test('dco CI script rejects unsigned and mismatched commits naming SHA, subject, and reason, and accepts matching sign-offs and Dependabot/GitHub bots', () => {
+  const script = stepScript('ci.yml', 'Check DCO sign-off on pull request commits');
+  const dir = mkdtempSync(join(tmpdir(), 'warehouse-dco-'));
+  const gitCommit = (name, email, message, signoff = false) => {
+    const args = ['-c', `user.name=${name}`, '-c', `user.email=${email}`, '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty'];
+    if (signoff) args.push('-s');
+    args.push('-m', message);
+    const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    const rev = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' });
+    assert.equal(rev.status, 0, rev.stderr);
+    return rev.stdout.trim();
+  };
+  const runDco = (baseSha, headSha) => spawnSync('bash', ['-e', '-c', script], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: { ...process.env, BASE_SHA: baseSha, HEAD_SHA: headSha },
+  });
+  try {
+    const init = spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir, encoding: 'utf8' });
+    assert.equal(init.status, 0, init.stderr);
+    const base = gitCommit('Maintainer', 'maintainer@example.invalid', 'chore: initial base', true);
+
+    // 1. Unsigned commit fails naming SHA, subject, and missing reason.
+    const unsignedSha = gitCommit('Alice Contributor', 'alice@example.invalid', 'feat: add unsigned change', false);
+    const unsignedRun = runDco(base, unsignedSha);
+    assert.equal(unsignedRun.status, 1, unsignedRun.stdout + unsignedRun.stderr);
+    assert.ok(unsignedRun.stdout.includes(unsignedSha), 'names offending commit SHA');
+    assert.ok(unsignedRun.stdout.includes('feat: add unsigned change'), 'names offending subject');
+    assert.match(unsignedRun.stdout, /missing Signed-off-by trailer/i);
+
+    // 2. Commit with mismatched email/name fails naming SHA, subject, and mismatch reason.
+    const mismatchBranch = spawnSync('git', ['checkout', '-q', '-B', 'mismatch', base], { cwd: dir, encoding: 'utf8' });
+    assert.equal(mismatchBranch.status, 0, mismatchBranch.stderr);
+    const mismatchSha = gitCommit('Alice Contributor', 'alice@example.invalid', 'fix: wrong email trailer\n\nSigned-off-by: Alice Contributor <other@example.invalid>', false);
+    const mismatchRun = runDco(base, mismatchSha);
+    assert.equal(mismatchRun.status, 1, mismatchRun.stdout + mismatchRun.stderr);
+    assert.ok(mismatchRun.stdout.includes(mismatchSha), 'names mismatched commit SHA');
+    assert.ok(mismatchRun.stdout.includes('fix: wrong email trailer'), 'names mismatched subject');
+    assert.match(mismatchRun.stdout, /mismatch/i);
+
+    // 3. Multi-commit PR: valid + unsigned + mismatch names BOTH offending commits and not the valid one.
+    const multiBranch = spawnSync('git', ['checkout', '-q', '-B', 'multi', base], { cwd: dir, encoding: 'utf8' });
+    assert.equal(multiBranch.status, 0, multiBranch.stderr);
+    const validMidSha = gitCommit('Bob Contributor', 'bob@example.invalid', 'docs: valid signed commit', true);
+    const badOneSha = gitCommit('Bob Contributor', 'bob@example.invalid', 'chore: unsigned second commit', false);
+    const badTwoSha = gitCommit('Bob Contributor', 'bob@example.invalid', 'chore: wrong name\n\nSigned-off-by: Other Person <bob@example.invalid>', false);
+    const multiRun = runDco(base, badTwoSha);
+    assert.equal(multiRun.status, 1);
+    assert.ok(multiRun.stdout.includes(badOneSha), 'names first offending SHA');
+    assert.ok(multiRun.stdout.includes(badTwoSha), 'names second offending SHA');
+    assert.ok(!multiRun.stdout.includes(validMidSha), 'does not blame signed commit');
+
+    // 4. Matching Signed-off-by (via git commit -s) passes.
+    const okBranch = spawnSync('git', ['checkout', '-q', '-B', 'signed', base], { cwd: dir, encoding: 'utf8' });
+    assert.equal(okBranch.status, 0, okBranch.stderr);
+    const signedSha = gitCommit('Alice Contributor', 'alice@example.invalid', 'feat: properly signed commit', true);
+    const signedRun = runDco(base, signedSha);
+    assert.equal(signedRun.status, 0, signedRun.stdout + signedRun.stderr);
+
+    // 5. Dependabot and GitHub bot commits without Signed-off-by pass.
+    const botBranch = spawnSync('git', ['checkout', '-q', '-B', 'bots', base], { cwd: dir, encoding: 'utf8' });
+    assert.equal(botBranch.status, 0, botBranch.stderr);
+    gitCommit('dependabot[bot]', '49699333+dependabot[bot]@users.noreply.github.com', 'build(deps): bump actions/checkout', false);
+    const botHead = gitCommit('github-actions[bot]', '41898282+github-actions[bot]@users.noreply.github.com', 'chore: automated update', false);
+    const botRun = runDco(base, botHead);
+    assert.equal(botRun.status, 0, botRun.stdout + botRun.stderr);
+
+    // 6. Missing or unknown BASE_SHA/HEAD_SHA fails closed.
+    assert.equal(runDco('', signedSha).status, 1);
+    assert.equal(runDco('0'.repeat(40), signedSha).status, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('WH-135 docs and workflow guard: project@gurucold.in mailbox, DCO docs, gurucold addresses, and no non-exempt abhiguru/abhinavguru references', () => {
+  const rootDir = fileURLToPath(new URL('..', import.meta.url));
+  const read = rel => readFileSync(join(rootDir, rel), 'utf8');
+
+  for (const file of ['SECURITY.md', 'CODE_OF_CONDUCT.md', 'SUPPORT.md']) {
+    const text = read(file);
+    assert.ok(text.includes('project@gurucold.in'), `${file} contains project@gurucold.in`);
+    assert.doesNotMatch(text, /abhinavguru@gmail\.com/i, `${file} has no personal email`);
+  }
+  assert.match(read('SUPPORT.md'), /SECURITY\.md/);
+  assert.match(read('SUPPORT.md'), /CODE_OF_CONDUCT\.md/);
+
+  const contributing = read('CONTRIBUTING.md');
+  assert.ok(contributing.includes('https://developercertificate.org/'), 'CONTRIBUTING.md links DCO 1.1');
+  assert.ok(contributing.includes('git commit -s'), 'CONTRIBUTING.md documents git commit -s');
+  assert.ok(contributing.includes('git rebase --signoff'), 'CONTRIBUTING.md documents git rebase --signoff');
+  assert.ok(contributing.includes('gurucold/rn-warehouse-template'), 'CONTRIBUTING.md names gurucold/rn-warehouse-template');
+
+  // Guard every workflow and markdown file against non-exempt personal-account references.
+  const workflows = readdirSync(join(rootDir, '.github/workflows')).map(f => `.github/workflows/${f}`);
+  const rootDocs = readdirSync(rootDir).filter(f => f.endsWith('.md'));
+  const subDocs = readdirSync(join(rootDir, 'docs')).filter(f => f.endsWith('.md')).map(f => `docs/${f}`);
+  const lineAllowed = {
+    'CHANGELOG.md': line => line.includes('ghcr.io/abhiguru/supabase-warehouse-template/<service>'),
+    'THIRD_PARTY_NOTICES.md': line => line.includes('The repository maintainer, `abhiguru`'),
+    'docs/HISTORY.md': line => line.includes('supabase-warehouse-template-archive') || line.includes('warehouse-pilot-tooling'),
+    'docs/PRODUCTION_DEPENDENCIES.md': line => line.includes('owner (`abhiguru`)') || line.includes('actions/runs/35842102994'),
+    'docs/CONTAINER_SECURITY.md': line => line.includes('Owner decisions: D3, the repository owner `abhiguru`'),
+  };
+  for (const rel of [...workflows, ...rootDocs, ...subDocs]) {
+    const lines = read(rel).split('\n');
+    lines.forEach((line, idx) => {
+      if (!/abhiguru|abhinavguru/i.test(line)) return;
+      const ok = lineAllowed[rel]?.(line) ?? false;
+      assert.ok(ok, `${rel}:${idx + 1} still references personal account: ${line.trim()}`);
+    });
+  }
 });

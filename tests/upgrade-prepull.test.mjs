@@ -10,7 +10,7 @@ import { join, dirname } from 'node:path';
 // image-recipes.mjs, a docker-compose.yml of the test's own) with curl, docker and uname shims on the PATH that log what they were asked.
 const root = new URL('..', import.meta.url).pathname;
 const SHA = 'c'.repeat(40);
-const REGISTRY = 'ghcr.io/abhiguru/supabase-warehouse-template';
+const REGISTRY = 'ghcr.io/gurucold/supabase-warehouse-template';
 const digest = letter => `sha256:${letter.repeat(64)}`;
 const SERVICES = { db: 'a', functions: 'b' };
 const HUB = `postgrest/postgrest:v16.5@${digest('d')}`;
@@ -121,7 +121,7 @@ test('the file is fetched with the address and the curl flags of scripts/build-i
   const w = world();
   try {
     const fetched = w.run({ TO_LABEL: 'v1.2.3+build.5', FAKE_JSON: manifest({ release: 'v1.2.3+build.5' }) }).calls.find(line => line.startsWith('curl '));
-    assert.match(fetched, /^curl --fail --silent --show-error --location --proto =https --proto-redir =https --tlsv1\.2 --max-time 60 --max-filesize 1048576 --output \S+ --write-out %\{http_code\} https:\/\/github\.com\/abhiguru\/supabase-warehouse-template\/releases\/download\/v1\.2\.3%2Bbuild\.5\/release-images\.json$/);
+    assert.match(fetched, /^curl --fail --silent --show-error --location --proto =https --proto-redir =https --tlsv1\.2 --max-time 60 --max-filesize 1048576 --output \S+ --write-out %\{http_code\} https:\/\/github\.com\/gurucold\/supabase-warehouse-template\/releases\/download\/v1\.2\.3%2Bbuild\.5\/release-images\.json$/);
     const flags = text => /curl (--fail .*?) --output/.exec(text)?.[1];
     assert.ok(flags(readFileSync(join(root, 'scripts/build-images.sh'), 'utf8')), 'build-images.sh has the curl line');
     assert.equal(flags(readFileSync(join(root, 'scripts/upgrade-prepull.sh'), 'utf8')), flags(readFileSync(join(root, 'scripts/build-images.sh'), 'utf8')), 'the flags are the same');
@@ -256,7 +256,7 @@ test('a signed release whose signatures check: every image is verified against t
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const verified = r.calls.filter(line => line.startsWith('cosign '));
     assert.equal(verified.length, 2, 'the two release images (the Docker Hub base image is not signed by this project)');
-    assert.match(verified[0], /^cosign verify --certificate-identity-regexp \^https:\/\/github\\\.com\/abhiguru\/supabase-warehouse-template\/\\\.github\/workflows\/release\\\.yml@refs\/tags\/v\[0-9\]\.\*\$ --certificate-oidc-issuer https:\/\/token\.actions\.githubusercontent\.com ghcr\.io\/abhiguru\/supabase-warehouse-template\/db@sha256:a{64}$/);
+    assert.match(verified[0], /^cosign verify --certificate-identity-regexp \^https:\/\/github\\\.com\/gurucold\/supabase-warehouse-template\/\\\.github\/workflows\/release\\\.yml@refs\/tags\/v\[0-9\]\.\*\$ --certificate-oidc-issuer https:\/\/token\.actions\.githubusercontent\.com ghcr\.io\/gurucold\/supabase-warehouse-template\/db@sha256:a{64}$/);
     assert.ok(r.calls.findIndex(line => line.startsWith('cosign ')) < r.calls.findIndex(line => line.startsWith('docker pull ')), 'signatures first');
   } finally { w.cleanup(); }
 });
@@ -268,7 +268,7 @@ test('a signature that does not check refuses the upgrade before anything is pul
       SIGNED(w.tree);
       const r = w.run({ FAKE_COSIGN: 'bad', WAREHOUSE_UNSIGNED: unsigned });
       assert.equal(r.status, 1);
-      assert.match(r.stderr, /the signature of the image ghcr\.io\/abhiguru\/supabase-warehouse-template\/db@sha256:a{64} of v1\.2\.3 did not check/);
+      assert.match(r.stderr, /the signature of the image ghcr\.io\/gurucold\/supabase-warehouse-template\/db@sha256:a{64} of v1\.2\.3 did not check/);
       assert.match(r.stderr, /Nothing was changed\./);
       assert.deepEqual(pulls(r.calls), []);
     } finally { w.cleanup(); }

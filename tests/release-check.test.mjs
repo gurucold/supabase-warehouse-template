@@ -18,7 +18,7 @@ function fixture(backendRelease) {
 }
 // A fake git: ls-remote answers `remote`; `git log -1 --format=%cI refs/tags/<tag>` answers `dates[tag]` (absent = tag not held locally);
 // `remote get-url origin` answers `origin`. The fake GitHub answers `releases` (a list of { tag_name, name, published_at }).
-const ORIGIN = 'https://github.com/abhiguru/supabase-warehouse-template.git';
+const ORIGIN = 'https://github.com/gurucold/supabase-warehouse-template.git';
 function fake({ remote = lsRemote('v0.7.0'), remoteStatus = 0, dates = {}, releases = [], titleFails = false, origin = ORIGIN } = {}) {
   const calls = [];
   const run = (command, args, options) => {
@@ -84,7 +84,7 @@ test('the Security marker: any final release newer than the running one with "se
   const on = fake({ remote, releases: [rel('v0.7.2'), rel('v0.7.1', 'v0.7.1 Security: sign-in codes in logs'), rel('v0.7.0')] });
   assert.equal(await line('v0.7.0', on), 'v0.7.2 is available (this facility runs v0.7.0) \u2014 Security release', 'an older one in between counts');
   assert.equal(on.urls.length, 1, 'one request');
-  assert.equal(on.urls[0].url, 'https://api.github.com/repos/abhiguru/supabase-warehouse-template/releases?per_page=100');
+  assert.equal(on.urls[0].url, 'https://api.github.com/repos/gurucold/supabase-warehouse-template/releases?per_page=100');
   assert.equal(on.urls[0].options.timeoutMs, 10000);
   assert.equal(await line('v0.7.0', fake({ remote, releases: [rel('v0.7.2'), rel('v0.7.1')] })), 'v0.7.2 is available (this facility runs v0.7.0)');
   assert.equal(await line('v0.7.1', fake({ remote, releases: [rel('v0.7.2'), rel('v0.7.1', 'v0.7.1 Security: x')] })), 'v0.7.2 is available (this facility runs v0.7.1)', 'a security release the facility already runs is not news');
