@@ -178,7 +178,8 @@ SELECT id AS cq FROM public.customers WHERE name='Dup Customer Q' \gset
 SELECT id AS cr FROM public.customers WHERE name='Dup Customer R' \gset
 SELECT id AS cs FROM public.customers WHERE name='Dup Customer S' \gset
 SELECT id AS ct FROM public.customers WHERE name='Dup Customer T' \gset
-INSERT INTO public.items(name,packaging) VALUES ('Dup Potatoes','Bag'),('Dup Onions','Bag'),('Dup Garlic','Bag');
+-- WH-44: save_grn derives packaging from items.packaging when set; keep Dup Potatoes as a legacy NULL-packaging item so G2 ('Bag' vs 'Sack') still tests duplicate comparison across packaging words.
+INSERT INTO public.items(name,packaging) VALUES ('Dup Potatoes',NULL),('Dup Onions','Bag'),('Dup Garlic','Bag');
 SELECT id AS potatoes FROM public.items WHERE name='Dup Potatoes' \gset
 SELECT id AS onions FROM public.items WHERE name='Dup Onions' \gset
 SELECT id AS garlic FROM public.items WHERE name='Dup Garlic' \gset
@@ -318,6 +319,8 @@ SELECT pg_temp.dw_save(:'staff_claims'::jsonb,'DUPB2',:'cb'::uuid,'Dup Customer 
 SELECT pg_temp.dw_assert(:'g13a'::jsonb->>'reason'='POSSIBLE_DUPLICATE' AND :'g13a'::jsonb->>'existing_number'='DUPB1','G13 leading and trailing tabs and new lines in the request packaging match: '||:'g13a');
 SELECT pg_temp.dw_save(:'staff_claims'::jsonb,'DUPH1',:'ch'::uuid,'Dup Customer H','2026-04-01T12:00:00Z',
   jsonb_build_array(pg_temp.dw_line(:'potatoes','Dup Potatoes',E'\tbag \n',1,1))) AS g13b \gset
+-- WH-44: save_grn now cleans packaging on write; stamp legacy raw tabs/newlines onto the stored row to keep testing stored-side matching.
+UPDATE public.goodsreceived_trl SET packaging = E'\tbag \n' WHERE gr_id = (:'g13b'::jsonb#>>'{data,grn_id}')::uuid;
 SELECT pg_temp.dw_save(:'staff_claims'::jsonb,'DUPH2',:'ch'::uuid,'Dup Customer H','2026-04-01T12:00:00Z',
   jsonb_build_array(pg_temp.dw_line(:'potatoes','Dup Potatoes','Bag',1,1))) AS g13c \gset
 SELECT pg_temp.dw_assert(:'g13b'::jsonb->>'success'='true' AND :'g13c'::jsonb->>'reason'='POSSIBLE_DUPLICATE' AND :'g13c'::jsonb->>'existing_number'='DUPH1'
