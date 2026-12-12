@@ -301,11 +301,11 @@ SELECT pg_temp.pf_assert(
   'exact JSON keys on data, pagination, summary and every GRN row');
 
 SELECT pg_temp.pf_assert(
-  (SELECT e->>'items_count' || '/' || e->>'total_qty' || '/' || e->>'total_stock' || '/' || e->>'total_weight' || '/' || e->>'invoice_state' || '/' || e->>'imported'
+  (SELECT concat_ws('/', e->>'items_count', e->>'total_qty', e->>'total_stock', e->>'total_weight', e->>'invoice_state', e->>'imported')
      FROM jsonb_array_elements(:'f_date_desc'::jsonb#>'{data,grns}') e WHERE e->>'gr_no' = 'GPF9') = '2/30/20/150/not_invoiced/false'
-  AND (SELECT e->>'items_count' || '/' || e->>'total_qty' || '/' || e->>'total_stock' || '/' || e->>'total_weight' || '/' || e->>'invoice_state' || '/' || e->>'invoiced'
+  AND (SELECT concat_ws('/', e->>'items_count', e->>'total_qty', e->>'total_stock', e->>'total_weight', e->>'invoice_state', e->>'invoiced')
          FROM jsonb_array_elements(:'f_date_desc'::jsonb#>'{data,grns}') e WHERE e->>'gr_no' = 'GPF10') = '1/10/0/0/invoiced/true'
-  AND (SELECT e->>'items_count' || '/' || e->>'total_qty' || '/' || e->>'total_stock' || '/' || e->>'total_weight' || '/' || e->>'invoice_state'
+  AND (SELECT concat_ws('/', e->>'items_count', e->>'total_qty', e->>'total_stock', e->>'total_weight', e->>'invoice_state')
          FROM jsonb_array_elements(:'f_date_desc'::jsonb#>'{data,grns}') e WHERE e->>'gr_no' = 'GPF3') = '0/0/0/0/not_invoiced',
   'row values check out for multi-line partially dispatched GPF9, invoiced GPF10, and 0-item GPF3');
 
