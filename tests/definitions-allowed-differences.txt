@@ -66,3 +66,9 @@ B ^function\|public\.get_invoice_data\(
 # Grants: migrations 227 and 228 drop and re-create save_grn with REVOKE ALL and leave the grant to definitions/save_grn.sql (a numbered
 # migration above 126 may not change a function that has a definition file), so only side B grants the 20-argument save_grn.
 B ^acl\|function\|public\.save_grn\(
+
+# WH-54 (2026-12-13, definition file): get_sensor_polling_data computes earliest_reading_at across both 24-month sensor_hourly and
+# 90-day sensor_readings via NULL-safe LEAST (matching migration 276 on get_sensor_device). WH-44 (2026-12-13) updates save_grn and
+# update_grn, both already listed above.
+A ^function\|public\.get_sensor_polling_data\(
+B ^function\|public\.get_sensor_polling_data\(
