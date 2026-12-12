@@ -93,7 +93,11 @@ The contract (token, endpoint, answers, what is stored) is [docs/CENTRAL_LOGIN.m
 - Schema changes are **new, append-only migrations** in `migrations/`; applied files are
   checksum-locked and must never be edited. Migrations 000-110 are the one file `00000000000000_baseline.sql`
   (the old files: tag `migrations-pre-baseline`); the next migration is `00000000000274_<topic>.sql` (152, 153, 157 to 159, 167, 169, 200 and 201 are unused; ask before taking any). Patch large baseline functions with the
-  `DO $patch$` + marker-count pattern used by earlier migrations.
+  `DO $patch$` + marker-count pattern or migration 191's idempotent `pg_temp.patch_function` helper:
+  require each marker to match once (`v_count = 1`), reject any replacement that contains its own
+  marker (`position(p_old[i] IN p_new[i]) > 0`) unless guarded by an upfront already-patched check
+  (as in migration 270), and `DROP FUNCTION pg_temp....` at the end of the same file so no
+  `pg_temp` helper persists into later migrations in the session.
 - Roles are never created, altered or dropped in a migration (`tests/migration-roles.test.mjs`): they live in
   `docker/volumes/db/00-bootstrap.sql`, and a database-level bootstrap fix also ships as a migration
   ([docs/CONTAINER_SECURITY.md](docs/CONTAINER_SECURITY.md), "Roles and migrations").
