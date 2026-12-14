@@ -30,8 +30,11 @@ RUN gosu nobody id \
 # them fails this build: check the glibc changelog for collation changes, plan a REINDEX if there are any, then update
 # the line below. The base is never changed in place (a new Debian release, a different glibc line): that happens only
 # through the dump-and-restore major move planned for 2029 H1. `node scripts/doctor.mjs` fails when the recorded
-# collation version differs (docs/OPERATOR_INSTALL.md, "Collation changes").
+# collation version differs (docs/OPERATOR_INSTALL.md, "Collation changes"). The guard also verifies en_US.UTF-8
+# stayed generated and resolves to UTF-8 after upgrading locales.
 RUN set -eu; \
     expected='libc-bin 2.41-12+deb13u6 libc6 2.41-12+deb13u6 locales 2.41-12+deb13u6'; \
     actual="$(dpkg-query -W -f='${Package} ${Version}\n' libc6 libc-bin locales | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"; \
-    [ "$actual" = "$expected" ] || { echo "Refused: the base image's glibc or locales differ from the recorded versions (docker/postgres/Dockerfile). Expected '$expected', found '$actual'. Collations may have changed: see the comment above this line." >&2; exit 1; }
+    [ "$actual" = "$expected" ] || { echo "Refused: the base image's glibc or locales differ from the recorded versions (docker/postgres/Dockerfile). Expected '$expected', found '$actual'. Collations may have changed: see the comment above this line." >&2; exit 1; }; \
+    locale -a | grep -qiE '^en_US\.utf-?8$' || { echo "Refused: en_US.UTF-8 locale is missing after upgrading locales (docker/postgres/Dockerfile)." >&2; exit 1; }; \
+    LC_ALL=en_US.UTF-8 locale charmap | grep -qx 'UTF-8' || { echo "Refused: en_US.UTF-8 does not resolve to UTF-8 charmap after upgrading locales (docker/postgres/Dockerfile)." >&2; exit 1; }
