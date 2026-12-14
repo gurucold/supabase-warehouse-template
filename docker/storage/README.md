@@ -170,3 +170,10 @@ Storage's schema moves from 80 to 81 (`s3-multipart-uploads-parts-index`): one `
 `storage.s3_multipart_uploads_parts`, a table this install does not use (file backend), so it is empty; no lock that blocks writes,
 and `storage.objects` is not touched. A backup taken after this move records migration 81, and a restore refuses a backup whose id is
 higher than the image's, so it does not restore onto the v1.95.0 image.
+
+2026-12-14 (WH-591): raised the `minimatch@^10` override from 11.0.1 to 11.0.13 (GHSA-cf2h-pxjq-68xw high, GHSA-c859-jr93-m5j4 moderate)
+and the `glob@^10` and `glob@^13` overrides from 14.0.2 to 14.0.9 (GHSA-qxr8-q827-836c, GHSA-c6wh-w8c3-cv3g moderate), and updated
+`cross-spawn` (7.0.6 to 7.1.2; GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f critical) and `ws` (8.21.1 to 8.23.2;
+GHSA-37g9-w4hg-h9qr high) within their parents' caret ranges. Regenerated the lockfile with `npx -y npm@12.2.1 install
+--package-lock-only --ignore-scripts --lockfile-version 2` (twice, identical sha256); `npm audit --omit=dev` reports 0 vulnerabilities
+and `npm ls --omit=dev --all` passes.

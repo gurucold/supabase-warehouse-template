@@ -86,10 +86,10 @@
     "brace-expansion@^5": "5.0.12",
     "fast-copy@^4": "4.1.2",
     "fast-uri@^4": "4.2.3",
-    "glob@^10": "14.0.2",
-    "glob@^13": "14.0.2",
+    "glob@^10": "14.0.9",
+    "glob@^13": "14.0.9",
     "ip-address@^10": "10.7.4",
-    "minimatch@^10": "11.0.1",
+    "minimatch@^10": "11.0.13",
     "socks@^2": "2.8.10"
   },
   "allowScripts": {
