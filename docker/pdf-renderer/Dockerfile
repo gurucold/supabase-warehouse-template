@@ -41,7 +41,9 @@ RUN test "${TARGETARCH}" = "amd64" || { echo "pdf-renderer supports linux/amd64 
 # revisions are replaced and removed from the archive, so an exact pin would stop building within weeks. The
 # font-file hash below is the guard against a font change slipping in, and the golden-PDF job (tests/golden-pdf)
 # catches any change in the rendered pages.
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       tini \
       libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libdbus-1-3 libdrm2 libexpat1 libgbm1 \
       libglib2.0-0t64 libnspr4 libnss3 libx11-6 libxcomposite1 libxdamage1 libxext6 libxfixes3 \
