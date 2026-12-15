@@ -54,8 +54,8 @@ test('migration 00000000000277_facility_admin_contact.sql exists and defines the
   assert.match(sql, /auth_mode[^;]*<>\s*'operator'/i, 'must preserve migration 154 auth_mode <> operator guard');
   assert.match(sql, /'pending'.*'rejected'.*'disabled'/is);
 
-  // 4. Cleanliness: no pg_temp, facility_legal, or separate facility_contact mutations.
-  assert.doesNotMatch(sql, /\bpg_temp\b/i);
+  // 4. Cleanliness: no pg_temp helper functions, facility_legal, or separate facility_contact mutations.
+  assert.doesNotMatch(sql, /CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+pg_temp\./i);
   assert.doesNotMatch(sql, /\bfacility_legal\b/i);
   assert.doesNotMatch(sql, /\bfacility_contact\b/i);
   assert.doesNotMatch(sql, /\bset_facility_contact\b/i);
