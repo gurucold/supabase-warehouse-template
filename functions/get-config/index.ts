@@ -15,11 +15,12 @@ Deno.serve(async (req: Request) => {
     const baseUrl = publicBaseUrl(Deno.env.get('SUPABASE_PUBLIC_URL'));
     const environment = Deno.env.get('APP_ENV') || 'development';
     const client = restClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
-    const [configResult, flagsResult, smsResult, settingsResult] = await Promise.all([
+    const [configResult, flagsResult, smsResult, settingsResult, contactResult] = await Promise.all([
       client.from('api_configurations').select('app_version,build_date').eq('environment', environment).eq('is_active', true).single(),
       client.from('feature_flags').select('name,enabled,user_roles').eq('enabled', true),
       client.from('sms_config').select('production_mode,provider').order('id', { ascending: false }).limit(1).single(),
       client.from('system_settings').select('key,value'),
+      client.rpc('get_facility_admin_contact', {}),
     ]);
     if ([configResult, flagsResult, smsResult, settingsResult].some(result => result.error)) throw new Error('Configuration unavailable');
     // The warehouse network key of this session (WH-133, migration 163), only on an answer that leaves over https through the public
@@ -29,6 +30,13 @@ Deno.serve(async (req: Request) => {
     const number = (key: string, fallback: number) => Number(settings[key]) || fallback;
     // The seeded support@example.com is a placeholder, not a contact: it is answered as not set (a real value is returned as it is).
     const contact = (value: unknown) => (typeof value === 'string' && !/@([^@]*\.)?example\.com\s*$/i.test(value) ? value.trim() : '');
+    const rawContact = !contactResult.error && contactResult.data && typeof contactResult.data === 'object' && !Array.isArray(contactResult.data)
+      ? (contactResult.data as Record<string, unknown>)
+      : null;
+    const adminContact = {
+      name: typeof rawContact?.name === 'string' ? rawContact.name.trim() : '',
+      phone: typeof rawContact?.phone === 'string' ? rawContact.phone.trim() : '',
+    };
     const config = configResult.data!;
     // The LAN fallback address (plain http, owner decision of 2026-10-26), only while the operator has it on. The app uses it after a
     // transport failure of the public address and not otherwise. get-public-config never carries it.
@@ -50,6 +58,7 @@ Deno.serve(async (req: Request) => {
         apiRateLimitPerMinute: number('api_rate_limit_per_minute', 100), apiRateLimitPerHour: number('api_rate_limit_per_hour', 1000),
       },
       support: { email: contact(settings.support_email), phone: contact(settings.support_phone), appName: settings.app_name || 'Warehouse Manager' },
+      contact: adminContact,
       ...(lanKey ? { lanKey } : {}),
     }, timestamp: new Date().toISOString() }), {
       headers: { ...securityHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
