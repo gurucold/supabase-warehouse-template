@@ -27,30 +27,44 @@ BEGIN
   RETURN claims;
 END $$;
 
--- Run one statement as the signed-in user and read its jsonb answer (or the error).
-CREATE FUNCTION pg_temp.tw_as(claims jsonb, statement text) RETURNS jsonb LANGUAGE plpgsql AS $$
+-- Run one statement as the signed-in user (as_owner: as the database owner, for a helper no app role may call) and read its jsonb answer (or the error).
+CREATE FUNCTION pg_temp.tw_as(claims jsonb, statement text, as_owner boolean DEFAULT false) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE answer jsonb;
 BEGIN
   PERFORM set_config('request.jwt.claims', claims::text, true);
-  EXECUTE 'SET LOCAL ROLE authenticated';
+  IF NOT as_owner THEN EXECUTE 'SET LOCAL ROLE authenticated'; END IF;
   BEGIN EXECUTE statement INTO answer;
   EXCEPTION WHEN OTHERS THEN answer := jsonb_build_object('raised', SQLERRM, 'state', SQLSTATE); END;
   EXECUTE 'RESET ROLE';
   RETURN answer;
 END $$;
 
+-- The lines of an answer: every object with a weight key, at any depth, with the item it belongs to ('egg' for TW Egg, 'potato' for TW Potato,
+-- NULL if unknown). An object that names only one of the two items belongs to it; one that names neither (or both) keeps its parent's.
+CREATE FUNCTION pg_temp.tw_lines(j jsonb, inherited text) RETURNS TABLE(o jsonb, who text) LANGUAGE plpgsql AS $$
+DECLARE own text; k text; child jsonb;
+BEGIN
+  IF jsonb_typeof(j) = 'array' THEN
+    FOR child IN SELECT value FROM jsonb_array_elements(j) LOOP RETURN QUERY SELECT * FROM pg_temp.tw_lines(child, inherited); END LOOP;
+  ELSIF jsonb_typeof(j) = 'object' THEN
+    own := CASE WHEN position('TW Egg' IN j::text) > 0 AND position('TW Potato' IN j::text) = 0 THEN 'egg'
+                WHEN position('TW Potato' IN j::text) > 0 AND position('TW Egg' IN j::text) = 0 THEN 'potato'
+                ELSE inherited END;
+    IF j ?| ARRAY['weight', 'item_weight', 'grn_items_weight'] THEN RETURN QUERY SELECT j, own; END IF;
+    FOR child IN SELECT value FROM jsonb_each(j) LOOP RETURN QUERY SELECT * FROM pg_temp.tw_lines(child, own); END LOOP;
+  END IF;
+END $$;
+
 -- Every line (an object with a weight key, at any depth) of an answer must say track_weight / item_track_weight; the lines of the
 -- per-unit item ("TW Egg") must say false, the lines of the weight-tracked item ("TW Potato") true; both must be present.
-CREATE FUNCTION pg_temp.tw_read(claims jsonb, label text, statement text) RETURNS void LANGUAGE plpgsql AS $$
+CREATE FUNCTION pg_temp.tw_read(claims jsonb, label text, statement text, as_owner boolean DEFAULT false) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
-  answer jsonb := pg_temp.tw_as(claims, statement);
+  answer jsonb := pg_temp.tw_as(claims, statement, as_owner);
   n_lines integer; n_missing integer; n_egg integer; n_potato integer; n_egg_wrong integer; n_potato_wrong integer;
 BEGIN
   WITH lines AS (
-    SELECT v AS o, COALESCE(v->>'track_weight', v->>'item_track_weight') AS tw,
-           position('TW Egg' IN v::text) > 0 AS is_egg, position('TW Potato' IN v::text) > 0 AS is_potato
-    FROM jsonb_path_query(answer, 'strict $.**') v
-    WHERE jsonb_typeof(v) = 'object' AND v ?| ARRAY['weight', 'item_weight', 'grn_items_weight']
+    SELECT l.o, COALESCE(l.o->>'track_weight', l.o->>'item_track_weight') AS tw, l.who = 'egg' AS is_egg, l.who = 'potato' AS is_potato
+    FROM pg_temp.tw_lines(answer, NULL) l
   )
   SELECT count(*), count(*) FILTER (WHERE NOT (o ?| ARRAY['track_weight', 'item_track_weight']) OR tw NOT IN ('true', 'false')),
          count(*) FILTER (WHERE is_egg AND NOT is_potato), count(*) FILTER (WHERE is_potato AND NOT is_egg),
@@ -78,7 +92,7 @@ SELECT id AS admin_profile FROM public.user_profiles WHERE auth_user_id = :'admi
 SELECT pg_temp.tw_login('9866660601') AS admin_claims \gset
 
 -- Fixture: one customer, a weight-tracked item (TW Potato) and a per-unit item (TW Egg); one receipt of both (10 each, the egg with weight 0);
--- a cart holding 4 of each; one dispatch from that cart of 4 of each (stock left 6 each); one invoice of that dispatch.
+-- a cart holding 10 of each; one dispatch from that cart of all 10 of each; one invoice of that dispatch; a second receipt TWR2 of 5 of each, left in stock.
 SELECT pg_temp.tw_as(:'admin_claims'::jsonb, $q$SELECT public.create_customer('TW Orchard', '9866660611')$q$) AS cust_res \gset
 SELECT pg_temp.tw_assert(:'cust_res'::jsonb->>'success' = 'true', 'fixture customer: ' || :'cust_res');
 SELECT id AS cust_id FROM public.customers WHERE name = 'TW Orchard' \gset
@@ -113,12 +127,12 @@ SELECT id AS potato_lot FROM public.goodsreceived_trl WHERE gr_id = :'grn_id'::u
 SELECT set_config('request.jwt.claims', :'admin_claims', true);
 SET LOCAL ROLE authenticated;
 SELECT public.get_or_create_cart(:'cust_id'::uuid) AS cart_id \gset
-SELECT pg_temp.tw_assert(public.add_item_to_order(:'cart_id'::uuid, :'egg_lot'::uuid, 4)->>'success' = 'true'
-  AND public.add_item_to_order(:'cart_id'::uuid, :'potato_lot'::uuid, 4)->>'success' = 'true', 'fixture: cart holds 4 of each lot');
+SELECT pg_temp.tw_assert(public.add_item_to_order(:'cart_id'::uuid, :'egg_lot'::uuid, 10)->>'success' = 'true'
+  AND public.add_item_to_order(:'cart_id'::uuid, :'potato_lot'::uuid, 10)->>'success' = 'true', 'fixture: cart holds 10 of each lot');
 SELECT public.create_dispatch_with_stock_check(
   jsonb_build_object('customer_id', :'cust_id', 'customer_name', 'TW Orchard', 'supervisor_id', :'admin_profile',
     'supervisor_name', 'TW Read Admin', 'disp_date', '2026-05-02', 'disp_no', 'TWD1', 'source_order_id', :'cart_id'),
-  ARRAY[jsonb_build_object('gr_trl_id', :'egg_lot', 'disp_qty', 4), jsonb_build_object('gr_trl_id', :'potato_lot', 'disp_qty', 4)],
+  ARRAY[jsonb_build_object('gr_trl_id', :'egg_lot', 'disp_qty', 10), jsonb_build_object('gr_trl_id', :'potato_lot', 'disp_qty', 10)],
   0, 'wh605-read-dispatch') AS disp_res \gset
 SELECT pg_temp.tw_assert(:'disp_res'::jsonb->>'success' = 'true', 'fixture dispatch: ' || :'disp_res');
 SELECT public.save_invoice(NULL::uuid,
@@ -129,6 +143,30 @@ SELECT public.save_invoice(NULL::uuid,
         FROM public.dispatch_trl t WHERE t.gr_id = :'grn_id'::uuid)) AS inv_res \gset
 RESET ROLE;
 SELECT pg_temp.tw_assert(:'inv_res'::jsonb->>'success' = 'true', 'fixture invoice: ' || :'inv_res');
+SELECT pg_temp.tw_as(:'admin_claims'::jsonb, format($q$
+  SELECT public.save_grn(
+    p_sender_name => 'Fixture Sender',
+    p_supervisor_id => %L::uuid,
+    p_supervisor_name => 'TW Read Admin',
+    p_gr_no => 'TWR2',
+    p_date => '2026-04-02T12:00:00Z',
+    p_customer_id => %L::uuid,
+    p_customer_name => 'TW Orchard',
+    p_pricing_mode => 'ONE_TIME',
+    p_idempotency_key => 'wh605-read-grn-2',
+    p_items => jsonb_build_array(
+      jsonb_build_object('item_id', %L, 'item_name', 'TW Egg', 'packaging', 'Tray', 'qty', 5, 'weight', 0, 'rack', 'TR3', 'package_mark', 'TWM3'),
+      jsonb_build_object('item_id', %L, 'item_name', 'TW Potato', 'packaging', 'Bag', 'qty', 5, 'weight', 50, 'rack', 'TR4', 'package_mark', 'TWM4')
+    )
+  )$q$, :'admin_profile', :'cust_id', :'egg_id', :'potato_id')) AS grn2_res \gset
+SELECT pg_temp.tw_assert(:'grn2_res'::jsonb->>'success' = 'true', 'fixture second receipt (stays in stock): ' || :'grn2_res');
+-- The dispatch took the cart's lines of the first receipt; the cart (still OPEN) now holds 2 of each lot of the second, so the order reads have lines.
+SELECT id AS egg_lot2 FROM public.goodsreceived_trl WHERE package_mark = 'TWM3' \gset
+SELECT id AS potato_lot2 FROM public.goodsreceived_trl WHERE package_mark = 'TWM4' \gset
+SELECT pg_temp.tw_as(:'admin_claims'::jsonb, format($q$SELECT jsonb_build_object('egg', public.add_item_to_order(%L::uuid, %L::uuid, 2),
+  'potato', public.add_item_to_order(%L::uuid, %L::uuid, 2))$q$, :'cart_id', :'egg_lot2', :'cart_id', :'potato_lot2')) AS cart2_res \gset
+SELECT pg_temp.tw_assert(:'cart2_res'::jsonb#>>'{egg,success}' = 'true' AND :'cart2_res'::jsonb#>>'{potato,success}' = 'true',
+  'fixture: cart holds 2 of each lot of the second receipt: ' || :'cart2_res');
 SELECT id AS disp_id FROM public.dispatch WHERE disp_no = 'TWD1' \gset
 SELECT id AS inv_id FROM public.invoice WHERE inv_no = 31 AND inv_fin_year = 2026 \gset
 
@@ -143,7 +181,7 @@ SELECT pg_temp.tw_read(:'admin_claims'::jsonb, 'get_customer_dispatch_list', for
 SELECT pg_temp.tw_read(:'admin_claims'::jsonb, 'get_customer_dispatch_items', format($q$SELECT public.get_customer_dispatch_items(%L::uuid)$q$, :'cust_id'));
 SELECT pg_temp.tw_read(:'admin_claims'::jsonb, 'get_recent_dispatched_orders', $q$SELECT public.get_recent_dispatched_orders()$q$);
 SELECT pg_temp.tw_read(:'admin_claims'::jsonb, 'get_invoice_items_detailed', format($q$SELECT public.get_invoice_items_detailed(%L::uuid)$q$, :'inv_id'));
-SELECT pg_temp.tw_read(:'admin_claims'::jsonb, 'build_invoice_form_lines', format($q$SELECT public.build_invoice_form_lines(%L::uuid, 'legacy')$q$, :'grn_id'));
+SELECT pg_temp.tw_read(:'admin_claims'::jsonb, 'build_invoice_form_lines', format($q$SELECT public.build_invoice_form_lines(%L::uuid, 'legacy')$q$, :'grn_id'), true);
 SELECT pg_temp.tw_read(:'admin_claims'::jsonb, 'get_customer_stock_summary', format($q$SELECT public.get_customer_stock_summary(%L::uuid)$q$, :'cust_id'));
 SELECT pg_temp.tw_read(:'admin_claims'::jsonb, 'get_order_with_items', format($q$SELECT public.get_order_with_items(%L::uuid)$q$, :'cart_id'));
 SELECT pg_temp.tw_read(:'admin_claims'::jsonb, 'get_orders_list', format($q$SELECT public.get_orders_list(%L::uuid)$q$, :'cust_id'));

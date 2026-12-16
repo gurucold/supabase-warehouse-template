@@ -150,7 +150,7 @@ BEGIN
   e := r#>'{items,0}';
   PERFORM pg_temp.sd_eq(pg_temp.sd_keys(e), ARRAY['grn_count', 'grns', 'item_id', 'item_name', 'packaging', 'total_stock', 'total_weight'], who || ' stock summary item keys');
   PERFORM pg_temp.sd_eq(pg_temp.sd_keys(e#>'{grns,0}'),
-    ARRAY['date', 'gr_no', 'grn_id', 'item_weight', 'orig_qty', 'package_mark', 'packaging', 'rack', 'stock'], who || ' stock summary lot keys');
+    ARRAY['date', 'gr_no', 'grn_id', 'item_track_weight', 'item_weight', 'orig_qty', 'package_mark', 'packaging', 'rack', 'stock'], who || ' stock summary lot keys');
   PERFORM pg_temp.sd_eq(pg_temp.sd_column(e->'grns', 'gr_no') || pg_temp.sd_column(e->'grns', 'date'),
     ARRAY['STA2', 'STA1', (p_today - 20)::text, m1::text], who || ' Cardamom lots, newest receipt first, on their India days');
   PERFORM pg_temp.sd_eq(pg_temp.sd_column(e->'grns', 'stock'), ARRAY['50', '90'], who || ' Cardamom lot stock');
@@ -165,7 +165,7 @@ BEGIN
   e := r#>'{out_of_stock_items,0}';
   PERFORM pg_temp.sd_eq(pg_temp.sd_keys(e), ARRAY['grn_count', 'grns', 'item_id', 'item_name', 'packaging'], who || ' emptied item keys');
   PERFORM pg_temp.sd_eq(pg_temp.sd_keys(e#>'{grns,0}'),
-    ARRAY['date', 'emptied_date', 'gr_no', 'grn_id', 'item_weight', 'orig_qty', 'package_mark', 'packaging', 'rack', 'stock'], who || ' emptied lot keys');
+    ARRAY['date', 'emptied_date', 'gr_no', 'grn_id', 'item_track_weight', 'item_weight', 'orig_qty', 'package_mark', 'packaging', 'rack', 'stock'], who || ' emptied lot keys');
   PERFORM pg_temp.sd_eq((e#>>'{grns,0,gr_no}') || ' ' || (e#>>'{grns,0,date}') || ' ' || (e#>>'{grns,0,emptied_date}'),
     'STE3 ' || (p_today - 30)::text || ' ' || (p_today - 3)::text, who || ' Cumin lot: received 00:30, emptied 00:30');
   e := r#>'{out_of_stock_items,1}';

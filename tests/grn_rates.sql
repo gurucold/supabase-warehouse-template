@@ -768,7 +768,11 @@ BEGIN
       IF EXISTS (SELECT 1 FROM jsonb_array_elements(form->'items') l WHERE NOT l ? 'storage_amount') THEN
         RAISE EXCEPTION 'grn rates: parity % %: a form line has no storage_amount', g.gr_no, m;
       END IF;
-      IF (SELECT COALESCE(jsonb_agg(l - 'storage_amount' ORDER BY o), '[]') FROM jsonb_array_elements(form->'items') WITH ORDINALITY t(l,o))::text IS DISTINCT FROM stripped::text THEN
+      -- Likewise each form line says track_weight (migration 279, WH-605: the item's flag, a boolean), which the recalculation rows do not carry.
+      IF EXISTS (SELECT 1 FROM jsonb_array_elements(form->'items') l WHERE jsonb_typeof(l->'track_weight') IS DISTINCT FROM 'boolean') THEN
+        RAISE EXCEPTION 'grn rates: parity % %: a form line has no boolean track_weight', g.gr_no, m;
+      END IF;
+      IF (SELECT COALESCE(jsonb_agg(l - 'storage_amount' - 'track_weight' ORDER BY o), '[]') FROM jsonb_array_elements(form->'items') WITH ORDINALITY t(l,o))::text IS DISTINCT FROM stripped::text THEN
         RAISE EXCEPTION 'grn rates: parity % %: lines differ. form %, recalculation %', g.gr_no, m, left((form->'items')::text,400), left(stripped::text,400);
       END IF;
       IF (form->'totals')::text IS DISTINCT FROM (SELECT jsonb_build_object('subtotal',recalc#>'{totals,subtotal}','tax',recalc#>'{totals,tax}',
