@@ -90,9 +90,9 @@ SELECT pg_temp.ir_assert(:'a3'::jsonb#>>'{data,active}'='true','p_active not sen
 SELECT pg_temp.ir_as(:'admin_claims'::jsonb,format('SELECT public.update_item(%L,%L,%L,NULL,false)',:'papaya','IR Papaya','Crate')) AS a4 \gset
 SELECT pg_temp.ir_assert(:'a4'::jsonb#>>'{data,active}'='false','p_active false deactivates: '||:'a4');
 SELECT pg_temp.ir_assert((SELECT count(*)=1 FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname='update_item')
-  AND has_function_privilege('authenticated','public.update_item(uuid,character varying,character varying,character varying,boolean)','EXECUTE')
-  AND NOT has_function_privilege('anon','public.update_item(uuid,character varying,character varying,character varying,boolean)','EXECUTE'),
-  'update_item has one overload with the same grants');
+  AND has_function_privilege('authenticated','public.update_item(uuid,character varying,character varying,character varying,boolean,boolean)','EXECUTE')
+  AND NOT has_function_privilege('anon','public.update_item(uuid,character varying,character varying,character varying,boolean,boolean)','EXECUTE'),
+  'update_item has one overload (six arguments, WH-605) with the same grants');
 
 -- get_items: the search matches the packaging text
 SELECT pg_temp.ir_as(:'admin_claims'::jsonb,$q$SELECT public.get_items('crate',false)$q$) AS g1 \gset

@@ -69,10 +69,10 @@ SELECT warehouse_security.business_date(now()) AS today, warehouse_security.busi
 -- 1. The surface
 -- ---------------------------------------------------------------------------
 SELECT pg_temp.sr_assert((SELECT count(*)=1 FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname='create_item')
- AND has_function_privilege('authenticated','public.create_item(character varying,character varying,character varying,boolean,uuid)','EXECUTE')
- AND has_function_privilege('service_role','public.create_item(character varying,character varying,character varying,boolean,uuid)','EXECUTE')
- AND NOT has_function_privilege('anon','public.create_item(character varying,character varying,character varying,boolean,uuid)','EXECUTE'),
- 'create_item has one overload (five arguments) with the same grants');
+ AND has_function_privilege('authenticated','public.create_item(character varying,character varying,character varying,boolean,uuid,boolean)','EXECUTE')
+ AND has_function_privilege('service_role','public.create_item(character varying,character varying,character varying,boolean,uuid,boolean)','EXECUTE')
+ AND NOT has_function_privilege('anon','public.create_item(character varying,character varying,character varying,boolean,uuid,boolean)','EXECUTE'),
+ 'create_item has one overload (six arguments, WH-605) with the same grants');
 SELECT pg_temp.sr_assert(bool_and(has_function_privilege('authenticated',f,'EXECUTE') AND has_function_privilege('service_role',f,'EXECUTE')
    AND NOT has_function_privilege('anon',f,'EXECUTE'))
  AND bool_and(pg_get_functiondef(f::regprocedure) ~ 'BEGIN\s+PERFORM warehouse_security\.authorize_rpc\(''(get|set)_standard_rate''')
