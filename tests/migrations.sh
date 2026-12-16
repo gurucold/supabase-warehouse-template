@@ -610,6 +610,7 @@ test_files=(
   "$ROOT/tests/grn_one_rule_and_limits_160.sql" "$ROOT/tests/grn_sender_supervisor_required_231.sql" "$ROOT/tests/grn_edit_keeps_sender_supervisor_233.sql" "$ROOT/tests/grn_names_trimmed_237.sql" "$ROOT/tests/grn_edit_requires_sender_supervisor_248.sql" "$ROOT/tests/grn_rates_only_strict_250.sql" "$ROOT/tests/orders_deleted_row_161.sql"
   "$ROOT/tests/item_word_144.sql"
   "$ROOT/tests/item_track_weight.sql"
+  "$ROOT/tests/read_rpcs_track_weight_605.sql"
   "$ROOT/tests/invoice_delete_146.sql"
   "$ROOT/tests/staff_deactivated_customer_148.sql"
   "$ROOT/tests/orders_list_135.sql"
