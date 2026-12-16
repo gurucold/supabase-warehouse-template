@@ -119,9 +119,14 @@ export const documentPdf = (kind: Kind) => async (req: Request): Promise<Respons
         }
       }
       if (kind === 'grn') {
-        details = await readDocumentLines(reader,kind,'goodsreceived_trl','item_name,packaging,qty,stock,weight,rack,package_mark',query => query.eq('gr_id',header.id));
+        details = await readDocumentLines(reader,kind,'goodsreceived_trl','item_name,packaging,qty,stock,weight,rack,package_mark,items(track_weight)',query => query.eq('gr_id',header.id));
         columns = ['Item','Packaging','Quantity','Stock','Kg each','Rack','Mark'];
-        rows = details.data?.map(line => [line.item_name,line.packaging,line.qty,line.stock,kgEach(line.weight),line.rack,line.package_mark]);
+        // WH-605: a per-unit item (items.track_weight = false) may have an old line that still stores a weight; it prints as an em dash,
+        // like weight 0. A missing item or flag prints the stored weight as before. Display only.
+        rows = details.data?.map(line => {
+          const item = Array.isArray(line.items) ? line.items[0] : line.items;
+          return [line.item_name,line.packaging,line.qty,line.stock,kgEach(item?.track_weight === false ? 0 : line.weight),line.rack,line.package_mark];
+        });
       } else if (kind === 'dispatch') {
         details = await readDocumentLines(reader,kind,'dispatch_trl','disp_qty,goodsreceived_trl(item_name,packaging,package_mark)',query => query.eq('disp_id',header.id));
         await fillDispatchLots(reader,header.id,details.data);
