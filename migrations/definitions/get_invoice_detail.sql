@@ -106,6 +106,7 @@ BEGIN
             'dispatch_no', x.dispatch_no,
             'dispatch_date', x.dispatch_date,
             'weight', x.weight,
+            'track_weight', COALESCE((SELECT itw.track_weight FROM public.items itw WHERE itw.id = x.item_id), true),
             'grn_original_qty', x.grn_original_qty,
             'package_mark', x.package_mark,
             'item_id', x.item_id,

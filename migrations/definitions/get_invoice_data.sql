@@ -228,6 +228,7 @@ BEGIN
                     'original_quantity', v_item_record.grn_original_quantity,
                     'current_stock', v_item_record.grn_current_stock,
                     'weight', v_item_record.grn_weight,
+                    'track_weight', COALESCE((SELECT itw.track_weight FROM public.items itw WHERE itw.id = v_item_record.grn_item_item_id), true),
                     'rack', v_item_record.grn_rack,
                     'package_mark', v_item_record.grn_package_mark,
                     'gr_no', v_item_record.grn_item_gr_no,

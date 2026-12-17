@@ -125,7 +125,7 @@ CREATE FUNCTION pg_temp.ol_reference(p_name text DEFAULT 'Ol135', p_has_items bo
       jsonb_build_object('id',m.order_id,'customer_id',m.customer_id,
         'customer',jsonb_build_object('id',m.customer_id,'name',m.customer_name_detail,'active',(SELECT c.active FROM public.customers c WHERE c.id=m.customer_id),'city',m.customer_city,'mobile',m.customer_mobile),
         'status',m.status,'updated_by',m.updated_by,'updated_by_name',COALESCE(m.updated_by_display_name,m.updated_by_name),
-        'item_count',m.total_items,'quantity_sum',m.total_quantity,'items',m.items_jsonb,'created_at',m.created_at,'updated_at',m.updated_at,
+        'item_count',m.total_items,'quantity_sum',m.total_quantity,'items',(SELECT COALESCE(jsonb_agg(l || jsonb_build_object('track_weight',COALESCE((SELECT i.track_weight FROM public.items i WHERE i.id=(l->>'grn_items_item_id')::uuid),true)) ORDER BY n),'[]'::jsonb) FROM jsonb_array_elements(m.items_jsonb) WITH ORDINALITY x(l,n)),'created_at',m.created_at,'updated_at',m.updated_at,
         'dispatch_id',m.dispatch_id,'dispatch_no',m.dispatch_no,'dispatch_created_at',m.dispatch_created_at,
         'waiting_since',CASE WHEN p_oldest_first THEN w.waiting_since END,
         'short_items',CASE WHEN p_oldest_first AND m.total_items>0 THEN w.short_items END) AS obj

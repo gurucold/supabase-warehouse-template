@@ -781,7 +781,9 @@ test('the label table holds no weight or kg label, and the GRN document PDF says
   assert.match(source, /columns = \['Item','Packaging','Quantity','Stock','Kg each','Rack','Mark'\];/);
   assert.ok(!source.includes("'Weight'"));
   // The row array keeps the weight of one package between the stock and the rack, as it is read, not multiplied by the quantity.
-  assert.ok(source.includes('rows = details.data?.map(line => [line.item_name,line.packaging,line.qty,line.stock,kgEach(line.weight),line.rack,line.package_mark]);'));
+  // WH-605: a per-unit item prints an em dash (tests/grn-pdf-track-weight.test.mjs); a weighed line still prints kgEach(line.weight).
+  assert.ok(source.includes('rows = details.data?.map(line => {'));
+  assert.ok(source.includes('return [line.item_name,line.packaging,line.qty,line.stock,kgEach(item?.track_weight === false ? 0 : line.weight),line.rack,line.package_mark];'));
   assert.doesNotMatch(source, /line\.qty\s*\*\s*line\.weight|line\.weight\s*\*\s*line\.qty/);
 });
 
