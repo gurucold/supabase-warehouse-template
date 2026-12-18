@@ -1053,6 +1053,8 @@ Errors use the shape `{success:false, data:null, message, error:{code, field?, d
 - **Input clean-up.** `create_customer` and `update_customer` remove only spaces, `+`, `(`, `)`, `-` and `.` from `p_mobile`,
   then require 10-15 digits; anything else (letters) is `VALIDATION_FAILED` (`field:'mobile'`), never turned into other
   digits. The stored text is the digits as sent; no shortening (the app sends the 12-digit `91...` form today).
+- **Who may call.** `create_customer`: active administrators, supervisors and, since migration 280, staff; `update_customer`:
+  administrators and supervisors only.
 - `create_customer(...)` (signature unchanged): `DUPLICATE_MOBILE` (`field:'mobile'`) when another ACTIVE, undeleted customer
   has the same key; a deactivated customer's number does not block. `DUPLICATE_NAME` (`field:'name'`) for
   `customers_name_key`, a plain case-sensitive UNIQUE(name) that also covers deactivated and deleted rows. For both,

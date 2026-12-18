@@ -83,6 +83,9 @@ BEGIN
     'get_items_without_rate',
     -- Adding an item from the GRN items step (migration 145): the body gives staff an active item with no rate and refuses a rate or p_active false.
     'create_item',
+    -- Adding a customer from the GRN's Select sender (topic "staff_add_customer", WH-643): the same checks as a manager's; editing,
+    -- deactivating, deleting and assigning a customer stay refused to staff by the final ELSE.
+    'create_customer',
     -- The GRN edit form's version and locks (migration 121); customers stay refused by the final ELSE.
     'get_grn_edit_state','get_grn_item_dispatches',
     'get_grn_prefixes_with_stock','get_all_grn_activity',
