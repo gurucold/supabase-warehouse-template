@@ -167,7 +167,8 @@ INSERT INTO ra_rpc(name,staff,customer) VALUES
  ('list_user_sessions',false,'no'),
  ('assign_customer_to_user',false,'no'),('remove_customer_assignment',false,'no'),
  ('get_users_list',false,'no'),('get_user_details',false,'no'),('get_operations_dashboard',false,'no'),
- ('create_customer',false,'no'),('update_customer',false,'no'),
+ -- topic staff_add_customer (WH-643): staff add a customer from the GRN's Select sender; every other customer write stays refused to them
+ ('create_customer',true,'no'),('update_customer',false,'no'),
  ('create_item',true,'no'),('update_item',false,'no'),('delete_item_safe',false,'no'),
  ('delete_grn_safe',false,'no'),('delete_dispatch_with_order_cleanup',false,'no'),('delete_invoice',false,'no'),('cancel_invoice',false,'no'),
  -- the price history of migration 48: administrators and supervisors only
@@ -294,11 +295,11 @@ SELECT pg_temp.ra_assert((SELECT array_agg(DISTINCT p.proname::text ORDER BY p.p
     AND pg_get_functiondef(p.oid) LIKE '%is_admin_or_supervisor()%'),
  'a granted function newly relies on is_admin_or_supervisor(), which admits staff: classify it here');
 SELECT pg_temp.ra_assert((SELECT bool_and(c.staff = (c.name IN ('get_item_wise_stock_list','get_order_change_log',
-    'get_order_with_items','get_orders_list','search_customer_items_for_order','create_item')))
+    'get_order_with_items','get_orders_list','search_customer_items_for_order','create_item','create_customer')))
   FROM ra_rpc c WHERE c.name IN ('assign_customer_to_user','create_customer','create_item',
     'delete_item_safe','get_item_wise_stock_list','get_order_change_log',
     'get_order_with_items','get_orders_list','remove_customer_assignment','search_customer_items_for_order',
-    'update_customer','update_item')),'only the five order and stock reads, and create_item (migration 145: its body limits staff), among them are open to staff');
+    'update_customer','update_item')),'only the five order and stock reads, create_item (migration 145: its body limits staff) and create_customer (topic staff_add_customer), among them are open to staff');
 -- No report body takes the caller's role from the token any more.
 SELECT pg_temp.ra_assert((SELECT bool_and(pg_get_functiondef(p.oid) NOT LIKE '%request.jwt.claims%'
     AND pg_get_functiondef(p.oid) LIKE '%warehouse_security.active_role()%')
@@ -566,6 +567,10 @@ FROM (VALUES (format('SELECT public.update_user_role(%L::uuid,''staff''::public.
   ('SELECT public.get_users_list()'),
   (format('SELECT public.get_user_details(%L::uuid)',:'managed_profile')),
   ('SELECT public.get_operations_dashboard(CURRENT_DATE-30,CURRENT_DATE)')) s(statement);
+-- Topic staff_add_customer: the one customer write staff have. Undone at once: the reports below count three customers.
+SAVEPOINT staff_add_customer;
+SELECT pg_temp.ra_assert(public.create_customer('Role Matrix Staff Added','9888888944')->>'success'='true','staff add a customer');
+ROLLBACK TO SAVEPOINT staff_add_customer;
 -- Reports: the all-customers variants and the per-customer drill-down.
 SELECT pg_temp.ra_assert(public.get_all_stock_summary()->>'success'='true'
  AND public.get_all_stock_summary()::text LIKE '%Role Matrix Alpha%'

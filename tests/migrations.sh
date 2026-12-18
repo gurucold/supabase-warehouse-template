@@ -613,6 +613,7 @@ test_files=(
   "$ROOT/tests/read_rpcs_track_weight_605.sql"
   "$ROOT/tests/invoice_delete_146.sql"
   "$ROOT/tests/staff_deactivated_customer_148.sql"
+  "$ROOT/tests/staff_add_customer.sql"
   "$ROOT/tests/orders_list_135.sql"
   "$ROOT/tests/sensor_hourly_136.sql" "$ROOT/tests/sensor_earliest_reading_from_hourly_54.sql"
   "$ROOT/tests/sensor_record_keeping_185.sql" "$ROOT/tests/sensor_stretches_186.sql" "$ROOT/tests/temperature_report_187.sql"
