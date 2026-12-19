@@ -264,6 +264,11 @@ ROLLBACK TO SAVEPOINT letters;
 UPDATE public.customers SET deleted_at=now() WHERE name='Gari Motwen';
 SELECT pg_temp.ss_one('staff','Gari','Ari Vasrel','Ari Vasrel','Gari finds Ari, not Hari');
 ROLLBACK TO SAVEPOINT letters;
+-- With 3 letters a typed h is never dropped: "Hon" offers no name starting with "on".
+INSERT INTO public.customers(name, mobile, city, active) VALUES ('On Kelvara','9822529999','Deesa',true);
+SELECT pg_temp.ss_assert(NOT 'On Kelvara'=ANY(pg_temp.ss_names(pg_temp.ss_data('staff','Hon',m))), 'Hon offers no On name, mode '||m)
+FROM unnest(ARRAY['correct','suggest']) m;
+ROLLBACK TO SAVEPOINT letters;
 -- "Hari" is judged against the names the caller sees: this account has Ari and Gari, so for it no name contains "hari".
 INSERT INTO public.users_customers_new(user_profile_id, customer_id, active)
  SELECT p.id, c.id, true FROM public.user_profiles p, public.customers c

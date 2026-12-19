@@ -137,7 +137,7 @@ SELECT pg_temp.sn_expect('Guq','{}','with 3 letters the first letter must be the
 SELECT pg_temp.sn_expect('Borv','{}','with 4 letters the first letter must be the same');
 -- WH-652: a first letter may be missing or extra (with 3 letters only an h), never a different one.
 SELECT pg_temp.sn_expect('Hari','{Ari Vasrel}','4 letters, an extra first letter: Ari, not Gari');
-SELECT pg_temp.sn_expect('Hon','{On Kelvara}','3 letters, an extra leading h');
+SELECT pg_temp.sn_expect('Hon','{}','3 letters: a typed h is never dropped');
 SELECT pg_temp.sn_expect('Bon','{}','3 letters, an extra first letter that is not h');
 -- The rule on its own (the exact search would find most of these): differences, or NULL when not similar.
 SELECT pg_temp.sn_assert(utils.similar_name_differences(typed,name) IS NOT DISTINCT FROM expected,
@@ -146,7 +146,7 @@ FROM (VALUES ('Hari','Ari Vasrel',1), ('Olan','Nolan Mart',1), ('Nola','Ola Mart
   ('Hari','Gari Motwen',NULL), ('Gari','Hari Traders',NULL), ('Olan','Molar Mart',NULL),
   -- the last word may still be a beginning, an earlier one may not
   ('Hari','Ariston Depot',1), ('Hari Depot','Ariston Depot',NULL),
-  ('Umi','Humi Stores',1), ('Hon','On Kelvara',1), ('Umi','Bumi Stores',NULL), ('Bon','On Kelvara',NULL),
+  ('Umi','Humi Stores',1), ('Hon','On Kelvara',NULL), ('Umi','Bumi Stores',NULL), ('Bon','On Kelvara',NULL),
   -- from 5 letters the first letter is an ordinary letter
   ('Pedmor','Kedmor',1)) v(typed,name,expected);
 -- The customer pickers keep their digit behaviour.
