@@ -92,6 +92,9 @@ BEGIN
     'get_customer_grn_activity','get_customer_grn_items',
     'get_customer_grns_with_stock_dispatch_sorted',
     'search_customers','get_supervisors','get_vehicle_suggestions',
+    -- Similar customer names when search_customers finds none (topic "similar_customer_names", WH-647): the same callers as
+    -- search_customers; a customer account stays refused by the final ELSE.
+    'search_similar_customers',
     -- A customer's five most recent different vehicles from their own dispatches (topic "dispatch recent vehicles", WH-444).
     'get_recent_vehicles',
     'register_grn_image_upload','confirm_grn_image_upload','mark_grn_photo_missing',

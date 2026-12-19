@@ -1084,6 +1084,17 @@ Errors use the shape `{success:false, data:null, message, error:{code, field?, d
   supervisors and staff (since migration 147) and then also returns deactivated customers; customers are refused by the guard. Soft-deleted customers are never returned. A query made only of digits and number punctuation
   also matches the mobile by its digits, by its key, and (when it starts `91` and is longer than 2 digits) by the digits
   after `91`, all as prefixes; any such match ranks first.
+- `search_similar_customers(p_search_query text, p_limit integer DEFAULT 5, p_include_inactive boolean DEFAULT false)` (migration 281,
+  WH-647): the customers whose names are similar to the searched text, for a picker whose exact search found nothing. Same callers,
+  same customers (`p_include_inactive` as above; soft-deleted never) and the same row shape as `search_customers`; at most 5 rows
+  whatever `p_limit` says, fewest differences first, then names that begin with the first searched word, then by name. `data` is `[]`
+  when the text has fewer than 3 letters or digits (spaces and punctuation not counted) or no letter (a number never gets similar
+  names), and when `search_customers` with the same text would answer any row. The rule is `utils.similar_name_differences(search, name)`
+  (not callable by the app): lower case without punctuation, English letters also by sound (double letters, sh = s, x = ks = ksh,
+  ee = i, oo = u, w = v, ph = f, z = j, h after a consonant or at a word's end); every typed word needs a name word within 1
+  difference (3 to 6 letters; with 3 the first letter must match) or 2 (7 and more), none below 3; the last word may be the beginning
+  of a longer one; words in any order; Ram Dev = Ramdev. Gujarati script is compared by letters only. A client knows a server has it
+  from `schemaHead` (281 or above).
 - The Customers list and the Edit form read the `customers` table directly (no list RPC): the "Deactivated" filter is
   `active = false` and the two counts are two `count: 'exact', head: true` reads (`active = true`, `active = false`);
   `updated_at` is already a column of that read.
