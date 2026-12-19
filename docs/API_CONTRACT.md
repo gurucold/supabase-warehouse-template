@@ -1092,7 +1092,7 @@ Errors use the shape `{success:false, data:null, message, error:{code, field?, d
   names), and when `search_customers` with the same text would answer any row. The rule is `utils.similar_name_differences(search, name)`
   (not callable by the app): lower case without punctuation, English letters also by sound (double letters, sh = s, x = ks = ksh,
   ee = i, oo = u, w = v, ph = f, z = j, h after a consonant or at a word's end); every typed word needs a name word within 1
-  difference (3 to 6 letters; with 3 the first letter must match) or 2 (7 and more), none below 3; the last word may be the beginning
+  difference (3 to 6 letters; with 3 or 4 the first letter must match, since migration 282) or 2 (7 and more), none below 3; the last word may be the beginning
   of a longer one; words in any order; Ram Dev = Ramdev. Gujarati script is compared by letters only. A client knows a server has it
   from `schemaHead` (281 or above).
 - The Customers list and the Edit form read the `customers` table directly (no list RPC): the "Deactivated" filter is
