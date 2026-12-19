@@ -1092,9 +1092,30 @@ Errors use the shape `{success:false, data:null, message, error:{code, field?, d
   names), and when `search_customers` with the same text would answer any row. The rule is `utils.similar_name_differences(search, name)`
   (not callable by the app): lower case without punctuation, English letters also by sound (double letters, sh = s, x = ks = ksh,
   ee = i, oo = u, w = v, ph = f, z = j, h after a consonant or at a word's end); every typed word needs a name word within 1
-  difference (3 to 6 letters; with 3 or 4 the first letter must match, since migration 282) or 2 (7 and more), none below 3; the last word may be the beginning
-  of a longer one; words in any order; Ram Dev = Ramdev. Gujarati script is compared by letters only. A client knows a server has it
+  difference (3 to 6 letters) or 2 (7 and more), none below 3; for 3 and 4 letters a different first letter is never close, but since
+  migration 283 the first letter may be missing or extra (4 letters: "Hari" finds "Ari", not "Gari"; 3 letters: only an h, "Hon" finds
+  "On"); two typed words read as one (Ram Dev = Ramdev) allow the differences of the shorter of the two; the last word may be the beginning
+  of a longer one; words in any order. Gujarati script is compared by letters only. A client knows a server has it
   from `schemaHead` (281 or above).
+- `search_grn_names(p_search text, p_mode text DEFAULT 'correct', p_limit integer DEFAULT 5, p_exclude_customer_ids uuid[] DEFAULT NULL,
+  p_exclude_item_ids uuid[] DEFAULT NULL)` (migration 283, WH-652): the customer and item names the GRN list offers, never GRNs; it
+  takes no list filter. Any signed-in account; administrators, supervisors and staff get every active, not deleted customer and every
+  active item; a customer account its own active, not deleted customers (none when it holds only one) and only the active items with a
+  line in a not deleted GRN of those customers; other roles nothing. A deactivated account is refused with 42501, an unknown mode with
+  22023. The text is split at white space; a word with a digit (also Gujarati and Devanagari digits) is never compared or replaced.
+  Each name is `{kind: 'customer'|'item', id, name, detail (the city or the packaging, or null), replaces}`, `replaces` being the
+  typed words, as typed, that a tap removes; at most 5 names whatever `p_limit` says; excluded ids are never returned.
+  - `correct` (after the list's exact search found nothing): `data` is `{outcome: 'none'|'one'|'several', typed, corrected_search,
+    names}`. `none` when the compared words have fewer than 3 letters together or every word is in some name the caller sees. Otherwise
+    the compared words together against whole names; when no name is close, each unknown word alone (a word with no close name: `none`).
+    `one`: the only close name, or the only one with no difference (with several unknown words, each so); `corrected_search` is the
+    typed text with those words replaced by the name, other words as typed. `several`: fewest differences, then names that begin with
+    the typed words, then by name; `corrected_search` null. `typed` is the corrected words as typed.
+  - `suggest` (the dropdown): `data` is `{tier, names}`, each name with its own `tier`; the top-level `tier` is the first name's, null
+    with no name. Nothing under 2 characters or with a digit. `all_words`: names that hold every typed word. Else `similar` names close
+    to the whole text (from 3 letters) first, then `last_word` names that hold the last word, in the places left. Else `similar` names
+    close to the words no name holds. Within a group names that begin with the typed words first, then by name; when customers and
+    items both have names, at least 2 of each (or all there are). A client knows a server has it from `schemaHead` (283 or above).
 - The Customers list and the Edit form read the `customers` table directly (no list RPC): the "Deactivated" filter is
   `active = false` and the two counts are two `count: 'exact', head: true` reads (`active = true`, `active = false`);
   `updated_at` is already a column of that read.

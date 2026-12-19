@@ -168,6 +168,9 @@ BEGIN
   -- A phone names its own session when it has no name yet (WH-411): any signed-in account, for its own session.
   -- Any signed-in account lists its own unexpired sessions (WH-432); list_own_sessions() reads auth.uid() and takes no user id.
   IF rpc IN ('set_session_device_name','list_own_sessions') THEN RETURN; END IF;
+  -- The GRN list's close names and dropdown (migration 283, WH-652): any signed-in account; the body gives each account only the
+  -- customers and items it may see (a customer account its own customers and the items of its own GRNs).
+  IF rpc = 'search_grn_names' THEN RETURN; END IF;
   -- The temperature report and its sensor chooser (migration 187, WH-157): staff and customer accounts too, for every sensor (owner,
   -- 2026-11-11), with no customer-ownership check. Every other sensor read stays refused to customers by the final ELSE.
   IF rpc IN ('get_temperature_report','get_sensor_report_devices') AND role_name IN ('staff','customer') THEN RETURN; END IF;
