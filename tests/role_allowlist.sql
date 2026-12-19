@@ -89,7 +89,8 @@ INSERT INTO ra_rpc(name,staff,customer) VALUES
  ('get_invoice_data',true,'own'),('get_invoice_detail',true,'own'),('get_invoice_items_detailed',true,'own'),
  ('get_order_with_items',true,'own'),('add_item_to_order',true,'own'),
  ('update_order_item_quantity',true,'own'),('remove_item_from_order',true,'own'),('get_order_change_log',true,'own'),
- ('get_or_create_cart',true,'own'),('search_customer_items_for_order',true,'own'),
+ ('search_similar_customers',true,'no'),
+('get_or_create_cart',true,'own'),('search_customer_items_for_order',true,'own'),
  ('get_customer_items_for_order_selection',true,'own'),
  -- migration 128: the customer's order read without making one
  ('get_customer_order',true,'own'),
