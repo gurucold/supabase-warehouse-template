@@ -131,7 +131,7 @@ SELECT pg_temp.sn_expect('Qu','{}','2 letters, although they sound like a name')
 SELECT pg_temp.sn_expect(' Q-u. ','{}','spaces and punctuation are not counted');
 SELECT pg_temp.sn_expect('Vuc','{Vuq Traders}','3 letters, one wrong, same first letter');
 SELECT pg_temp.sn_expect('Guq','{}','with 3 letters the first letter must be the same');
-SELECT pg_temp.sn_expect('Obat','{}','with 4 letters the first letter must be the same');
+SELECT pg_temp.sn_expect('Borv','{}','with 4 letters the first letter must be the same');
 SELECT pg_temp.sn_expect('Depat 48213','{Depot 48213}','a search with a letter and digits');
 SELECT pg_temp.sn_expect('48214','{}','digits only never get similar names, even close to a name');
 SELECT pg_temp.sn_expect('+91 (98113) 19002','{}','a mobile number with a wrong digit');
