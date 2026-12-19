@@ -4,7 +4,8 @@
 --    also serves the customer pickers' search_similar_customers, which does not change itself). utils.similar_name_query now marks a
 --    word "h" (3 letters), "m" (4 letters) or "-" (other lengths). When the first letters of a typed word and a name word differ:
 --      * "m": close, with 1 difference, only when one word without its first letter is the other ("Hari" finds "Ari", not "Gari");
---      * "h": the same, and the letter missing or extra is an h ("Hon" finds "On", "Bon" does not);
+--      * "h": only a leading h missing from what was typed ("Umi" finds "Humi", not "Bumi"); a typed h is never dropped, so nothing
+--        is looked for by 2 letters ("Hon" does not find "On");
 --    the last typed word may still be the beginning of a longer word ("Hari" finds "Ariston"). From 5 letters the first letter is an
 --    ordinary letter. utils.similar_name_query and utils.similar_name_match are replaced with the same signatures and attributes.
 -- 2. public.search_grn_names: the names the GRN list offers, never the GRNs. It takes no list filter and never reads the list; the exact
@@ -129,11 +130,11 @@ BEGIN
                 -- 3 and 4 letters (and "f", migration 282's mark): a different first letter is never one wrong letter.
                 IF v_flag IN ('f', 'h', 'm') AND pg_catalog.left(v_word, 1) <> pg_catalog.left(v_tokens[t], 1) THEN
                     -- The first letter may be missing or extra: one word without its first letter is the other (the last typed
-                    -- word: the beginning of it); with 3 letters only an h.
+                    -- word: the beginning of it); with 3 letters only a leading h missing from what was typed.
                     IF v_flag <> 'f' AND v_max >= 1 AND v_len >= 3 AND (
                         ((CASE WHEN v_last THEN pg_catalog.starts_with(v_tokens[t], pg_catalog.substr(v_word, 2))
                                ELSE pg_catalog.substr(v_word, 2) = v_tokens[t] END)
-                         AND (v_flag = 'm' OR pg_catalog.left(v_word, 1) = 'h'))
+                         AND v_flag = 'm')
                         OR ((CASE WHEN v_last THEN pg_catalog.starts_with(pg_catalog.substr(v_tokens[t], 2), v_word)
                                   ELSE pg_catalog.substr(v_tokens[t], 2) = v_word END)
                          AND (v_flag = 'm' OR pg_catalog.left(v_tokens[t], 1) = 'h'))) THEN

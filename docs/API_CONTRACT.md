@@ -1093,8 +1093,8 @@ Errors use the shape `{success:false, data:null, message, error:{code, field?, d
   (not callable by the app): lower case without punctuation, English letters also by sound (double letters, sh = s, x = ks = ksh,
   ee = i, oo = u, w = v, ph = f, z = j, h after a consonant or at a word's end); every typed word needs a name word within 1
   difference (3 to 6 letters) or 2 (7 and more), none below 3; for 3 and 4 letters a different first letter is never close, but since
-  migration 283 the first letter may be missing or extra (4 letters: "Hari" finds "Ari", not "Gari"; 3 letters: only an h, "Hon" finds
-  "On"); two typed words read as one (Ram Dev = Ramdev) allow the differences of the shorter of the two; the last word may be the beginning
+  migration 283 the first letter may be missing or extra (4 letters: "Hari" finds "Ari", not "Gari"; 3 letters: only a leading h missing from
+  what was typed, "Umi" finds "Humi", "Hon" does not find "On"); two typed words read as one (Ram Dev = Ramdev) allow the differences of the shorter of the two; the last word may be the beginning
   of a longer one; words in any order. Gujarati script is compared by letters only. A client knows a server has it
   from `schemaHead` (281 or above).
 - `search_grn_names(p_search text, p_mode text DEFAULT 'correct', p_limit integer DEFAULT 5, p_exclude_customer_ids uuid[] DEFAULT NULL,
