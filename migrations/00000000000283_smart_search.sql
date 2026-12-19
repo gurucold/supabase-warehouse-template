@@ -24,6 +24,9 @@
 --    Which names: administrators, supervisors and staff every active, not deleted customer and every active item; a customer account
 --    its own active, not deleted customers (none when it has only one) and only the active items with a line in a GRN of those
 --    customers that is not deleted. Every other role, and a service call, none. A deactivated account is refused by authorize_rpc.
+-- 3. Limits (both reads): a text over 120 characters or 8 words (as typed or as compared), the exact searches' limits, gets no name at
+--    all, before any work; it is not shortened. search_grn_names also answers nothing for more than 100 excluded ids of a kind.
+--    search_similar_customers (migration 281) is restated for this, otherwise unchanged.
 -- Neither the searched text nor a name is ever logged or raised. No extension is used.
 
 CREATE OR REPLACE FUNCTION utils.similar_name_query(p_search text) RETURNS text[]
@@ -41,7 +44,8 @@ DECLARE
     v_join integer;
     w integer;
 BEGIN
-    IF v_count = 0 OR v_typed[1] = '' THEN RETURN v_result; END IF;
+    -- Over 8 words (utils.similar_name_over_limit) nothing is similar: the readings grow with the words.
+    IF v_count = 0 OR v_typed[1] = '' OR v_count > 8 THEN RETURN v_result; END IF;
     FOR v_join IN 0 .. v_count - 1 LOOP
         v_entry := ARRAY[]::text[];
         FOR w IN 1 .. v_count LOOP
@@ -180,6 +184,78 @@ CREATE FUNCTION utils.similar_name_hits(p_probes text[], p_tokens text[], p_skip
     WHERE n.skip IS NOT TRUE AND s.d IS NOT NULL;
 $$;
 
+-- A searched text too long to compare: over 120 characters, or over 8 words as typed or as compared (punctuation splits words), the
+-- limits of the exact searches (warehouse_security.search_terms). Such a text gets no similar name; it is not shortened.
+CREATE FUNCTION utils.similar_name_over_limit(p_search text) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    SET search_path TO ''
+    AS $$
+    SELECT pg_catalog.char_length(COALESCE(p_search, '')) > 120
+        OR COALESCE(pg_catalog.array_length(pg_catalog.regexp_split_to_array(pg_catalog.btrim(COALESCE(p_search, '')), '\s+'), 1), 0) > 8
+        OR COALESCE(pg_catalog.array_length(pg_catalog.string_to_array(utils.similar_name_form(p_search), ' '), 1), 0) > 8;
+$$;
+
+-- search_similar_customers (migration 281) as it was, with one addition: a text over the search limits (utils.similar_name_over_limit)
+-- answers [] before any work. Same signature, guard, attributes and grants.
+CREATE OR REPLACE FUNCTION public.search_similar_customers(p_search_query text, p_limit integer DEFAULT 5, p_include_inactive boolean DEFAULT false) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'public', 'extensions', 'utils', 'pg_temp'
+    AS $$
+DECLARE
+    v_result jsonb;
+    v_form text := utils.similar_name_form(p_search_query);
+    v_first text;
+    v_query text[] := utils.similar_name_query(p_search_query);
+    v_limit integer := LEAST(GREATEST(COALESCE(p_limit, 5), 0), 5);
+    -- As search_customers: deactivated customers only for administrators, supervisors and staff; soft-deleted never.
+    v_inactive boolean := COALESCE(p_include_inactive, false)
+                          AND warehouse_security.active_role() IN ('admin', 'supervisor', 'staff');
+BEGIN
+  PERFORM warehouse_security.authorize_rpc('search_similar_customers',jsonb_build_object());
+    -- Migration 283: a text over the search limits gets no similar name, before any work.
+    IF utils.similar_name_over_limit(p_search_query) THEN
+        RETURN utils.success_response('[]'::jsonb);
+    END IF;
+    -- At least 3 letters or digits, and at least one letter: a number never gets similar names.
+    IF v_limit = 0 OR char_length(replace(v_form, ' ', '')) < 3 OR v_form !~ '[^0-9 ]' THEN
+        RETURN utils.success_response('[]'::jsonb);
+    END IF;
+    -- Only when the exact search answers nothing for this caller.
+    IF jsonb_array_length(COALESCE(public.search_customers(p_search_query, 1, p_include_inactive)->'data', '[]'::jsonb)) > 0 THEN
+        RETURN utils.success_response('[]'::jsonb);
+    END IF;
+    v_first := utils.similar_name_sound(split_part(v_form, ' ', 1));
+
+    SELECT COALESCE(
+        jsonb_agg(sub.customer_row ORDER BY sub.differences, sub.starts, sub.name, sub.id),
+        '[]'::jsonb
+    ) INTO v_result
+    FROM (
+        SELECT jsonb_build_object(
+            'id', c.id,
+            'name', c.name,
+            'mobile', c.mobile,
+            'city', c.city,
+            'email', c.email,
+            'address', c.address,
+            'active', c.active,
+            'deleted', c.deleted_at IS NOT NULL
+        ) AS customer_row,
+        c.name, c.id, s.differences,
+        CASE WHEN starts_with(utils.similar_name_sound(utils.similar_name_form(c.name)), v_first) THEN 0 ELSE 1 END AS starts
+        FROM customers c,
+        LATERAL (SELECT utils.similar_name_match(v_query, c.name) AS differences) s
+        WHERE (CASE WHEN v_inactive THEN c.deleted_at IS NULL
+                    ELSE c.active = true AND c.deleted_at IS NULL AND c.id = ANY(user_accessible_customers()) END)
+          AND s.differences IS NOT NULL
+        ORDER BY s.differences, starts, c.name, c.id
+        LIMIT v_limit
+    ) sub;
+
+    RETURN utils.success_response(v_result);
+END;
+$$;
+
 CREATE FUNCTION public.search_grn_names(p_search text, p_mode text DEFAULT 'correct', p_limit integer DEFAULT 5,
         p_exclude_customer_ids uuid[] DEFAULT NULL, p_exclude_item_ids uuid[] DEFAULT NULL) RETURNS jsonb
     LANGUAGE plpgsql SECURITY DEFINER
@@ -226,6 +302,11 @@ BEGIN
     v_none := CASE v_mode WHEN 'correct'
         THEN jsonb_build_object('outcome', 'none', 'typed', NULL, 'corrected_search', NULL, 'names', '[]'::jsonb)
         ELSE jsonb_build_object('tier', NULL, 'names', '[]'::jsonb) END;
+    -- Before any work: a text over the search limits, or more than 100 excluded ids of a kind (a filter holds a few), gets nothing.
+    IF utils.similar_name_over_limit(p_search) OR COALESCE(cardinality(p_exclude_customer_ids), 0) > 100
+       OR COALESCE(cardinality(p_exclude_item_ids), 0) > 100 THEN
+        RETURN utils.success_response(v_none);
+    END IF;
 
     SELECT COALESCE(array_agg(t.word ORDER BY t.i), '{}'), COALESCE(array_agg(utils.similar_name_form(t.word) ORDER BY t.i), '{}')
       INTO v_raw, v_form
@@ -400,15 +481,21 @@ ALTER FUNCTION utils.similar_name_match(text[], text) OWNER TO supabase_admin;
 ALTER FUNCTION utils.similar_name_tokens(text) OWNER TO supabase_admin;
 ALTER FUNCTION utils.similar_name_match_tokens(text[], text) OWNER TO supabase_admin;
 ALTER FUNCTION utils.similar_name_hits(text[], text[], boolean[]) OWNER TO supabase_admin;
+ALTER FUNCTION utils.similar_name_over_limit(text) OWNER TO supabase_admin;
 ALTER FUNCTION public.search_grn_names(text, text, integer, uuid[], uuid[]) OWNER TO supabase_admin;
 REVOKE ALL ON FUNCTION utils.similar_name_query(text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION utils.similar_name_match(text[], text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION utils.similar_name_tokens(text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION utils.similar_name_match_tokens(text[], text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION utils.similar_name_hits(text[], text[], boolean[]) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION utils.similar_name_over_limit(text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.search_grn_names(text, text, integer, uuid[], uuid[]) FROM PUBLIC, anon, authenticated;
 GRANT ALL ON FUNCTION public.search_grn_names(text, text, integer, uuid[], uuid[]) TO service_role;
 GRANT ALL ON FUNCTION public.search_grn_names(text, text, integer, uuid[], uuid[]) TO authenticated;
+ALTER FUNCTION public.search_similar_customers(text, integer, boolean) OWNER TO supabase_admin;
+REVOKE ALL ON FUNCTION public.search_similar_customers(text, integer, boolean) FROM PUBLIC, anon, authenticated;
+GRANT ALL ON FUNCTION public.search_similar_customers(text, integer, boolean) TO service_role;
+GRANT ALL ON FUNCTION public.search_similar_customers(text, integer, boolean) TO authenticated;
 
 COMMENT ON FUNCTION public.search_grn_names(text, text, integer, uuid[], uuid[]) IS
   'The GRN list''s close names (correct) and dropdown (suggest), at most 5, only names the caller may see (WH-652). Never the GRNs.';
