@@ -269,6 +269,11 @@ INSERT INTO public.customers(name, mobile, city, active) VALUES ('On Kelvara','9
 SELECT pg_temp.ss_assert(NOT 'On Kelvara'=ANY(pg_temp.ss_names(pg_temp.ss_data('staff','Hon',m))), 'Hon offers no On name, mode '||m)
 FROM unnest(ARRAY['correct','suggest']) m;
 ROLLBACK TO SAVEPOINT letters;
+-- Over 120 characters or 8 words the lookup answers no name, in both modes (a signed-in caller must not buy unbounded work).
+SELECT pg_temp.ss_none('staff','hari potatos'||repeat('.',120),'121 characters and more');
+SELECT pg_temp.ss_none('staff',btrim(repeat('potatos ',9)),'9 words');
+SELECT pg_temp.ss_suggest('staff','ramesh patel'||repeat('.',120),NULL,'{}','the dropdown, over 120 characters');
+SELECT pg_temp.ss_suggest('staff',btrim(repeat('potatos ',9)),NULL,'{}','the dropdown, 9 words');
 -- "Hari" is judged against the names the caller sees: this account has Ari and Gari, so for it no name contains "hari".
 INSERT INTO public.users_customers_new(user_profile_id, customer_id, active)
  SELECT p.id, c.id, true FROM public.user_profiles p, public.customers c

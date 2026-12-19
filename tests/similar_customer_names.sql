@@ -102,6 +102,11 @@ SELECT pg_temp.sn_expect('Divrapo','{Devrapi}','two differences in 7 letters');
 SELECT pg_temp.sn_expect('Marotiko','{Marutika}','two differences in 8 letters');
 SELECT pg_temp.sn_expect('Morotiko','{}','three differences are too many');
 SELECT pg_temp.sn_expect('Qwypt Nomatch','{}','a nonsense search');
+-- WH-652 (migration 283): over 120 characters or 8 words no similar name is looked for; at 120 it still is.
+SELECT pg_temp.sn_expect('Bhavn Torv'||repeat('.',110),'{Bhavin Torvalia}','exactly 120 characters');
+SELECT pg_temp.sn_expect('Bhavn Torv'||repeat('.',111),'{}','121 characters');
+SELECT pg_temp.sn_assert(NOT utils.similar_name_over_limit(btrim(repeat('potatos ',8))) AND utils.similar_name_over_limit(btrim(repeat('potatos ',9)))
+  AND utils.similar_name_over_limit('a.b.c.d.e.f.g.h.i'), 'the limit is 8 words, as typed or as compared');
 -- The last word may be the beginning of a longer one; an earlier word may not.
 SELECT pg_temp.sn_expect('Bhavn Torv','{Bhavin Torvalia}','the last word still being typed');
 SELECT pg_temp.sn_expect('Torv Bhavn','{}','only the last word may be a beginning');
