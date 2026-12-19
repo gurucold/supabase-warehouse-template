@@ -90,6 +90,8 @@ INSERT INTO ra_rpc(name,staff,customer) VALUES
  ('get_order_with_items',true,'own'),('add_item_to_order',true,'own'),
  ('update_order_item_quantity',true,'own'),('remove_item_from_order',true,'own'),('get_order_change_log',true,'own'),
  ('search_similar_customers',true,'no'),
+ -- WH-652: the GRN list's close names and dropdown; any signed-in account, the body scopes what it sees (tests/smart_search.sql)
+ ('search_grn_names',true,'any'),
 ('get_or_create_cart',true,'own'),('search_customer_items_for_order',true,'own'),
  ('get_customer_items_for_order_selection',true,'own'),
  -- migration 128: the customer's order read without making one

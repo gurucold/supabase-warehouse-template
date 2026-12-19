@@ -1,5 +1,6 @@
 -- WH-647, topic similar_customer_names: search_similar_customers, expected answers from the screen design (similar-customer-names, 2 and 3).
 --   * only when search_customers answers no row; at least 3 letters or digits and one letter; at most 5, closest first;
+--   * WH-652 (topic smart_search), 3- and 4-letter words: the first letter may be missing or extra (3 letters: only an h), never different;
 --   * a missing, extra, wrong or swapped letter, sounds-alike spellings, joined or split words, words in any order;
 --   * only the customers search_customers gives the caller; customer accounts, deactivated accounts and anon are refused;
 --   * the utils.similar_name_* helpers are not callable by anon or authenticated.
@@ -78,6 +79,8 @@ SELECT n, (9811310000 + i)::text, true FROM unnest(ARRAY[
   'Sarvodev Agro','Tilak Nagri','Dinkar Ovalset',
   -- short searches, numbers
   'Vuq Traders','Qhu Vorlag','Depot 48213',
+  -- the first letter of 3 and 4 letters (WH-652)
+  'Ari Vasrel','Gari Motwen','On Kelvara',
   -- the exact search has a row
   'Pravin Oltek','Pravin Oltec',
   -- Gujarati script
@@ -132,6 +135,21 @@ SELECT pg_temp.sn_expect(' Q-u. ','{}','spaces and punctuation are not counted')
 SELECT pg_temp.sn_expect('Vuc','{Vuq Traders}','3 letters, one wrong, same first letter');
 SELECT pg_temp.sn_expect('Guq','{}','with 3 letters the first letter must be the same');
 SELECT pg_temp.sn_expect('Borv','{}','with 4 letters the first letter must be the same');
+-- WH-652: a first letter may be missing or extra (with 3 letters only an h), never a different one.
+SELECT pg_temp.sn_expect('Hari','{Ari Vasrel}','4 letters, an extra first letter: Ari, not Gari');
+SELECT pg_temp.sn_expect('Hon','{On Kelvara}','3 letters, an extra leading h');
+SELECT pg_temp.sn_expect('Bon','{}','3 letters, an extra first letter that is not h');
+-- The rule on its own (the exact search would find most of these): differences, or NULL when not similar.
+SELECT pg_temp.sn_assert(utils.similar_name_differences(typed,name) IS NOT DISTINCT FROM expected,
+  format('first letter: "%s" against "%s" gave %s, expected %s',typed,name,utils.similar_name_differences(typed,name),expected))
+FROM (VALUES ('Hari','Ari Vasrel',1), ('Olan','Nolan Mart',1), ('Nola','Ola Mart',1),
+  ('Hari','Gari Motwen',NULL), ('Gari','Hari Traders',NULL), ('Olan','Molar Mart',NULL),
+  -- the last word may still be a beginning, an earlier one may not
+  ('Hari','Ariston Depot',1), ('Hari Depot','Ariston Depot',NULL),
+  ('Umi','Humi Stores',1), ('Hon','On Kelvara',1), ('Umi','Bumi Stores',NULL), ('Bon','On Kelvara',NULL),
+  -- from 5 letters the first letter is an ordinary letter
+  ('Pedmor','Kedmor',1)) v(typed,name,expected);
+-- The customer pickers keep their digit behaviour.
 SELECT pg_temp.sn_expect('Depat 48213','{Depot 48213}','a search with a letter and digits');
 SELECT pg_temp.sn_expect('48214','{}','digits only never get similar names, even close to a name');
 SELECT pg_temp.sn_expect('+91 (98113) 19002','{}','a mobile number with a wrong digit');
