@@ -28,7 +28,7 @@ FROM unnest(ARRAY[
   'get_stock_aging_report','get_submission_result','get_supervisors','get_user_details','get_users_list',
   'get_vehicle_suggestions','get_recent_vehicles','logout_session','operator_review_enrollment','refresh_jwt_token','register_dispatch_image_upload',
   'register_grn_image_upload','remove_customer_assignment','remove_item_from_order','replace_item_rates','review_enrollment_again',
-  'save_grn','search_customer_items_for_order','search_customers','search_items_autocomplete','set_customer_active',
+  'save_grn','search_customer_items_for_order','search_customers','search_grn_names','search_items_autocomplete','search_similar_customers','set_customer_active',
   'set_my_language','set_standard_rate','undo_rate_change','update_customer','update_dispatch_smart',
   'update_grn','update_item','update_order_item_quantity','update_user_role','update_user_status',
   'user_accessible_customers','save_invoice','update_invoice','get_sensor_polling_data','get_print_jobs','cancel_print_job','get_sensor_device',

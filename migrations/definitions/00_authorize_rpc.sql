@@ -83,12 +83,18 @@ BEGIN
     'get_items_without_rate',
     -- Adding an item from the GRN items step (migration 145): the body gives staff an active item with no rate and refuses a rate or p_active false.
     'create_item',
+    -- Adding a customer from the GRN's Select sender (topic "staff_add_customer", WH-643): the same checks as a manager's; editing,
+    -- deactivating, deleting and assigning a customer stay refused to staff by the final ELSE.
+    'create_customer',
     -- The GRN edit form's version and locks (migration 121); customers stay refused by the final ELSE.
     'get_grn_edit_state','get_grn_item_dispatches',
     'get_grn_prefixes_with_stock','get_all_grn_activity',
     'get_customer_grn_activity','get_customer_grn_items',
     'get_customer_grns_with_stock_dispatch_sorted',
     'search_customers','get_supervisors','get_vehicle_suggestions',
+    -- Similar customer names when search_customers finds none (topic "similar_customer_names", WH-647): the same callers as
+    -- search_customers; a customer account stays refused by the final ELSE.
+    'search_similar_customers',
     -- A customer's five most recent different vehicles from their own dispatches (topic "dispatch recent vehicles", WH-444).
     'get_recent_vehicles',
     'register_grn_image_upload','confirm_grn_image_upload','mark_grn_photo_missing',
@@ -162,6 +168,9 @@ BEGIN
   -- A phone names its own session when it has no name yet (WH-411): any signed-in account, for its own session.
   -- Any signed-in account lists its own unexpired sessions (WH-432); list_own_sessions() reads auth.uid() and takes no user id.
   IF rpc IN ('set_session_device_name','list_own_sessions') THEN RETURN; END IF;
+  -- The GRN list's close names and dropdown (migration 283, WH-652): any signed-in account; the body gives each account only the
+  -- customers and items it may see (a customer account its own customers and the items of its own GRNs).
+  IF rpc = 'search_grn_names' THEN RETURN; END IF;
   -- The temperature report and its sensor chooser (migration 187, WH-157): staff and customer accounts too, for every sensor (owner,
   -- 2026-11-11), with no customer-ownership check. Every other sensor read stays refused to customers by the final ELSE.
   IF rpc IN ('get_temperature_report','get_sensor_report_devices') AND role_name IN ('staff','customer') THEN RETURN; END IF;

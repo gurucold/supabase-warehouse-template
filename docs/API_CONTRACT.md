@@ -1053,6 +1053,8 @@ Errors use the shape `{success:false, data:null, message, error:{code, field?, d
 - **Input clean-up.** `create_customer` and `update_customer` remove only spaces, `+`, `(`, `)`, `-` and `.` from `p_mobile`,
   then require 10-15 digits; anything else (letters) is `VALIDATION_FAILED` (`field:'mobile'`), never turned into other
   digits. The stored text is the digits as sent; no shortening (the app sends the 12-digit `91...` form today).
+- **Who may call.** `create_customer`: active administrators, supervisors and, since migration 280, staff; `update_customer`:
+  administrators and supervisors only.
 - `create_customer(...)` (signature unchanged): `DUPLICATE_MOBILE` (`field:'mobile'`) when another ACTIVE, undeleted customer
   has the same key; a deactivated customer's number does not block. `DUPLICATE_NAME` (`field:'name'`) for
   `customers_name_key`, a plain case-sensitive UNIQUE(name) that also covers deactivated and deleted rows. For both,
@@ -1082,6 +1084,48 @@ Errors use the shape `{success:false, data:null, message, error:{code, field?, d
   supervisors and staff (since migration 147) and then also returns deactivated customers; customers are refused by the guard. Soft-deleted customers are never returned. A query made only of digits and number punctuation
   also matches the mobile by its digits, by its key, and (when it starts `91` and is longer than 2 digits) by the digits
   after `91`, all as prefixes; any such match ranks first.
+- `search_similar_customers(p_search_query text, p_limit integer DEFAULT 5, p_include_inactive boolean DEFAULT false)` (migration 281,
+  WH-647): the customers whose names are similar to the searched text, for a picker whose exact search found nothing. Same callers,
+  same customers (`p_include_inactive` as above; soft-deleted never) and the same row shape as `search_customers`; at most 5 rows
+  whatever `p_limit` says, fewest differences first, then names that begin with the first searched word, then by name. `data` is `[]`
+  when the text has fewer than 3 letters or digits (spaces and punctuation not counted) or no letter (a number never gets similar
+  names), and when `search_customers` with the same text would answer any row. The rule is `utils.similar_name_differences(search, name)`
+  (not callable by the app): lower case without punctuation, English letters also by sound (double letters, sh = s, x = ks = ksh,
+  ee = i, oo = u, w = v, ph = f, z = j, h after a consonant or at a word's end); every typed word needs a name word within 1
+  difference (3 to 6 letters) or 2 (7 and more), none below 3; for 3 and 4 letters a different first letter is never close, but since
+  migration 283 the first letter may be missing or extra (4 letters: "Hari" finds "Ari", not "Gari"; 3 letters: only a leading h missing from
+  what was typed, "Umi" finds "Humi", "Hon" does not find "On"); two typed words read as one (Ram Dev = Ramdev) allow the differences of the shorter of the two; the last word may be the beginning
+  of a longer one; words in any order. Gujarati script is compared by letters only. A client knows a server has it
+  from `schemaHead` (281 or above).
+- `search_grn_names(p_search text, p_mode text DEFAULT 'correct', p_limit integer DEFAULT 5, p_exclude_customer_ids uuid[] DEFAULT NULL,
+  p_exclude_item_ids uuid[] DEFAULT NULL, p_kind text DEFAULT NULL)` (migration 283, WH-652; `p_kind` migration 285): the customer and item names the GRN list offers, never GRNs; it
+  takes no list filter. Any signed-in account; administrators, supervisors and staff get every active, not deleted customer and every
+  active item; a customer account its own active, not deleted customers (none when it holds only one) and only the active items with a
+  line in a not deleted GRN of those customers; other roles nothing. A deactivated account is refused with 42501, an unknown mode with
+  22023. The text is split at white space; a word with a digit (also Gujarati and Devanagari digits) is never compared or replaced.
+  Each name is `{kind: 'customer'|'item', id, name, detail (the city or the packaging, or null), replaces}`, `replaces` being the
+  typed words, as typed, that a tap removes; at most 5 names whatever `p_limit` says; excluded ids are never returned.
+  - `correct` (after the list's exact search found nothing): `data` is `{outcome: 'none'|'one'|'several', typed, corrected_search,
+    names}`. `none` when the compared words have fewer than 3 letters together or every word is in some name the caller sees. Otherwise
+    the compared words together against whole names; when no name is close, each unknown word alone (a word with no close name: `none`).
+    `one`: the only close name, or the only one with no difference (with several unknown words, each so); `corrected_search` is the
+    typed text with those words replaced by the name, other words as typed. `several`: fewest differences, then names that begin with
+    the typed words, then by name; `corrected_search` null. `typed` is the corrected words as typed.
+  - `suggest` (the dropdown): `data` is `{tier, names}`, each name with its own `tier`; the top-level `tier` is the first name's, null
+    with no name. Nothing under 2 characters or with a digit. `all_words`: names that hold every typed word. Else `similar` names close
+    to the whole text (from 3 letters) first, then `last_word` names that hold the last word, in the places left. Else `similar` names
+    close to the words no name holds. Within a group names that begin with the typed words first, then by name; when customers and
+    items both have names, at least 2 of each (or all there are). A client knows a server has it from `schemaHead` (283 or above).
+  - `p_kind` (migration 285, WH-671): `'customer'` reads customer names only, for the Invoices search. Both modes then judge the text
+    against customer names alone (also which typed words are in no name), no item is ever returned, and a customer account with one
+    customer gets no name. Left out or null: customers and items, as above. Any other value is refused with 22023. The response shape
+    is the same. A client sends it only to a server whose `schemaHead` is 285 or above; an older server has no such parameter and
+    answers PostgREST `PGRST202` (HTTP 404).
+  - Limits (since migration 283, also for `search_similar_customers`): a text over 120 characters or over 8 words (as typed, or once
+    punctuation splits words) gets no name (`none`, `[]`), before any comparison; it is not shortened. More than 100 ids in either
+    `p_exclude_*` list also gets no name. Since migration 284 `search_similar_customers` also prepares nothing from the text before the
+    caller and these limits are checked. Since migration 286 both read the customers the account may see once per call, after these
+    checks, instead of once per customer row; the answers are the same.
 - The Customers list and the Edit form read the `customers` table directly (no list RPC): the "Deactivated" filter is
   `active = false` and the two counts are two `count: 'exact', head: true` reads (`active = true`, `active = false`);
   `updated_at` is already a column of that read.

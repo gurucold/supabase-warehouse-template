@@ -152,7 +152,9 @@ SELECT pg_temp.grn_denied('SELECT public.get_users_list()');
 SELECT pg_temp.grn_assert(pg_temp.save_invoice_doc('{}'::jsonb)->>'success'='false' AND
  pg_temp.save_invoice_doc('{}'::jsonb)->>'error'='Invalid invoice data',
  'authorized staff malformed invoice rejected by business validation');
-SELECT pg_temp.grn_denied('SELECT public.create_customer(''Forbidden New Customer'',''9888888859'')');
+-- Topic staff_add_customer (WH-643, owner 2026-12-19): staff add a customer, and still edit none (tests/staff_add_customer.sql).
+SELECT pg_temp.grn_assert(public.create_customer('Staff Added Customer','9888888859')->>'success'='true','staff adds a customer');
+SELECT pg_temp.grn_denied(format('SELECT public.update_customer(%L::uuid,p_name=>''Forbidden Rename'')',:'customer_a'));
 -- Migration 45 (owner decision, 2026-10-11): staff may remove a confirmed
 -- photo of a receipt they can edit; tests/role_allowlist.sql proves that and
 -- its limits. The photo is kept here; a customer account is still refused below.
