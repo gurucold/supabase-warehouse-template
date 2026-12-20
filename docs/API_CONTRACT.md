@@ -1098,7 +1098,7 @@ Errors use the shape `{success:false, data:null, message, error:{code, field?, d
   of a longer one; words in any order. Gujarati script is compared by letters only. A client knows a server has it
   from `schemaHead` (281 or above).
 - `search_grn_names(p_search text, p_mode text DEFAULT 'correct', p_limit integer DEFAULT 5, p_exclude_customer_ids uuid[] DEFAULT NULL,
-  p_exclude_item_ids uuid[] DEFAULT NULL)` (migration 283, WH-652): the customer and item names the GRN list offers, never GRNs; it
+  p_exclude_item_ids uuid[] DEFAULT NULL, p_kind text DEFAULT NULL)` (migration 283, WH-652; `p_kind` migration 285): the customer and item names the GRN list offers, never GRNs; it
   takes no list filter. Any signed-in account; administrators, supervisors and staff get every active, not deleted customer and every
   active item; a customer account its own active, not deleted customers (none when it holds only one) and only the active items with a
   line in a not deleted GRN of those customers; other roles nothing. A deactivated account is refused with 42501, an unknown mode with
@@ -1116,6 +1116,11 @@ Errors use the shape `{success:false, data:null, message, error:{code, field?, d
     to the whole text (from 3 letters) first, then `last_word` names that hold the last word, in the places left. Else `similar` names
     close to the words no name holds. Within a group names that begin with the typed words first, then by name; when customers and
     items both have names, at least 2 of each (or all there are). A client knows a server has it from `schemaHead` (283 or above).
+  - `p_kind` (migration 285, WH-671): `'customer'` reads customer names only, for the Invoices search. Both modes then judge the text
+    against customer names alone (also which typed words are in no name), no item is ever returned, and a customer account with one
+    customer gets no name. Left out or null: customers and items, as above. Any other value is refused with 22023. The response shape
+    is the same. A client sends it only to a server whose `schemaHead` is 285 or above; an older server has no such parameter and
+    answers PostgREST `PGRST202` (HTTP 404).
   - Limits (since migration 283, also for `search_similar_customers`): a text over 120 characters or over 8 words (as typed, or once
     punctuation splits words) gets no name (`none`, `[]`), before any comparison; it is not shortened. More than 100 ids in either
     `p_exclude_*` list also gets no name. Since migration 284 `search_similar_customers` also prepares nothing from the text before the
