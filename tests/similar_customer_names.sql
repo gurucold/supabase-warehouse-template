@@ -219,6 +219,59 @@ BEGIN
   END LOOP;
 END $$;
 
+-- WH-652 (migration 284): a refused caller or a text over the limits has nothing worked out from it. Counted, not read from the
+-- source: how often each utils.similar_name_* function that reads the text or the names ran during one call, in this order:
+-- form, query, match, tokens, hits. utils.similar_name_over_limit itself may read the form of a text within 120 characters and
+-- 8 typed words, once. A function that raises is not counted; the helpers that ran before it are.
+SET LOCAL track_functions = 'all';
+CREATE FUNCTION pg_temp.sn_helper_calls() RETURNS bigint[] LANGUAGE sql AS $$
+  SELECT ARRAY(SELECT COALESCE(s.calls,0)::bigint
+    FROM unnest(ARRAY['utils.similar_name_form(text)','utils.similar_name_query(text)','utils.similar_name_match(text[],text)',
+      'utils.similar_name_tokens(text)','utils.similar_name_hits(text[],text[],boolean[])']) WITH ORDINALITY f(sig,n)
+    LEFT JOIN pg_stat_xact_user_functions s ON s.funcid = f.sig::regprocedure
+    ORDER BY f.n) $$;
+CREATE FUNCTION pg_temp.sn_work(claims jsonb, statement text, OUT answer jsonb, OUT ran bigint[]) LANGUAGE plpgsql AS $$
+DECLARE before bigint[] := pg_temp.sn_helper_calls();
+BEGIN
+  answer := pg_temp.sn_as(claims,statement);
+  ran := ARRAY(SELECT a.calls - before[a.n] FROM unnest(pg_temp.sn_helper_calls()) WITH ORDINALITY a(calls,n) ORDER BY a.n);
+END $$;
+-- The counting sees the helpers: an allowed short text does reach them.
+SELECT pg_temp.sn_assert(w.ran[1]>0 AND w.ran[2]>0 AND w.ran[3]>0, 'premise: search_similar_customers reaches form, query and match: '||w.ran::text)
+FROM pg_temp.sn_work(:'staff_claims'::jsonb,$q$SELECT public.search_similar_customers('Bhavn Torv')$q$) w;
+SELECT pg_temp.sn_assert(w.ran[1]>0 AND w.ran[4]>0 AND w.ran[5]>0, 'premise: search_grn_names reaches form, tokens and hits: '||w.ran::text)
+FROM pg_temp.sn_work(:'staff_claims'::jsonb,$q$SELECT public.search_grn_names('Bhavn Torv')$q$) w;
+DO $$
+DECLARE
+  staff jsonb := current_setting('sn.staff')::jsonb;
+  t record; statement text; w record;
+BEGIN
+  -- A refused caller, whatever the length of the text: refused, and no helper has run.
+  FOR t IN SELECT * FROM sn_refused r, unnest(ARRAY['Bhavn Torv', repeat('potatos ',5000)]) x(typed) WHERE r.db_role='authenticated' LOOP
+    FOREACH statement IN ARRAY ARRAY['SELECT public.search_similar_customers(%L)',
+        'SELECT public.search_grn_names(%L)', 'SELECT public.search_grn_names(%L,''suggest'')'] LOOP
+      -- A customer account may use search_grn_names, for its own names.
+      CONTINUE WHEN t.who='customer account' AND statement LIKE '%search_grn_names%';
+      w := pg_temp.sn_work(t.claims,format(statement,t.typed));
+      PERFORM pg_temp.sn_assert(w.answer->>'state'='42501' AND w.ran='{0,0,0,0,0}',
+        format('%s, %s characters, %s: refused before any work: %s ran %s',t.who,length(t.typed),left(statement,40),w.answer,w.ran));
+    END LOOP;
+  END LOOP;
+  -- An allowed caller, a text over a limit: no name, and only the limit check has looked at the text.
+  FOR t IN SELECT * FROM (VALUES
+      ('121 characters', 'Bhavn Torv'||repeat('.',111), '{0,0,0,0,0}'::bigint[]),
+      ('a very long text', repeat('potatos ',5000), '{0,0,0,0,0}'),
+      ('9 typed words', btrim(repeat('potatos ',9)), '{0,0,0,0,0}'),
+      ('9 compared words', 'a.b.c.d.e.f.g.h.i', '{1,0,0,0,0}')) v(label,typed,may_run) LOOP
+    FOREACH statement IN ARRAY ARRAY['SELECT public.search_similar_customers(%L)',
+        'SELECT public.search_grn_names(%L)', 'SELECT public.search_grn_names(%L,''suggest'')'] LOOP
+      w := pg_temp.sn_work(staff,format(statement,t.typed));
+      PERFORM pg_temp.sn_assert(w.answer->>'success'='true' AND w.ran=t.may_run,
+        format('%s, %s: nothing is prepared: %s ran %s, expected %s',t.label,statement,w.answer,w.ran,t.may_run));
+    END LOOP;
+  END LOOP;
+END $$;
+
 -- 8. Grants: the read is for signed-in accounts; the helpers are for no app role.
 SELECT pg_temp.sn_assert(has_function_privilege('authenticated','public.search_similar_customers(text,integer,boolean)','EXECUTE')
  AND NOT has_function_privilege('anon','public.search_similar_customers(text,integer,boolean)','EXECUTE'),'search_similar_customers: authenticated, not anon');
