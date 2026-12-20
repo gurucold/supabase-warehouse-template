@@ -188,29 +188,85 @@ SELECT pg_temp.ss_assert(pg_temp.ss_data('two','Zorvi Eshwarn','suggest')->'name
   AND pg_temp.ss_data('one','Zorvi Harmonc','suggest')->'names'='[]'::jsonb
   AND pg_temp.ss_data('two','Zorvi Raigli','suggest')->'names'='[]'::jsonb, 'close names offer nothing outside the account');
 
--- Refusals: anon (no EXECUTE) and a deactivated staff account, in both modes, with no name in the answer.
+-- p_kind 'customer' (WH-671, the Invoices search): the same customers per account, in both modes, and never an item.
 DO $$
-DECLARE caller record; mode text; answer jsonb;
+DECLARE caller record; p record; d jsonb; c jsonb; kind text := $k$,p_kind=>'customer'$k$;
+BEGIN
+  FOR caller IN SELECT * FROM (VALUES ('admin','w'),('supervisor','w'),('staff','w'),('two','2'),('one','1')) v(who,mark) LOOP
+    FOR p IN SELECT * FROM ss_probe LOOP
+      d := pg_temp.ss_data(caller.who,p.name,'suggest',kind);
+      c := pg_temp.ss_data(caller.who,p.slip,'correct',kind);
+      PERFORM pg_temp.ss_assert(NOT EXISTS (SELECT 1 FROM jsonb_array_elements((d->'names')||(c->'names')) n
+        WHERE n->>'kind' IS DISTINCT FROM 'customer'), format('%s, customers only, "%s": no item: %s %s',caller.who,p.name,d,c));
+      IF p.kind='customer' AND strpos(p.who_sees,caller.mark) > 0 THEN
+        PERFORM pg_temp.ss_assert(pg_temp.ss_names(d)=ARRAY[p.name], format('%s, customers only, is offered %s: %s',caller.who,p.name,d));
+        PERFORM pg_temp.ss_assert(c->>'outcome'='one' AND pg_temp.ss_names(c)=ARRAY[p.name],
+          format('%s, customers only: "%s" corrects to %s: %s',caller.who,p.slip,p.name,c));
+      ELSE
+        PERFORM pg_temp.ss_assert(NOT p.name=ANY(pg_temp.ss_names(d)),
+          format('%s, customers only, must not be offered %s: %s',caller.who,p.name,d));
+        PERFORM pg_temp.ss_assert(c->>'outcome'='none' AND c->'names'='[]'::jsonb AND strpos(c::text,p.name)=0,
+          format('%s, customers only: "%s" must not correct to %s: %s',caller.who,p.slip,p.name,c));
+      END IF;
+    END LOOP;
+  END LOOP;
+END $$;
+SELECT pg_temp.ss_assert(pg_temp.ss_names(pg_temp.ss_data('staff','Zorvi','suggest',$k$,p_kind=>'customer'$k$))
+  = '{"Zorvi Anandpal","Zorvi Belwadkar","Zorvi Eshwaran","Zorvi Harmonic","Zorvi Revoked"}', 'customers only, staff: the customers');
+SELECT pg_temp.ss_assert(pg_temp.ss_names(pg_temp.ss_data('two','Zorvi','suggest',$k$,p_kind=>'customer'$k$))
+  = '{"Zorvi Anandpal","Zorvi Belwadkar"}', 'customers only, an account with two customers: its own two');
+SELECT pg_temp.ss_assert(d->'names'='[]'::jsonb AND d->>'tier' IS NULL,
+  'customers only, an account with one customer: no name, no item either: '||d::text)
+FROM (SELECT pg_temp.ss_data('one','Zorvi','suggest',$k$,p_kind=>'customer'$k$) AS d) x;
+
+-- Refusals: anon (no EXECUTE) and a deactivated staff account, in both modes, with no name in the answer. p_kind changes nothing:
+-- a refused caller is refused before the kind is looked at.
+DO $$
+DECLARE caller record; mode text; kind text; answer jsonb;
 BEGIN
   FOR caller IN SELECT * FROM (VALUES ('anon','{"role":"anon"}','anon'),
       ('deactivated staff',current_setting('ss.former'),'authenticated')) v(who,claims,db_role) LOOP
     FOREACH mode IN ARRAY ARRAY['correct','suggest'] LOOP
-      answer := pg_temp.ss_as(caller.claims::jsonb, format('SELECT public.search_grn_names(%L,%L)','Zorvi Anandpl',mode), caller.db_role);
-      PERFORM pg_temp.ss_assert(answer->>'state'='42501' AND strpos(answer::text,'Zorvi Anandpal')=0,
-        format('%s is refused in %s: %s',caller.who,mode,answer));
+      FOREACH kind IN ARRAY ARRAY['',$k$,p_kind=>'customer'$k$,$k$,p_kind=>'item'$k$] LOOP
+        answer := pg_temp.ss_as(caller.claims::jsonb,
+          format('SELECT public.search_grn_names(%L,%L%s)','Zorvi Anandpl',mode,kind), caller.db_role);
+        PERFORM pg_temp.ss_assert(answer->>'state'='42501' AND strpos(answer::text,'Zorvi Anandpal')=0,
+          format('%s is refused in %s%s: %s',caller.who,mode,kind,answer));
+      END LOOP;
+    END LOOP;
+  END LOOP;
+END $$;
+-- Any other kind is 22023, for every signed-in account, also for a text that would get no name anyway.
+DO $$
+DECLARE who text; mode text; kind text; typed text; answer jsonb;
+BEGIN
+  FOREACH who IN ARRAY ARRAY['staff','two','one'] LOOP
+    FOREACH mode IN ARRAY ARRAY['correct','suggest'] LOOP
+      FOREACH kind IN ARRAY ARRAY['item','','CUSTOMER'] LOOP
+        FOREACH typed IN ARRAY ARRAY['Zorvi Anandpl','h',repeat('potatos ',9)] LOOP
+          answer := pg_temp.ss_as(current_setting('ss.'||who)::jsonb,
+            format('SELECT public.search_grn_names(%L,%L,p_kind=>%L)',typed,mode,kind));
+          PERFORM pg_temp.ss_assert(answer->>'state'='22023' AND strpos(answer::text,'Zorvi Anandpal')=0,
+            format('%s, %s, kind "%s", "%s" is 22023: %s',who,mode,kind,typed,answer));
+        END LOOP;
+      END LOOP;
     END LOOP;
   END LOOP;
 END $$;
 ROLLBACK TO SAVEPOINT access;
 
-SELECT pg_temp.ss_assert(has_function_privilege('authenticated','public.search_grn_names(text,text,integer,uuid[],uuid[])','EXECUTE')
-  AND has_function_privilege('service_role','public.search_grn_names(text,text,integer,uuid[],uuid[])','EXECUTE')
-  AND NOT has_function_privilege('anon','public.search_grn_names(text,text,integer,uuid[],uuid[])','EXECUTE'),
+-- One function only: a second overload with defaults would make the older app's call ambiguous.
+SELECT pg_temp.ss_assert(count(*)=1 AND bool_and(p.oid=to_regprocedure('public.search_grn_names(text,text,integer,uuid[],uuid[],text)')),
+  'exactly one search_grn_names, the one with p_kind: '||string_agg(p.oid::regprocedure::text,'; '))
+FROM pg_proc p WHERE p.pronamespace='public'::regnamespace AND p.proname='search_grn_names';
+SELECT pg_temp.ss_assert(has_function_privilege('authenticated','public.search_grn_names(text,text,integer,uuid[],uuid[],text)','EXECUTE')
+  AND has_function_privilege('service_role','public.search_grn_names(text,text,integer,uuid[],uuid[],text)','EXECUTE')
+  AND NOT has_function_privilege('anon','public.search_grn_names(text,text,integer,uuid[],uuid[],text)','EXECUTE'),
   'search_grn_names: authenticated and service_role, not anon');
 SELECT pg_temp.ss_assert(p.prosecdef AND pg_get_userbyid(p.proowner)='supabase_admin'
   AND pg_get_functiondef(p.oid) ~ $re$authorize_rpc\(\s*'search_grn_names'\s*,\s*('\{\}'(::jsonb)?|jsonb_build_object\(\))\s*\)$re$,
   'SECURITY DEFINER, owned by supabase_admin, and the searched text is not handed to authorize_rpc')
-FROM pg_proc p WHERE p.oid='public.search_grn_names(text,text,integer,uuid[],uuid[])'::regprocedure;
+FROM pg_proc p WHERE p.oid='public.search_grn_names(text,text,integer,uuid[],uuid[],text)'::regprocedure;
 
 -- ---------------------------------------------------------------------------
 -- 2. correct mode on the contract's examples
@@ -351,5 +407,29 @@ SELECT pg_temp.ss_assert(cardinality(pg_temp.ss_names(pg_temp.ss_data('staff','I
   AND cardinality(pg_temp.ss_names(pg_temp.ss_data('staff','quvex','suggest',',50')))=5, 'a larger limit still gives 5');
 SELECT pg_temp.ss_assert(pg_temp.ss_names(pg_temp.ss_data('staff','Ivelko Tradrs','correct',',2'))='{Ivelko Alpha Traders,Ivelko Bravo Traders}'
   AND cardinality(pg_temp.ss_names(pg_temp.ss_data('staff','quvex','suggest',',2')))=2, 'a smaller limit is kept');
+
+-- ---------------------------------------------------------------------------
+-- 5. p_kind (WH-671, topic search_names_by_kind)
+-- ---------------------------------------------------------------------------
+-- With 'customer' the 5 places are all customers' (without it, 2 go to items: section 4).
+SELECT pg_temp.ss_assert(d->>'tier'='all_words'
+  AND pg_temp.ss_names(d)='{Quvex Alpha,Quvex Bravo,Quvex Carto,Quvex Delta,Quvex Echo}', 'customers only fill the 5: '||d::text)
+FROM (SELECT pg_temp.ss_data('staff','quvex','suggest',$k$,p_kind=>'customer'$k$) AS d) x;
+SELECT pg_temp.ss_assert(pg_temp.ss_names(pg_temp.ss_data('staff','quvex','suggest',$k$,2,p_kind=>'customer'$k$))
+  = '{Quvex Alpha,Quvex Bravo}', 'customers only, a smaller limit is kept');
+-- A word that only an item holds is "in no name" when only customers are asked for, in both modes.
+INSERT INTO public.items(name,packaging) VALUES ('Kestavol','Bag');
+INSERT INTO public.customers(name,mobile,active) VALUES ('Kestavor','9822540101',true);
+SELECT pg_temp.ss_none('staff','Kestavol','premise: the item holds the word');
+SELECT pg_temp.ss_suggest('staff','Kestavol','all_words','{Kestavol}','premise: the item holds the word');
+SELECT pg_temp.ss_assert(d->>'outcome'='one' AND pg_temp.ss_names(d)='{Kestavor}' AND d->>'corrected_search'='Kestavor',
+  'customers only: an item''s word does not stop the correction: '||d::text)
+FROM (SELECT pg_temp.ss_data('staff','Kestavol','correct',$k$,p_kind=>'customer'$k$) AS d) x;
+SELECT pg_temp.ss_assert(d->>'tier'='similar' AND pg_temp.ss_names(d)='{Kestavor}',
+  'customers only: an item does not hold the typed word in the dropdown: '||d::text)
+FROM (SELECT pg_temp.ss_data('staff','Kestavol','suggest',$k$,p_kind=>'customer'$k$) AS d) x;
+-- NULL is the same as left out.
+SELECT pg_temp.ss_assert(pg_temp.ss_data('staff',t,m,',p_kind=>NULL') = pg_temp.ss_data('staff',t,m), format('p_kind NULL, %s "%s"',m,t))
+FROM unnest(ARRAY['quvex','Kestavol','hari potatos','jeera bolt']) t, unnest(ARRAY['correct','suggest']) m;
 ROLLBACK;
-\echo 'Smart search: access by role, correction and dropdown answers, refusals and limits.'
+\echo 'Smart search: access by role, correction and dropdown answers, customers only, refusals and limits.'

@@ -690,6 +690,21 @@ diff -u "$rerun_dir/latest_before.txt" "$rerun_dir/latest_after.txt" || { echo '
   || { echo "Post-latest idempotent rerun changed can_open_grn grants: $can_open_grants_before -> $can_open_grants_after" >&2; exit 1; }
 echo "Idempotent reruns of $(basename "$mig_260"), $(basename "$mig_266"), $(basename "$mig_267"), $(basename "$mig_268"), $(basename "$mig_269"), $(basename "$mig_270") and $(basename "$mig_271") passed."
 
+# WH-671: a second run of search_names_by_kind finds no old signature: it succeeds and leaves one search_grn_names, with the same
+# definition and grants.
+mig_kind=$(resolve_one_migration search_names_by_kind)
+snapshot_search_names() {
+  mig_psql -At -c "SELECT p.oid::regprocedure::text || ' ' || coalesce(p.proacl::text,'') || E'\n' || pg_get_functiondef(p.oid)
+    FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'search_grn_names' ORDER BY 1"
+}
+snapshot_search_names > "$rerun_dir/search_names_before.txt"
+if ! rerun_err=$(mig_psql < "$mig_kind" 2>&1 >/dev/null); then
+  echo "Idempotent rerun of $(basename "$mig_kind") failed: $rerun_err" >&2; exit 1
+fi
+snapshot_search_names > "$rerun_dir/search_names_after.txt"
+diff -u "$rerun_dir/search_names_before.txt" "$rerun_dir/search_names_after.txt" || { echo "A rerun of $(basename "$mig_kind") changed search_grn_names." >&2; exit 1; }
+echo "Idempotent rerun of $(basename "$mig_kind") passed."
+
 
 # Migration 123's guard (the block between the GUARD-BEGIN and GUARD-END lines of its file) refuses while a table to be dropped holds a
 # row or a column to be dropped holds a value, and names each with its count. Run here against the migrated database, in
