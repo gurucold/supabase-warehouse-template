@@ -1124,7 +1124,8 @@ Errors use the shape `{success:false, data:null, message, error:{code, field?, d
   - Limits (since migration 283, also for `search_similar_customers`): a text over 120 characters or over 8 words (as typed, or once
     punctuation splits words) gets no name (`none`, `[]`), before any comparison; it is not shortened. More than 100 ids in either
     `p_exclude_*` list also gets no name. Since migration 284 `search_similar_customers` also prepares nothing from the text before the
-    caller and these limits are checked.
+    caller and these limits are checked. Since migration 286 both read the customers the account may see once per call, after these
+    checks, instead of once per customer row; the answers are the same.
 - The Customers list and the Edit form read the `customers` table directly (no list RPC): the "Deactivated" filter is
   `active = false` and the two counts are two `count: 'exact', head: true` reads (`active = true`, `active = false`);
   `updated_at` is already a column of that read.
