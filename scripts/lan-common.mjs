@@ -178,6 +178,12 @@ export function lanOnText(text, { ip, port, cidr }, current = {}) {
   const profiles = profileList(current.COMPOSE_PROFILES);
   return setEnvLine(result, 'COMPOSE_PROFILES', (profiles.includes('lan') ? profiles : [...profiles, 'lan']).join(','));
 }
+// The name of the host's interface that had the address when `lan.sh on` succeeded, kept in this file of the state (not in compose.env):
+// `lan.sh follow` reads it to find the new address of that same interface when the router gives the host another one (WH-700). `lan.sh off`
+// removes it. Only a plain interface name is written or read.
+export const LAN_INTERFACE_FILE = 'config/lan-interface';
+export const INTERFACE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,31}$/;
+export const lanInterfaceName = text => { const name = String(text ?? '').trim(); return INTERFACE_NAME.test(name) ? name : ''; };
 // Turned off: the values go back to the defaults of .env.example (a line the file does not have is not added, but LAN_ENABLED is
 // always written, so the state is explicit), and `lan` leaves COMPOSE_PROFILES, which is removed when nothing else is in it.
 export function lanOffText(text, current = {}) {
@@ -209,6 +215,16 @@ export function lanChoice(text) {
   if (/^LAN_OPERATOR_OFF=true$/m.test(String(text ?? ''))) return 'off';
   if (!enabled || TEMPLATE_OFF_LINE.test(enabled[1])) return 'never';
   return 'off';
+}
+
+// When `lan.sh default` could not turn the fallback on (no usable private address, the port taken: spec step 2), it writes the reason to
+// this file of the state; `lan.sh on` and `lan.sh off` remove it. doctor and the checker (watch.mjs, lan_default_failed) report it while the
+// fallback is still off. `text` is the file's content, or null when there is none.
+export const LAN_DEFAULT_FAILED_FILE = 'config/lan-default-failed';
+export function lanDefaultFailure(text) {
+  if (text === null || text === undefined) return null;
+  const reason = String(text).replace(/[\r\n]+/g, ' ').trim().slice(0, 400) || 'no reason was recorded';
+  return `The LAN fallback could not be turned on by default at setup or upgrade: ${reason} The public services are not affected. To try again: bash scripts/lan.sh on auto`;
 }
 
 // ---------------------------------------------------------------- the probe of the signer (WH-133)

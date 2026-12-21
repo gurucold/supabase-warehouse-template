@@ -54,7 +54,9 @@ import { join, resolve } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { RECORD_FILE, interruptedUpgradeWarning, readUpgradeRecord } from './upgrade-record.mjs';
 import { centralKeyFault, gatewayPortText, letterheadProblem, readEnv, root as checkoutRoot } from './doctor-common.mjs';
-import { LAN_SERVICE, describeAddresses, hostHasAddress, lanOrigin, lanSettings, probeLanKeys, probeLanSigner, readHostInterfaces } from './lan-common.mjs';
+import {
+  LAN_DEFAULT_FAILED_FILE, LAN_SERVICE, describeAddresses, hostHasAddress, lanDefaultFailure, lanOrigin, lanSettings, probeLanKeys, probeLanSigner, readHostInterfaces,
+} from './lan-common.mjs';
 import { redactServiceLog } from './service-diagnostics.mjs';
 import { MIN_VHDX_DRIVE_FREE_BYTES, MIN_VHDX_DRIVE_FREE_PERCENT, driveSpace, isWsl, statfsWithTimeout, vhdxDrive } from './wsl-host.mjs';
 import { usbBackupWarning, usbRotationNote, offsiteStatus } from './usb-backup-status.mjs';
@@ -232,6 +234,8 @@ export function normalizeState(raw, now, log = () => {}) {
   take('heal', v => isObj(v) && Object.values(v).every(x => isObj(x) && isNum(x.unhealthyRuns) && numOrNull(x.lastAt) && typeof x.lastAction === 'string'
     && (x.actions === undefined || (Array.isArray(x.actions) && x.actions.every(isNum)))));
   take('releaseCheck', v => v === null || (isObj(v) && typeof v.date === 'string' && (v.line === null || typeof v.line === 'string')));   // the day's release lookup (heartbeat)
+  // The LAN fallback's last follow (lanFollow): { lastAt, result, text, failures }; absent until the checker first acts.
+  take('lanFollow', v => isObj(v) && numOrNull(v.lastAt) && typeof v.result === 'string' && typeof v.text === 'string' && isNum(v.failures));
   take('lastDailyRun', v => isObj(v) && Object.values(v).every(x => isObj(x) && typeof x.date === 'string' && typeof x.result === 'string'));
   if (isObj(raw.alerts)) for (const [id, a] of Object.entries(raw.alerts)) out.alerts[id] = normalizeAlert(id, a, log);
   else if ('alerts' in raw) log('state field "alerts" had the wrong type and was reset');
@@ -795,15 +799,19 @@ export async function checkApiPublic(ctx) {
 // header that says the LAN listener answered, and must accept the installation's anon key on the REST route (probeLanKeys: get-public-config
 // has no key check, and a container that was not recreated after a key rotation refuses every REST request of every phone while it is
 // still green) (`lan_http_down`, after two failing runs like the other API checks). Silent while the fallback is off: nothing is returned,
-// so an alert left over from before it was turned off is cleared.
+// so an alert left over from before it was turned off is cleared; except `lan_default_failed` (WH-700, spec step 2): setup or an upgrade
+// could not turn it on by default (scripts/lan.sh default wrote the reason), until `lan.sh on` or `lan.sh off` removes the record.
 export async function checkApiLan(ctx) {
   const lan = lanSettings(ctx.env_());
-  if (!lan.enabled) return [];
+  if (!lan.enabled) {
+    const failed = lanDefaultFailure(ctx.readText(join(ctx.state, LAN_DEFAULT_FAILED_FILE)));
+    return failed ? [result('api_lan', 'lan_default_failed', false, 'The LAN fallback could not be turned on by default', failed)] : [];
+  }
   const interfaces = (ctx.interfaces ?? (() => readHostInterfaces()))();
   if (!hostHasAddress(interfaces, lan.ip)) {
     return [
       result('api_lan', 'lan_ip_changed', false, `The LAN address ${lan.ip} is no longer an address of this host`,
-        `The host has ${describeAddresses(interfaces)}. Phones cannot reach ${lanOrigin(lan)} and the gateway-lan service is not started; the app keeps working over the internet. Run bash scripts/lan.sh on auto (docs/TROUBLESHOOTING.md, "The app says the LAN address is unreachable").`),
+        `The host has ${describeAddresses(interfaces)}. Phones cannot reach ${lanOrigin(lan)} and the gateway-lan service is not started; the app keeps working over the internet. The checker moves the fallback to the new address of the same interface by itself when it can tell which one it is (lan_moved; docs/MONITORING.md, "LAN fallback"); if this alert stays, run bash scripts/lan.sh on auto (docs/TROUBLESHOOTING.md, "The app says the LAN address is unreachable").`),
       result('api_lan', 'lan_http_down', true, 'The LAN listener is not probed (its address is gone)'),
     ];
   }
@@ -1504,6 +1512,7 @@ export async function runChecks(ctx, checks = CHECKS) {
 // Nothing is done at all while config/upgrade-in-progress exists (see the first lines of selfHeal).
 // Every action is reported as the alert service_healed:<name>, held for an hour like an OOM kill.
 export const holdPath = state => join(state, 'config/stopped-by-operator');
+// (lanFollow, below, keeps to the same rules.)
 export const stoppedByOperator = state => lstatSync(holdPath(state), { throwIfNoEntry: false }) !== undefined;
 export function selfHeal(ctx) {
   const now = ctx.now();
@@ -1549,6 +1558,58 @@ export function selfHeal(ctx) {
     }
   }
   return out;
+}
+
+// ---------------------------------------------------------------- the LAN fallback follows the host's address (WH-700)
+// While the fallback is on and the host no longer has its address (the router gave it another), or has it but gateway-lan is not running
+// (the router answered late after a power cut, so the boot's `up` left the lan profile out), the checker runs `bash scripts/lan.sh follow`,
+// which moves the listener to the new private address of the same interface (never a guessed or public one) or starts it. A move recreates
+// the function runtime (a pause of seconds) so that signed-in phones are offered the new address. Each move is the alert lan_moved, held for
+// an hour; a move or start that failed is lan_follow_failed, tried again at the next run, then after 10, 20 and at most 30 minutes. Only while
+// no operator command holds the lock, no upgrade is unfinished, the API is not in maintenance mode and the operator has not stopped the
+// stack (the rules of selfHeal); lan.sh checks the same again. A new address that cannot be told is not taken: lan_ip_changed stays.
+export const LAN_FOLLOW_TIMEOUT_MS = 8 * MIN;
+export function lanFollow(ctx) {
+  const now = ctx.now();
+  const lan = lanSettings(ctx.env_());
+  if (!lan.enabled) return [];
+  const f = ctx.data.lanFollow;
+  const blocked = stoppedByOperator(ctx.state) || upgradeRecordExists(ctx.state) || lstatSync(maintenancePath(ctx.state), { throwIfNoEntry: false }) !== undefined || lockIsHeld(ctx);
+  let needed = false;
+  if (!blocked) {
+    needed = !hostHasAddress((ctx.interfaces ?? (() => readHostInterfaces()))(), lan.ip);
+    if (!needed) {
+      try { needed = !ctx.containers().some(c => c.service === LAN_SERVICE && c.status === 'running'); } catch { needed = false; }   // checkServices says why
+    }
+  }
+  const failures = f?.failures ?? 0;
+  const gap = failures <= 1 ? 0 : Math.min(5 * 2 ** (failures - 1), 30) * MIN - MIN;   // a minute short: the timer's runs are not exactly 5 minutes apart
+  const due = !f?.lastAt || f.lastAt > now || now - f.lastAt >= gap;
+  if (needed && due) {
+    const r = ctx.run('bash', [join(ctx.root, 'scripts/lan.sh'), 'follow'], { timeoutMs: LAN_FOLLOW_TIMEOUT_MS });
+    const line = /^LAN follow: (\w+): ?(.*)$/m.exec([...String(r.stdout ?? '').matchAll(/^LAN follow: .*$/mg)].pop()?.[0] ?? '');
+    const word = r.status === 0 ? line?.[1] : r.status === 75 ? 'skipped' : 'failed';
+    const clean = text => clip(redact(String(text ?? '').trim(), ctx.env_()), 300);
+    if (word === 'moved') ctx.data.lanFollow = { lastAt: now, result: 'moved', text: clean(`The listener moved ${line[2]}`), failures: 0 };
+    else if (word === 'failed') {
+      const lastError = String(r.stderr ?? '').split('\n').map(item => item.trim()).filter(Boolean).pop();
+      const why = [line?.[1] === 'failed' ? line[2] : '', lastError].filter(Boolean).join(' ') || `lan.sh follow ended with status ${r.status}${r.timedOut ? ' (timed out)' : ''}.`;
+      ctx.data.lanFollow = { lastAt: now, result: 'failed', text: clean(why), failures: failures + 1 };
+    } else if (word !== 'skipped' && f) {
+      // started, nothing to do, or waiting for an address: not a failure. A move of the last hour stays reported.
+      ctx.data.lanFollow = f.result === 'moved' ? { ...f, failures: 0 } : { lastAt: f.lastAt, result: word ?? '', text: '', failures: 0 };
+    }
+  }
+  const last = ctx.data.lanFollow;
+  if (last?.result === 'moved' && last.lastAt <= now && now - last.lastAt < HOUR) {
+    return [result('lan_follow', 'lan_moved', false, 'The LAN fallback moved to the host\'s new address',
+      `${last.text} Phones that use the internet learn the new address within minutes; reserve the address for this host in the router (DHCP reservation) so it stays. See docs/MONITORING.md, "LAN fallback".`, { immediate: true })];
+  }
+  if (last?.result === 'failed') {
+    return [result('lan_follow', 'lan_follow_failed', false, 'The LAN fallback could not follow the host\'s new address',
+      `${last.text} The public services are not affected; the checker tries again. Check: bash scripts/lan.sh status (docs/MONITORING.md, "LAN fallback").`, { immediate: true })];
+  }
+  return [];
 }
 
 // ---------------------------------------------------------------- the operator lock
@@ -2369,7 +2430,7 @@ export const PASS_SAFE_CHECKS = ['cpu', 'memory', 'disk', 'database', 'backups',
 // A pass the state calls running and younger than jobStaleMs (the daily unit's own limit): the holder of the lock, if it is held.
 const dailyPassRunning = (data, now) => Boolean(data.dailyRunning) && data.dailyRunning.startedAt <= now && now - data.dailyRunning.startedAt < LIMITS.jobStaleMs;
 
-export async function runOnce(deps, { checks = CHECKS, heal = selfHeal, reopen = reopenAfterBackup } = {}) {
+export async function runOnce(deps, { checks = CHECKS, heal = selfHeal, reopen = reopenAfterBackup, follow = lanFollow } = {}) {
   const now = deps.now();
   const data = loadState(deps.state, now, deps.readText, deps.log);
   Object.assign(data, loadMutes(deps.state, deps.readText));
@@ -2408,6 +2469,12 @@ export async function runOnce(deps, { checks = CHECKS, heal = selfHeal, reopen =
     const healed = await runChecks(ctx, [['self_heal', heal]]);
     results.push(...healed.results);
     for (const name of healed.ran) ran.add(name);
+  }
+  // The LAN fallback follows a changed address (WH-700), under the same conditions as self-healing.
+  if (follow && !stuck && !passHolds) {
+    const followed = await runChecks(ctx, [['lan_follow', follow]]);
+    results.push(...followed.results);
+    for (const name of followed.ran) ran.add(name);
   }
   const heldHours = stuck ? Math.floor((now - data.busySince) / HOUR) : 0;
   results.push(result('operator_lock', 'operator_lock_stuck', !stuck, `An operator command has held the lock for ${heldHours} h or more`, 'Look for a hung setup, backup or restore, or an upgrade.sh waiting at a terminal for Enter after the operator actions (it stops by itself after 30 minutes of no answer): node scripts/watch.mjs status'));

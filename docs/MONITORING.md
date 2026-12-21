@@ -88,7 +88,10 @@ An alert fires after two failing runs in a row (10 minutes), except the event al
 | `rest_down` | The REST service (PostgREST) does not answer through the gateway on this host: an anonymous `POST /rest/v1/rpc/get_public_config` with this installation's anon key is refused, times out (15 s) or gets a 5xx (two failing runs). Any other answer, a 4xx such as 429 included, means REST is up and does not raise it |
 | `public_https_down` | The public HTTPS address does not answer, or answers as another installation |
 | `lan_http_down` | The LAN fallback is on (`LAN_ENABLED=true`) and `http://<LAN address>:<port>/functions/v1/get-public-config` does not answer from this host, answers as another installation, or answers without `X-Warehouse-Path: lan`; or a REST request to `/rest/v1/` with this installation's anon key is refused by the LAN gateway's key check (HTTP 401: the container was not recreated after `rotate-keys.sh`) or does not reach the REST service (5xx) (two failing runs; silent while the fallback is off; see "LAN fallback") |
-| `lan_ip_changed` | The LAN fallback is on and the host no longer has the address `LAN_BIND_IP` (the router gave it another one): phones cannot reach the fallback and the `gateway-lan` service is not started; the public path is not affected. Run `bash scripts/lan.sh on auto` |
+| `lan_ip_changed` | The LAN fallback is on and the host no longer has the address `LAN_BIND_IP` (the router gave it another one): phones cannot reach the fallback and the `gateway-lan` service is not started; the public path is not affected. The checker moves the fallback to the new address by itself when it can tell which one it is (`lan_moved`, see "LAN fallback"); if this alert stays, run `bash scripts/lan.sh on auto` |
+| `lan_moved` | The checker moved the LAN fallback to the host's new address (at once; held for an hour; see "LAN fallback"). Phones that use the internet learn the new address within minutes. Reserve the address in the router |
+| `lan_follow_failed` | The checker could not move the LAN fallback to the host's new address, or could not start it once the address was there (at once; tried again at the next run, then after 10, 20 and at most 30 minutes; the earlier settings stay; the public path is not affected) |
+| `lan_default_failed` | Setup or an upgrade could not turn the LAN fallback on by default (no usable private address, the port taken: the reason is in `config/lan-default-failed`), and it is still off. Cleared by `bash scripts/lan.sh on auto` (or `bash scripts/lan.sh off`, which keeps it off); `doctor` warns about it too |
 | `api_error_rate_high` | More than 5% of the gateway's requests in the last 5 minutes were 5xx (judged from 10 requests up) |
 | `api_latency_p95_high` | The gateway's p95 latency over the last 5 minutes is above 2 s (same minimum) |
 | `api_429_rate_high` | More than 2% of the gateway's requests in the last 5 minutes (judged from 50 requests up), or more than 20 of them, were answered 429 (rate limit): a client, or every phone on one Wi-Fi, is being refused |
@@ -131,11 +134,32 @@ are counted in the same rates, so a phone that is refused on the warehouse netwo
 
 ### LAN fallback
 
-The two alerts above are silent while `LAN_ENABLED` is not `true` (an alert left from before `bash scripts/lan.sh off` is cleared at the
-next run). `lan_ip_changed` is the usual one after a power cut: Docker cannot publish the container on an address the host no longer
-has, so `scripts/compose.sh` leaves the `lan` profile out of the command (`start.sh` and the boot unit still bring the public services
-up), `service_down:gateway-lan` is not raised (the service is not expected without the profile), and this alert says what happened.
-Repair: `bash scripts/lan.sh on auto`, and give the host a DHCP reservation. `lan_http_down` with the address still on the host means
+The LAN alerts above are silent while `LAN_ENABLED` is not `true` (an alert left from before `bash scripts/lan.sh off` is cleared at the
+next run), except `lan_default_failed`. `lan_ip_changed` is the usual one after a power cut: Docker cannot publish the container on an
+address the host no longer has, so `scripts/compose.sh` leaves the `lan` profile out of the command (`start.sh` and the boot unit still
+bring the public services up), `service_down:gateway-lan` is not raised (the service is not expected without the profile), and this alert
+says what happened.
+
+**The fallback follows the host's address.** At each 5-minute run, while the fallback is on, the checker runs `bash scripts/lan.sh follow`
+when the host no longer has `LAN_BIND_IP`, or has it but `gateway-lan` is not running:
+
+- The router gave the host another address: the fallback moves to the new private address of the same interface (`config/lan-interface`,
+  which `bash scripts/lan.sh on` records), with `bash scripts/lan.sh on <address>`. The port stays, and so does `LAN_CIDR` when the new address is
+  inside it. So a move is done within about 7 minutes of the change (the next run plus the move). The move recreates the function runtime,
+  which offers the new address to signed-in phones: the server pauses for a few seconds, and a save under way then ends as any lost answer
+  does (the app never sends it twice). The move is the alert `lan_moved`. The checker never guesses: with no address on that interface yet
+  it waits for the next run (the router may still be answering); with several, or for a fallback turned on before the interface was
+  recorded and no single address of the host inside `LAN_CIDR`, it does nothing and `lan_ip_changed` stays. Only a private address is
+  ever taken.
+- The host has the address but `gateway-lan` is not running (after a power cut, the router answered after the boot unit had started the
+  services): it is started.
+- A move or a start that fails leaves the earlier settings and raises `lan_follow_failed`; the checker tries again (next run, then after
+  10, 20 and at most 30 minutes).
+
+It does nothing while an operator command holds the lock, an upgrade is unfinished (`config/upgrade-in-progress`), the API is in
+maintenance mode (`config/maintenance`) or the operator stopped the stack (`config/stopped-by-operator`), and nothing while the fallback is
+off: `bash scripts/lan.sh off` is never undone by the checker. A server whose checker is not installed (`scripts/watch-timer.sh`) does
+not follow: run `bash scripts/lan.sh on auto` there, and give the host a DHCP reservation either way. `lan_http_down` with the address still on the host means
 the container is stopped or unhealthy (`bash scripts/lan.sh status`, `bash scripts/compose.sh --profile lan logs --tail 50 gateway-lan`),
 or, when its text says the listener "refuses the anon key of this installation", that the container holds the keys from before a
 `rotate-keys.sh` (the public-configuration probe has no key check and stays green, which is why the REST probe exists): recreate it with

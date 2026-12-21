@@ -8,6 +8,9 @@
 //   node scripts/lan.mjs guard ENV                          prints COMPOSE_PROFILES=<list> when the LAN address is gone or not private
 //   node scripts/lan.mjs default ENV                        what setup and upgrade do (WH-700): prints `on`, `start` or `keep`, and the
 //                                                           reason for `keep` on stderr
+//   node scripts/lan.mjs follow ENV                         what `lan.sh follow` does (WH-700, followPlan): prints `none`, `start`,
+//                                                           `move <address> <range> <old address>` or `wait`, and the reason for `wait` on stderr
+//   node scripts/lan.mjs interface ENV                      prints the name of the interface that has LAN_BIND_IP (for LAN_INTERFACE_FILE)
 //
 // The fallback is a second nginx listener on plain http on the host's own private address (docs/OPERATOR_INSTALL.md, "LAN
 // fallback"). Everything it needs to know about the host's interfaces comes from lan-common.mjs.
@@ -17,9 +20,9 @@ import { dirname, isAbsolute, resolve } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { probe, projectPublishesPort, readEnv } from './doctor-common.mjs';
 import {
-  LAN_DEFAULT_PORT, autoInterface, cidrSize, cidrsOverlap, describeAddresses, firewallNote, hostHasAddress, inCidr, isPrivateIPv4, lanAddressLine,
-  lanAddressValue, lanChoice, lanCidrValue, lanOnText, lanOperatorOffText, lanOrigin, lanPortValue, lanSettings, probeLanKeys, probeLanSigner, profileList,
-  readHostInterfaces,
+  LAN_DEFAULT_FAILED_FILE, LAN_DEFAULT_PORT, LAN_INTERFACE_FILE, autoInterface, cidrSize, cidrsOverlap, describeAddresses, firewallNote, hostHasAddress, inCidr, isPrivateIPv4,
+  lanAddressLine, lanAddressValue, lanChoice, lanCidrValue, lanDefaultFailure, lanOnText, lanOperatorOffText, lanOrigin, lanPortValue, lanSettings,
+  lanInterfaceName, probeLanKeys, probeLanSigner, profileList, readHostInterfaces,
 } from './lan-common.mjs';
 import { isWslHost } from './wsl-host.mjs';
 
@@ -79,9 +82,15 @@ export function stageLanEnv(envPath, stagedPath, text) {
 
 // ---------------------------------------------------------------- reading it back
 // The lines `status` and `on` print. `container` is what the caller read from Compose ("running healthy"), or empty.
-export function statusLines(env, { interfaces = readHostInterfaces(), container = '' } = {}) {
+// `text` is the raw compose.env (lanChoice needs it) and `defaultFailed` the content of LAN_DEFAULT_FAILED_FILE, or null; both only change the
+// line printed while the fallback is off.
+export function statusLines(env, { interfaces = readHostInterfaces(), container = '', text = null, defaultFailed = null } = {}) {
   const lan = lanSettings(env);
-  if (!lan.enabled) return ['LAN fallback is off. Turn it on with: bash scripts/lan.sh on auto'];
+  if (!lan.enabled) {
+    if (text !== null && lanChoice(text) === 'off') return [`LAN fallback is off: it was turned off on this server (bash scripts/lan.sh off), so setup and upgrade leave it off. Turn it on with: bash scripts/lan.sh on auto`];
+    const failed = lanDefaultFailure(defaultFailed);
+    return failed ? ['LAN fallback is off.', failed] : ['LAN fallback is off. Turn it on with: bash scripts/lan.sh on auto'];
+  }
   const lines = [lanAddressLine(lan), `Allowed clients: ${lan.cidr || '(none set)'}; published on ${lan.ip}:${lan.port} only.`];
   if (!hostHasAddress(interfaces, lan.ip)) {
     lines.push(`WARNING: this host no longer has ${lan.ip} (it has ${describeAddresses(interfaces)}). The router gave it another address, so phones cannot reach the fallback and the service is not started. Run: bash scripts/lan.sh on auto (then reserve the address in the router) and open the app once on the internet so it learns the new address.`);
@@ -122,6 +131,41 @@ export function defaultAction(text, { wsl = false } = {}) {
   if (choice === 'off') return { action: 'keep', reason: LAN_OFF_KEPT };
   if (wsl) return { action: 'keep', reason: LAN_WSL_LEFT_OFF };
   return { action: 'on' };
+}
+
+// ---------------------------------------------------------------- following a changed address (WH-700)
+// What `lan.sh follow` does, run by the 5-minute checker (watch.mjs, lanFollow). Returns { action } with action:
+// - 'none': the fallback is off;
+// - 'start': the host has the address (the listener may simply not be up yet: a power cut where the router answered late);
+// - 'move' with { ip, cidr, from }: the host lost the address and the new one is known without guessing;
+// - 'wait' with { reason }: it lost it and the new one is not known (yet).
+// The new address is the private IPv4 address of the interface `lan.sh on` recorded (`name`, LAN_INTERFACE_FILE). With several on it, the
+// one inside LAN_CIDR; with none, wait (it may still be asking the router). With no name recorded (turned on before this version): the one
+// address of this host inside LAN_CIDR. Anything else is not guessed. Only a private address is ever chosen (planOn checks it again). The range stays
+// LAN_CIDR when the new address is inside it, else it is the network of the interface, as `lan.sh on <address>` would choose.
+export function followPlan(env, interfaces, name = '') {
+  const lan = lanSettings(env);
+  if (!lan.enabled) return { action: 'none' };
+  if (hostHasAddress(interfaces, lan.ip)) return { action: 'start' };
+  const inRange = item => Boolean(lan.cidr) && inCidr(item.address, lan.cidr);
+  const rerun = 'Run: bash scripts/lan.sh on <address> (or on auto) with the address on the warehouse network.';
+  let picked;
+  if (name) {
+    const own = interfaces.filter(item => item.name === name && isPrivateIPv4(item.address));
+    if (!own.length) return { action: 'wait', reason: `The interface ${name} of the LAN fallback has no private IPv4 address now (this host has ${describeAddresses(interfaces)}); it may still be waiting for the router, so the checker tries again at its next run.` };
+    const inside = own.length === 1 ? own : own.filter(inRange);
+    if (inside.length !== 1) return { action: 'wait', reason: `The interface ${name} has several private addresses (${own.map(item => item.address).join(', ')}) and the checker cannot tell which one is the warehouse network's, so it does not guess. ${rerun}` };
+    [picked] = inside;
+  } else {
+    const inside = interfaces.filter(item => isPrivateIPv4(item.address) && inRange(item));
+    if (inside.length !== 1) {
+      return { action: 'wait', reason: `${inside.length ? `Several addresses of this host are` : 'No address of this host is'} inside the warehouse network ${lan.cidr || '(LAN_CIDR is not set)'} and the interface was not recorded (the fallback was turned on before this version), so the checker does not guess (this host has ${describeAddresses(interfaces)}). ${rerun}` };
+    }
+    [picked] = inside;
+  }
+  let cidr;
+  try { cidr = lanCidrValue(inRange(picked) ? lan.cidr : picked.cidr); } catch (error) { return { action: 'wait', reason: error.message }; }
+  return { action: 'move', ip: picked.address, cidr, from: lan.ip };
 }
 
 // ---------------------------------------------------------------- the guard of scripts/compose.sh
@@ -257,7 +301,9 @@ const USAGE = `Usage: node scripts/lan.mjs stage ENV STAGED on [<address>|auto] 
        node scripts/lan.mjs status ENV [CONTAINER_STATE]
        node scripts/lan.mjs announce ENV
        node scripts/lan.mjs guard ENV
-       node scripts/lan.mjs default ENV`;
+       node scripts/lan.mjs default ENV
+       node scripts/lan.mjs follow ENV
+       node scripts/lan.mjs interface ENV`;
 
 if (isMain(import.meta.url)) {
   try {
@@ -273,7 +319,17 @@ if (isMain(import.meta.url)) {
       const path = envFile(rest[0]);
       stageLanEnv(path, rest[1], lanOperatorOffText(readFileSync(path, 'utf8'), readEnv(path)));
     } else if (command === 'status' && rest.length >= 1 && rest.length <= 2) {
-      console.log(statusLines(readEnv(envFile(rest[0])), { container: rest[1] ?? '' }).join('\n'));
+      const path = envFile(rest[0]);
+      let defaultFailed = null;
+      try { defaultFailed = readFileSync(resolve(dirname(path), '..', LAN_DEFAULT_FAILED_FILE), 'utf8'); } catch { /* none recorded */ }
+      console.log(statusLines(readEnv(path), { container: rest[1] ?? '', text: readFileSync(path, 'utf8'), defaultFailed }).join('\n'));
+    } else if (command === 'follow' && rest.length === 1) {
+      const path = envFile(rest[0]);
+      let name = '';
+      try { name = lanInterfaceName(readFileSync(resolve(dirname(path), '..', LAN_INTERFACE_FILE), 'utf8')); } catch { /* not recorded */ }
+      const plan = followPlan(readEnv(path), readHostInterfaces(), name);
+      if (plan.reason) console.error(plan.reason);
+      console.log(plan.action === 'move' ? `move ${plan.ip} ${plan.cidr} ${plan.from}` : plan.action);
     } else if (command === 'announce' && rest.length === 1) {
       console.log(announceLines(readEnv(envFile(rest[0]))).join('\n'));
     } else if (command === 'guard' && rest.length === 1) {
@@ -283,6 +339,11 @@ if (isMain(import.meta.url)) {
         console.error(`LAN fallback: ${decision.reason}`);
         console.log(`COMPOSE_PROFILES=${decision.profiles}`);
       }
+    } else if (command === 'interface' && rest.length === 1) {
+      // After a successful `lan.sh on`: the name of the interface that has LAN_BIND_IP, for LAN_INTERFACE_FILE; nothing when it is not plain.
+      const lan = lanSettings(readEnv(envFile(rest[0])));
+      const own = readHostInterfaces().find(item => item.address === lan.ip);
+      if (own && lanInterfaceName(own.name)) console.log(own.name);
     } else if (command === 'default' && rest.length === 1) {
       const decision = defaultAction(readFileSync(envFile(rest[0]), 'utf8'), { wsl: isWslHost(process.env, file => readFileSync(file, 'utf8')) });
       if (decision.reason) console.error(decision.reason);
