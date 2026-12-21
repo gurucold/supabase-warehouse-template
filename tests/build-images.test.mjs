@@ -634,7 +634,7 @@ test('setup.sh builds before its first start; setup.sh and start.sh replace opti
     const replace = script.findIndex(line => line.startsWith('bash "$ROOT/scripts/build-images.sh" --replace-optional'));
     const adjacent = name === 'setup.sh' ? script[fullStart + 1] === 'if [[ -n "$LOCAL_ONLY" ]]; then' : lanStart === fullStart + 1;
     assert.ok(fullStart > 0 && adjacent && lanStart > fullStart && replace > lanStart, `${name} replaces optional services after the full start and the LAN start`);
-    if (name === 'setup.sh') assert.ok(script.some(line => line.startsWith("  bash \"$ROOT/scripts/lan.sh\" start || echo 'Warning: the LAN fallback was not started")), 'a facility with a public address starts the fallback as a warning at most');
+    if (name === 'setup.sh') assert.ok(script.some(line => line.startsWith("  bash \"$ROOT/scripts/lan.sh\" default || echo 'Warning: the LAN fallback was not started")), 'a facility with a public address starts the fallback as a warning at most');
   }
   assert.ok(!lines('start.sh').includes('bash "$ROOT/scripts/build-images.sh"'), 'start.sh never builds');
 });
