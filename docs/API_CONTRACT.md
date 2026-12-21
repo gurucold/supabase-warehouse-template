@@ -575,11 +575,12 @@ unchanged. It replaces rule 2 of the hand-off below (the `instanceId` probe) wit
    | 403 | `lan_signature` | no | the signature does not match |
    | 413 | `lan_body_too_large` | no | body over 50 MB (or over the limit of an unsigned request) |
    | 503 | `lan_key_lookup`, `lan_busy` | no | the key could not be read; too much in memory |
-   | 403 | `lan_time` | yes | `X-Lan-Time` more than 300 s from the server's clock, or before the signer started |
+   | 403 | `lan_time` | yes | `X-Lan-Time` more than 300 s from the server's clock, or before the signer started (never after the latest time it accepted before a restart) |
    | 403 | `lan_request_target` | yes | the target is not in canonical form |
    | 403 | `lan_replayed` | yes | the key id and request id were used in the last 10 minutes |
    | 403 | `lan_session_mismatch` | yes | the bearer token is another session's |
    | 503 | `lan_busy` | yes | too many request ids remembered |
+   | 503 | `lan_state` | yes | the signer could not record the request's time (its replay mark); nothing was passed on |
    | 502, 504 | `lan_upstream`, `lan_answer_too_large`, `lan_timeout` | yes | the inner server failed |
 
    gateway-lan's outer server also answers unsigned, with `X-Warehouse-Path: lan`: 403 `lan_address` (outside `LAN_CIDR`), 404 (wrong

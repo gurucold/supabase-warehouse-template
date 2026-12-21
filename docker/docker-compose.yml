@@ -204,12 +204,16 @@ services:
       start_period: 30s
     volumes:
       - ./lan-signer:/home/deno/lan-signer:ro,Z
+      # The replay mark (WH-700): the latest request time accepted, kept across restarts so a request captured before one is refused
+      # whatever the host's clock says after it. Not in the backups: a restored or new volume starts with none.
+      - lan-signer-state:/var/lib/lan-signer
     depends_on:
       db:
         condition: service_healthy
     environment:
       LAN_SIGNER_REST_URL: http://rest:3000
       LAN_SIGNER_UPSTREAM: http://gateway-lan-back:8081
+      LAN_SIGNER_STATE_DIR: /var/lib/lan-signer
       SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY:?Set the service-role key}
     command:
       [
@@ -683,6 +687,7 @@ services:
 volumes:
   cups-spool:
   sensor-bridge-data:
+  lan-signer-state:
 
 # Four project-scoped networks; services resolve each other by DNS name only
 # on a network they share (tests/compose-networks.test.mjs holds the table).

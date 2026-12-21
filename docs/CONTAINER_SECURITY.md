@@ -297,7 +297,16 @@ the LAN path". Three parts:
   /functions/v1/operator-otp/break-glass`, and for a local-only facility (WH-146) `POST /functions/v1/pairing-redeem` (its answer has
   its own proof and encryption; the function limits tries per address) and the download page `GET /app` and `GET /app/warehouse.apk`
   (no credential passed on). Request ids are kept in memory: after a restart of the signer a request stamped before the
-  restart is refused. Bodies are held in memory to be hashed (192 MB at most at once, then 503), so the container has 512 MB.
+  restart is refused. So that this holds when the host's clock was set back before the restart (WH-700), the signer keeps a replay
+  mark in the `lan-signer-state` volume: the latest request time it accepted, written to the disk before the request is passed on (and
+  the clock's time at every health check). It starts its clock at the host's time or a second after the mark, whichever is later, so
+  the clock never goes back across a restart and every request accepted before it is refused; phones follow the signer's clock (every
+  signed answer carries it), so none is locked out. The trade-off: after the host's clock is corrected back, the signer's clock stays
+  ahead of it by that much until the host's clock passes the mark (phones are not affected). A mark that cannot be written refuses the
+  request (503 `lan_state`) and fails the health check; a stored mark that cannot be read stops the signer. What is left: a new or
+  removed volume, or a restore to another host, starts with no mark, so for the first start only a request captured in the last
+  10 minutes before it and stamped after the host's clock at that start could be sent again. To bring the signer back to a host clock
+  that was set far ahead by mistake: `lan.sh off`, `docker volume rm <project>_lan-signer-state`, `lan.sh on auto`. Bodies are held in memory to be hashed (192 MB at most at once, then 503), so the container has 512 MB.
   Its health check (`/__health`, from inside the container only) fails when it cannot read keys, for example with the old service key
   after a rotation; `rotate-keys.sh` and `lan.sh` recreate it with `gateway-lan`. Nothing it logs holds a key, a signature, a token, a
   body or a query string.

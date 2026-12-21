@@ -6,8 +6,9 @@
 //         -> gateway-lan's inner server (gateway-lan-back :8081, reachable on the lan-hop network only: the routes, the key check, the
 //            limits of docker/nginx/api-locations.conf) -> PostgREST, Storage, the functions.
 // A request is refused here, before the inner server and so before the database, the functions or Storage, when its signature is
-// missing or wrong, its key is unknown or ended, its time is more than 5 minutes from this server's clock, or its request id was used in
-// the last 10 minutes. The refusal is HTTP 403; gateway-lan adds `X-Warehouse-Path: lan` to every answer.
+// missing or wrong, its key is unknown or ended, its time is more than 5 minutes from this server's clock, its request id was used in
+// the last 10 minutes, or its time is not after the last one accepted before this service started (the replay mark, WH-700). The
+// refusal is HTTP 403; gateway-lan adds `X-Warehouse-Path: lan` to every answer.
 //
 // What is never written anywhere: the key, a signature, a token, a body, a query string. A log line names the refusal code, the method
 // and the client address only.
@@ -89,8 +90,14 @@ export type SignerDeps = {
    * the wall time at its start plus the time this has moved since, so a wall clock set back or forward after the start changes nothing
    * here (WH-700, spec step 2c). Without it the service reads `now` each time, as before. */
   monotonic?: () => number;
+  /** Where the replay mark is kept across restarts (WH-700, spec step 2c): `read` gives the text written last, or null when there is
+   * none yet; `write` replaces it durably before it returns, and throws when it cannot. Without it, a restart starts with no mark. */
+  store?: { read: () => string | null; write: (text: string) => void };
   log: (line: string) => void;
 };
+
+/** The replay mark as stored: whole seconds since the epoch, as the X-Lan-Time of a request. */
+const MARK = /^(0|[1-9][0-9]{0,11})\n?$/;
 
 // ---------------------------------------------------------------- helpers
 /** Bytes held in an ordinary ArrayBuffer (what WebCrypto and Response take). */
@@ -170,17 +177,36 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
   const serviceKey = deps.env('SUPABASE_SERVICE_ROLE_KEY');
   const upstream = deps.env('LAN_SIGNER_UPSTREAM');
   if (!restUrl || !serviceKey || !upstream) throw new Error('lan-signer: LAN_SIGNER_REST_URL, SUPABASE_SERVICE_ROLE_KEY and LAN_SIGNER_UPSTREAM are required');
-  // The service's clock (WH-700, spec step 2c): the wall time at the start plus the monotonic time elapsed since. With the wall clock set back
-  // after the start, every request was refused (its time before startedSeconds) until a restart; with this clock the window, the start
-  // check and the memory of ids keep working as WH-133 has them, and no protection is weakened: a request stamped before the start is still
-  // refused, and an id is still remembered for REMEMBER_MS of real time. The phone's time follows this clock (every proof and signed answer
-  // carries it). A wall clock corrected after the start (NTP) is not followed until the service restarts; the phones follow this one.
-  const startWall = deps.now();
+  // The replay mark (WH-700, spec step 2c): the latest request time this service, or an earlier run of it, accepted, kept in the store.
+  // A request is accepted only once its time is in the store, so after a restart, whatever the wall clock says then, every request
+  // accepted before it is refused (its time is at most the mark, below the start). The mark only grows. A stored mark that cannot be
+  // read stops the start: the service never runs without the guard it was given.
+  const store = deps.store;
+  let mark = 0;
+  if (store) {
+    const text = store.read();
+    if (text !== null) {
+      if (!MARK.test(text)) throw new Error('lan-signer: the stored replay mark is not a number of seconds; see docs/CONTAINER_SECURITY.md, "LAN fallback"');
+      mark = Number(text.trim());
+    }
+  }
+  const keep = (seconds: number) => {
+    store!.write(`${seconds}\n`);
+    mark = seconds;
+  };
+  // The service's clock (WH-700, spec step 2c): the start time plus the monotonic time elapsed since. The start time is the wall clock,
+  // or a second after the stored mark when the wall clock is behind it (it was set back): the clock goes on from where the last run
+  // left it and never back, so a request captured before the restart stays outside the window and before the start. With the wall
+  // clock set back after the start, the monotonic time keeps the window, the start check and the memory of ids working as WH-133 has
+  // them; nothing is weakened: a request stamped before the start is still refused, and an id is still remembered for REMEMBER_MS of
+  // real time. The phone's time follows this clock (every proof and signed answer carries it), so no phone is locked out. A wall clock
+  // corrected forward is followed at the next start; one corrected back is followed when it passes the mark.
+  const startWall = Math.max(deps.now(), mark ? (mark + 1) * 1000 : 0);
   const monotonic = deps.monotonic;
   const startMonotonic = monotonic ? monotonic() : 0;
   const clock = monotonic ? () => startWall + Math.max(0, monotonic() - startMonotonic) : () => deps.now();
   // Ids remembered before a restart are gone, so a request stamped before this service started is refused: a request captured earlier
-  // cannot be sent again after a restart. The phone's time follows the server's (the proof and every signed answer carry it).
+  // cannot be sent again after a restart.
   const startedSeconds = Math.floor(startWall / 1000);
   const remembered = new Map<string, number>();
   const lookups = new Map<string, Promise<string | null>>();
@@ -427,6 +453,13 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
       const seen = `${keyId}:${requestId}`;
       if (remembered.has(seen)) return refuse(403, 'lan_replayed', 'This request was already received');
       if (remembered.size >= MAX_REMEMBERED) return refuse(503, 'lan_busy', 'The warehouse network listener is busy');
+      // The time goes into the store before the request is passed on (at most one write a second: times are whole seconds).
+      if (store && seconds > mark) {
+        try { keep(seconds); } catch (error) {
+          deps.log(`lan-signer: the replay mark could not be stored (${error instanceof Error ? error.name : 'error'})`);
+          return refuse(503, 'lan_state', 'The warehouse network listener cannot record the request');
+        }
+      }
       remembered.set(seen, now + REMEMBER_MS);
       // A token of another session must not ride on this session's signature.
       const authorization = req.headers.get('authorization');
@@ -457,6 +490,13 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
       if (req.method === 'GET' && new URL(req.url).pathname === '/__health') {
         try {
           await fetchKey(NIL_UUID);
+          // And that the replay mark can be stored: the clock's time is written, so the next start goes on from at least here.
+          if (store) {
+            try { keep(Math.max(mark, Math.floor(clock() / 1000))); } catch (error) {
+              deps.log(`lan-signer: health check: the replay mark could not be stored (${error instanceof Error ? error.name : 'error'})`);
+              return new Response('replay mark not stored\n', { status: 503, headers: { 'content-type': 'text/plain' } });
+            }
+          }
           return new Response('ok\n', { status: 200, headers: { 'content-type': 'text/plain' } });
         } catch (error) {
           deps.log(`lan-signer: health check: key lookup failed (${error instanceof Error ? error.message : 'error'})`);
