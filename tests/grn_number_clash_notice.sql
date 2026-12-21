@@ -175,7 +175,7 @@ SELECT pg_temp.gc_assert(a->>'success' = 'false' AND a->>'reason' = 'NUMBER_TAKE
     AND (a->>'refused_at')::timestamptz = now() AND (a->>'first_refused_at')::timestamptz = now()
     AND a#>>'{holder,grn_id}' = :'holder_id' AND a#>>'{holder,gr_no}' = 'A0236'
     AND (a#>>'{holder,date}')::timestamptz = '2026-04-01T12:00:00Z' AND a#>>'{holder,customer_name}' = 'Clash Customer A'
-    AND NOT a ? 'idempotent', 'S3: the answer names the notice and the GRN that holds the number: ' || a)
+    AND NOT (a ? 'idempotent'), 'S3: the answer names the notice and the GRN that holds the number: ' || a::text)
   FROM (SELECT :'s3'::jsonb AS a) x;
 SELECT pg_temp.gc_assert((SELECT refused_number = 'A0236' AND holder_grn_id = :'holder_id'::uuid AND holder_customer_id = :'ca'::uuid
     AND holder_customer_name = 'Clash Customer A' AND recorded_by = :'staff_profile'::uuid AND customer_id = :'cb'::uuid
@@ -230,15 +230,15 @@ SELECT pg_temp.gc_assert(pg_temp.gc_keys(r) = 'customer_id,customer_name,device_
     AND r#>>'{holder,grn_id}' = :'holder_id' AND r#>>'{holder,gr_no}' = 'A0236' AND r#>>'{holder,customer_name}' = 'Clash Customer A'
     AND r#>>'{recorded_by,id}' = :'staff_profile' AND r#>>'{recorded_by,name}' = 'Clash Staff' AND r->>'customer_id' = :'cb'
     AND r->>'customer_name' = 'Clash Customer B' AND (r->>'recorded_at')::timestamptz = now() AND r->'saved' = 'null'::jsonb,
-  'S6: the draft''s row carries the latest refusal and the first refusal''s date: ' || r)
+  'S6: the draft''s row carries the latest refusal and the first refusal''s date: ' || r::text)
   FROM (SELECT :'s6'::jsonb#>'{rows,1}' AS r) x;
 SELECT pg_temp.gc_assert(pg_temp.gc_list(:'supervisor_claims'::jsonb) = :'s6'::jsonb, 'S6: a supervisor reads the same list');
 SELECT pg_temp.gc_assert(a->>'state' = '42501' AND a->>'raised' = 'Staff access required', 'S6: ' || label || ' is refused: ' || a)
   FROM (VALUES ('staff', pg_temp.gc_list(:'staff_claims'::jsonb)), ('a customer account', pg_temp.gc_list(:'customer_claims'::jsonb))) v(label, a);
 -- Pages and their limits.
-SELECT pg_temp.gc_assert((p->>'total')::int = 2 AND jsonb_array_length(p->'rows') = 1 AND p#>>'{rows,0,id}' = :'n1', 'S6: offset 1, limit 1 is the second draft: ' || p)
+SELECT pg_temp.gc_assert((p->>'total')::int = 2 AND jsonb_array_length(p->'rows') = 1 AND p#>>'{rows,0,id}' = :'n1', 'S6: offset 1, limit 1 is the second draft: ' || p::text)
   FROM (SELECT pg_temp.gc_list(:'admin_claims'::jsonb, '1, 1') AS p) x;
-SELECT pg_temp.gc_assert(jsonb_array_length(p->'rows') = 1 AND p#>>'{rows,0,id}' = :'nsup', 'S6: a limit below 1 is 1 and an offset below 0 is 0: ' || p)
+SELECT pg_temp.gc_assert(jsonb_array_length(p->'rows') = 1 AND p#>>'{rows,0,id}' = :'nsup', 'S6: a limit below 1 is 1 and an offset below 0 is 0: ' || p::text)
   FROM (SELECT pg_temp.gc_list(:'admin_claims'::jsonb, '0, -5') AS p) x;
 SAVEPOINT bulk;
 INSERT INTO public.grn_number_clash_notices(request_key, request_digest, refused_number, recorded_by)
@@ -250,10 +250,10 @@ ROLLBACK TO SAVEPOINT bulk;
 SAVEPOINT age;
 UPDATE public.grn_number_clash_notices SET refused_at = now() - interval '14 days' WHERE id = :'n1'::uuid;
 SELECT pg_temp.gc_assert((p->>'total')::int = 1 AND jsonb_array_length(p->'rows') = 1 AND p#>>'{rows,0,id}' = :'nsup',
-    'S6: a draft first refused 14 days ago leaves the list: ' || p)
+    'S6: a draft first refused 14 days ago leaves the list: ' || p::text)
   FROM (SELECT pg_temp.gc_list(:'admin_claims'::jsonb) AS p) x;
 UPDATE public.grn_number_clash_notices SET refused_at = now() - interval '14 days' + interval '1 second' WHERE id = :'n1'::uuid;
-SELECT pg_temp.gc_assert((p->>'total')::int = 2 AND jsonb_array_length(p->'rows') = 2, 'S6: one second younger than 14 days is still listed: ' || p)
+SELECT pg_temp.gc_assert((p->>'total')::int = 2 AND jsonb_array_length(p->'rows') = 2, 'S6: one second younger than 14 days is still listed: ' || p::text)
   FROM (SELECT pg_temp.gc_list(:'admin_claims'::jsonb) AS p) x;
 ROLLBACK TO SAVEPOINT age;
 SELECT pg_temp.gc_assert(pg_temp.gc_notices() = 4, 'S6: reading never deletes a notice');
@@ -268,7 +268,7 @@ SELECT pg_temp.gc_assert((SELECT bool_and(saved_grn_id = :'d1_id'::uuid AND save
   AND (SELECT saved_at IS NULL FROM public.grn_number_clash_notices WHERE id = :'nsup'::uuid),
   'S7: the named notice and the draft''s first notice record the saved GRN, another draft does not');
 SELECT pg_temp.gc_assert(r#>>'{saved,grn_id}' = :'d1_id' AND r#>>'{saved,gr_no}' = 'A0240' AND (r#>>'{saved,at}')::timestamptz = now()
-    AND r->>'number' = 'A0236', 'S7: the administrator''s row shows the number it was saved under: ' || r)
+    AND r->>'number' = 'A0236', 'S7: the administrator''s row shows the number it was saved under: ' || r::text)
   FROM (SELECT pg_temp.gc_list(:'admin_claims'::jsonb)#>'{rows,1}' AS r) x;
 -- A second save that names the same draft does not rewrite what it was saved as.
 SELECT pg_temp.gc_save(:'staff_claims'::jsonb, 'A0241', :'cb'::uuid, 'gc-d1b', false, 'gc-k1', NULL) AS s7b \gset
@@ -292,7 +292,7 @@ SELECT pg_temp.gc_counts() AS s8c \gset
 SELECT pg_temp.gc_save(:'staff_claims'::jsonb, 'A0236', :'cb'::uuid, 'gc-k1') AS s8 \gset
 SELECT pg_temp.gc_assert(a->>'success' = 'false' AND a->>'reason' = 'NUMBER_TAKEN' AND a->>'notice_id' = :'n1' AND a->'idempotent' = 'true'::jsonb
     AND a#>'{holder,grn_id}' = 'null'::jsonb AND a#>>'{holder,gr_no}' = 'A0236' AND a#>>'{holder,customer_name}' = 'Clash Customer A',
-  'S8: the refused request is not saved by sending it again: ' || a)
+  'S8: the refused request is not saved by sending it again: ' || a::text)
   FROM (SELECT :'s8'::jsonb AS a) x;
 SELECT pg_temp.gc_assert(pg_temp.gc_counts() = :'s8c' AND pg_temp.gc_notices() = 4, 'S8: and nothing is written');
 SELECT pg_temp.gc_save(:'staff_claims'::jsonb, 'A0236', :'cb'::uuid, 'gc-d4', true, 'gc-k1') AS s8n \gset
@@ -351,7 +351,7 @@ SELECT pg_temp.gc_assert(:'st'::jsonb->'dispatch' = '{"server_issues": true}'::j
     AND pg_temp.gc_keys(:'st'::jsonb) = 'dispatch,grn,invoice',
   'S12: of dispatch and invoice numbering staff receive only whether the server issues the number: ' || :'st');
 SELECT pg_temp.gc_assert(a = :'ad'::jsonb AND a->'grn' ?& ARRAY['updated_at', 'updated_by', 'first_letter']
-    AND a->'dispatch' ?& ARRAY['prefix', 'width', 'start', 'updated_at'], 'S12: administrators and supervisors receive every rule: ' || a)
+    AND a->'dispatch' ?& ARRAY['prefix', 'width', 'start', 'updated_at'], 'S12: administrators and supervisors receive every rule: ' || a::text)
   FROM (SELECT :'su'::jsonb AS a) x;
 SELECT pg_temp.gc_assert(NOT EXISTS (SELECT 1 FROM warehouse_sync.settings_rows('customer') r WHERE r.id = 'numbering'),
   'S12: a customer account receives no numbering');
