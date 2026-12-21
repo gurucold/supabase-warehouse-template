@@ -328,7 +328,9 @@ if [[ -n "$LOCAL_ONLY" ]]; then
     bash "$ROOT/scripts/lan.sh" start
   fi
 else
-  bash "$ROOT/scripts/lan.sh" start || echo 'Warning: the LAN fallback was not started (message above). The public services are up.' >&2
+  # On by default (WH-700), on a new install and at every upgrade, unless the operator turned it off or the host is Windows (WSL2); started
+  # when it is on. A fault is a warning.
+  bash "$ROOT/scripts/lan.sh" default || echo 'Warning: the LAN fallback was not started (message above). The public services are up.' >&2
 fi
 # Optional services (printing, sensors, pooler) are not part of that start; the LAN fallback was started by lan.sh above.
 # Replace the running ones whose image or configuration changed.

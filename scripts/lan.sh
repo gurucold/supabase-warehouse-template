@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The LAN fallback (Compose profile `lan`, service gateway-lan): a second, plain-http nginx listener on the host's own private
-# address, which the app uses only when the public address fails (an internet outage). It is off by default: an installation that
-# never turns it on has no gateway-lan container and publishes nothing but the loopback gateway port.
+# address, which the app uses only when the public address fails (an internet outage). It is on by default (WH-700): setup and upgrade
+# turn it on (`default` below) unless the operator turned it off with `lan.sh off` or the host is Windows (WSL2); a fault only warns.
 # The fallback needs no certificate, no DNS record and no port forwarding (a DHCP reservation for the host is advised). Read
 # docs/OPERATOR_INSTALL.md, "LAN fallback", first: while the fallback is in use, tokens cross the Wi-Fi unencrypted (still true: every
 # request and answer is signed with the session's warehouse network key, so nothing can be changed on the way, but everything can be
@@ -21,23 +21,28 @@
 #                                   firewall (nothing to add on an ordinary host). Safe to repeat; run it again when the router gives
 #                                   the host another address. A rerun that fails puts the earlier settings back and starts the
 #                                   service with them again.
-#   bash scripts/lan.sh off         Turns it off: removes the service and the variables. Phones that saved the address stop
-#                                   using it (they keep working over the internet).
+#   bash scripts/lan.sh off         Turns it off: removes the service and the variables, and records LAN_OPERATOR_OFF=true in
+#                                   compose.env so that setup and upgrade keep it off (only `on` clears it). Phones that saved the
+#                                   address stop using it (they keep working over the internet).
 #   bash scripts/lan.sh status      Prints the address for the app, whether the host still has it, and the container state.
 #   bash scripts/lan.sh start       For start.sh, setup.sh and restore.sh, which start everything else without gateway-lan (the
 #                                   fallback must never stop them): starts the service when compose.env turns the fallback on and the
 #                                   host has the address. It always exits 0; a fault is a warning.
+#   bash scripts/lan.sh default     For setup.sh (a new install and every upgrade): `start` when the fallback is on; `on auto` when
+#                                   nobody chose (scripts/lan-common.mjs, lanChoice, tells "never on" from "turned off" in a
+#                                   compose.env of an older version); nothing, with the reason, when the operator turned it off or the
+#                                   host is Windows (WSL2). It always exits 0; a fault is a warning.
 # Takes the operator lock (inherited when another operator command runs it). `on` needs the stack running (bash start.sh).
 set -euo pipefail
 umask 077
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-usage() { echo 'Usage: bash scripts/lan.sh on [<address>|auto] [--cidr <range>] [--port <n>] | off | status | start' >&2; exit 1; }
+usage() { echo 'Usage: bash scripts/lan.sh on [<address>|auto] [--cidr <range>] [--port <n>] | off | status | start | default' >&2; exit 1; }
 (($# >= 1)) || usage
 command="$1"
 shift
 case "$command" in
   on) ;;
-  off|status|start) (($# == 0)) || usage ;;
+  off|status|start|default) (($# == 0)) || usage ;;
   *) usage ;;
 esac
 # shellcheck source=scripts/operator-lock.sh
@@ -112,6 +117,24 @@ case "$command" in
       node "$ROOT/scripts/service-diagnostics.mjs" lan-signer || true
       echo 'Warning: the LAN fallback (the gateway-lan service) did not start or did not become healthy (message above). The public services are not affected. Check: bash scripts/lan.sh status, then node scripts/doctor.mjs --lan' >&2
     fi
+    exit 0
+    ;;
+  default)
+    # Called by setup.sh after its `up --wait` of everything else (a new install, and every upgrade, which reruns setup). Never fails.
+    action="$(node "$ROOT/scripts/lan.mjs" default "$live" || true)"
+    case "$action" in
+      start) bash "$ROOT/scripts/lan.sh" start ;;
+      on)
+        if bash "$ROOT/scripts/lan.sh" on auto; then
+          origin="$(node "$ROOT/scripts/lan.mjs" status "$live" | sed -n 's/^LAN address for the app: //p' | head -n 1)"
+          echo "The LAN fallback was turned on by default: phones use ${origin:-the address above} on the warehouse Wi-Fi when the internet fails; while they do, what they send can be read on the Wi-Fi (signed, not encrypted). To turn it off: bash scripts/lan.sh off"
+        else
+          echo 'Warning: the LAN fallback could not be turned on by default, or a check after it failed (message above). The public services are not affected; setup tries again at the next upgrade. To try now: bash scripts/lan.sh on auto' >&2
+        fi
+        ;;
+      keep) ;;
+      *) echo 'Warning: the LAN fallback was left as it is: its configuration could not be read (message above). The public services are not affected.' >&2 ;;
+    esac
     exit 0
     ;;
   off)

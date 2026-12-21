@@ -6,6 +6,8 @@
 //   node scripts/lan.mjs status ENV [CONTAINER_STATE]       prints whether the fallback is on and the address for the app
 //   node scripts/lan.mjs announce ENV                       the lines `on` ends with (address, firewall, reservation)
 //   node scripts/lan.mjs guard ENV                          prints COMPOSE_PROFILES=<list> when the LAN address is gone or not private
+//   node scripts/lan.mjs default ENV                        what setup and upgrade do (WH-700): prints `on`, `start` or `keep`, and the
+//                                                           reason for `keep` on stderr
 //
 // The fallback is a second nginx listener on plain http on the host's own private address (docs/OPERATOR_INSTALL.md, "LAN
 // fallback"). Everything it needs to know about the host's interfaces comes from lan-common.mjs.
@@ -16,8 +18,10 @@ import { isMain } from './is-main.mjs';
 import { probe, projectPublishesPort, readEnv } from './doctor-common.mjs';
 import {
   LAN_DEFAULT_PORT, autoInterface, cidrSize, cidrsOverlap, describeAddresses, firewallNote, hostHasAddress, inCidr, isPrivateIPv4, lanAddressLine,
-  lanAddressValue, lanCidrValue, lanOffText, lanOnText, lanOrigin, lanPortValue, lanSettings, probeLanKeys, probeLanSigner, profileList, readHostInterfaces,
+  lanAddressValue, lanChoice, lanCidrValue, lanOnText, lanOperatorOffText, lanOrigin, lanPortValue, lanSettings, probeLanKeys, probeLanSigner, profileList,
+  readHostInterfaces,
 } from './lan-common.mjs';
+import { isWslHost } from './wsl-host.mjs';
 
 // ---------------------------------------------------------------- turning it on
 // Whether address:port is free on this host (a connect-free test: try to bind it). Only "in use" and "not allowed" count as taken;
@@ -104,6 +108,21 @@ export const announceLines = env => {
     'Reserve this address for the host in the router (DHCP reservation). If it changes, run bash scripts/lan.sh on auto again and let the phones connect once over the internet to learn the new address.',
   ];
 };
+
+// ---------------------------------------------------------------- on by default (WH-700)
+// What setup and upgrade do with the fallback (scripts/lan.sh default). Returns { action, reason }: 'start' when it is on (start it as
+// before); 'on' when nobody chose (turn it on); 'keep' with the reason when it stays off: the operator turned it off, or the host is
+// Windows (WSL2), where the address the server has is one no phone on the warehouse Wi-Fi reaches (under the default NAT networking; the
+// mirrored mode cannot be told apart reliably, so every WSL host is left out). An address switched on by hand on WSL stays on ('start').
+export const LAN_OFF_KEPT = 'The LAN fallback stays off: it was turned off on this server. To turn it on: bash scripts/lan.sh on auto';
+export const LAN_WSL_LEFT_OFF = 'The LAN fallback is not turned on: this server runs in Windows (WSL2), where phones on the warehouse Wi-Fi cannot reach the address it has. Working without internet needs a Linux server (docs/OPERATOR_INSTALL.md).';
+export function defaultAction(text, { wsl = false } = {}) {
+  const choice = lanChoice(text);
+  if (choice === 'on') return { action: 'start' };
+  if (choice === 'off') return { action: 'keep', reason: LAN_OFF_KEPT };
+  if (wsl) return { action: 'keep', reason: LAN_WSL_LEFT_OFF };
+  return { action: 'on' };
+}
 
 // ---------------------------------------------------------------- the guard of scripts/compose.sh
 // COMPOSE_PROFILES=lan in compose.env makes every `compose up` start the gateway-lan service, which publishes LAN_BIND_IP. Two things
@@ -237,7 +256,8 @@ const USAGE = `Usage: node scripts/lan.mjs stage ENV STAGED on [<address>|auto] 
        node scripts/lan.mjs stage ENV STAGED off
        node scripts/lan.mjs status ENV [CONTAINER_STATE]
        node scripts/lan.mjs announce ENV
-       node scripts/lan.mjs guard ENV`;
+       node scripts/lan.mjs guard ENV
+       node scripts/lan.mjs default ENV`;
 
 if (isMain(import.meta.url)) {
   try {
@@ -251,7 +271,7 @@ if (isMain(import.meta.url)) {
       console.log(`LAN fallback: ${plan.ip}:${plan.port} on ${plan.interface}, allowing ${plan.cidr}`);
     } else if (command === 'stage' && rest.length === 3 && rest[2] === 'off') {
       const path = envFile(rest[0]);
-      stageLanEnv(path, rest[1], lanOffText(readFileSync(path, 'utf8'), readEnv(path)));
+      stageLanEnv(path, rest[1], lanOperatorOffText(readFileSync(path, 'utf8'), readEnv(path)));
     } else if (command === 'status' && rest.length >= 1 && rest.length <= 2) {
       console.log(statusLines(readEnv(envFile(rest[0])), { container: rest[1] ?? '' }).join('\n'));
     } else if (command === 'announce' && rest.length === 1) {
@@ -263,6 +283,10 @@ if (isMain(import.meta.url)) {
         console.error(`LAN fallback: ${decision.reason}`);
         console.log(`COMPOSE_PROFILES=${decision.profiles}`);
       }
+    } else if (command === 'default' && rest.length === 1) {
+      const decision = defaultAction(readFileSync(envFile(rest[0]), 'utf8'), { wsl: isWslHost(process.env, file => readFileSync(file, 'utf8')) });
+      if (decision.reason) console.error(decision.reason);
+      console.log(decision.action);
     } else throw new Error(USAGE);
   } catch (error) { console.error(`LAN: ${error.message}`); process.exitCode = 1; }
 }
