@@ -492,6 +492,20 @@ if refused=$(plan_of "$ROOT" | seed_psql seed_clash 2>&1); then echo 'A database
 mig_psql -c 'DROP DATABASE seed_clash WITH (FORCE)' >/dev/null
 echo 'The seed loads with its counts; with clashing names the plan refuses at migration 117 and changes nothing.'
 
+# WH-693 (topic "grn_number_clash_notice"): phones that already hold a copy receive the staff's new GRN numbering rule only through the
+# change feed, so applying the migration logs one change of the 'numbering' setting (an upsert), and nothing else.
+clash_migration=$(cd "$ROOT/migrations" && ls -1 *_grn_number_clash_notice.sql)
+before_clash=$(cd "$ROOT/migrations" && ls -1 *.sql | LC_ALL=C sort | awk '/_grn_number_clash_notice\.sql$/ { exit } { last = $0 } END { print last }')
+[[ -n "$clash_migration" && -n "$before_clash" ]] || { echo 'The grn_number_clash_notice migration was not found.' >&2; exit 1; }
+make_probe clash_probe "$before_clash"
+mig_psql -d clash_probe -c 'DELETE FROM warehouse_sync.change_log' >/dev/null
+applied_clash=$(plan_through "$clash_migration" | mig_psql -d clash_probe 2>&1) || { echo "$applied_clash" | tail -n 20 >&2; echo "$clash_migration does not apply." >&2; exit 1; }
+[[ "$applied_clash" == *"Applying: $clash_migration"* ]] || { echo "The probe database did not apply $clash_migration: $applied_clash" >&2; exit 1; }
+clash_log=$(mig_psql -d clash_probe -At -c "SELECT string_agg(concat_ws('|', tbl, row_key, op), ',') FROM warehouse_sync.change_log")
+[[ "$clash_log" == 'settings|numbering|U' ]] || { echo "$clash_migration did not log exactly one upsert of the numbering setting for existing copies: ${clash_log:-nothing}" >&2; exit 1; }
+mig_psql -c 'DROP DATABASE clash_probe WITH (FORCE)' >/dev/null
+echo "$clash_migration sends the numbering setting to the copies that exist."
+
 # WH-550: topic migrations resolve to a single file and rerun idempotently (no error, byte-for-byte identical definitions and grants).
 resolve_one_migration() {
   local matches=("$ROOT"/migrations/*_"$1".sql)
@@ -627,6 +641,7 @@ test_files=(
   "$ROOT/tests/accountant_pack.sql"
   "$ROOT/tests/offline_number_issued_161.sql" "$ROOT/tests/offline_recorded_time_161.sql"
   "$ROOT/tests/offline_request_id_161.sql" "$ROOT/tests/offline_refusal_codes_161.sql"
+  "$ROOT/tests/grn_number_clash_notice.sql"
   "$ROOT/tests/held_items_hand_over_304.sql" "$ROOT/tests/held_items_reads_decide_304.sql" "$ROOT/tests/held_items_photos_304.sql"
   "$ROOT/tests/grn_missing_photos_385.sql" "$ROOT/tests/import_quiet_log_386.sql" "$ROOT/tests/session_device_name_411.sql" "$ROOT/tests/own_sessions_list_432.sql"
   "$ROOT/tests/orders_list_waiting_440.sql" "$ROOT/tests/dispatch_recent_vehicles_444.sql"

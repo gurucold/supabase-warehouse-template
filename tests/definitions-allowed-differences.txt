@@ -59,12 +59,13 @@ B ^function\|public\.get_invoice_data\(
 # collapse runs of white space inside a vehicle number to one space; update_grn and update_dispatch_smart store a blank vehicle that is sent (NULL when omitted keeps it).
 # All four are listed above for their earlier changes; the reason is the same entry.
 
-# WH-161, WH-302 and WH-373 (2026-11-27, definition files, no new entry): save_grn (20 arguments: p_issue_number, p_recorded_at; answers
+# WH-161, WH-302 and WH-373 (2026-11-27, definition files, no new entry): save_grn (p_issue_number, p_recorded_at; answers
 # CUSTOMER_INACTIVE instead of raising), create_dispatch_with_stock_check_internal (offline send: request key, recorded time, number at
 # save, refusal codes), update_grn and the invoice reads change in their definition files, and authorize_rpc knows set_lot_rack_and_mark.
 # All are listed above for earlier changes; the reason is the same entry, so no line is added (a line that matches nothing fails the run).
-# Grants: migrations 227 and 228 drop and re-create save_grn with REVOKE ALL and leave the grant to definitions/save_grn.sql (a numbered
-# migration above 126 may not change a function that has a definition file), so only side B grants the 20-argument save_grn.
+# Grants: migrations 227, 228 and 287 drop and re-create save_grn with REVOKE ALL and leave the grant to definitions/save_grn.sql (a
+# numbered migration above 126 may not change a function that has a definition file), so only side B grants save_grn (23 arguments
+# since migration 287).
 B ^acl\|function\|public\.save_grn\(
 
 # WH-54 (2026-12-13, definition file): get_sensor_polling_data computes earliest_reading_at across both 24-month sensor_hourly and
