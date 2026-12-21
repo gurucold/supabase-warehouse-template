@@ -20,6 +20,8 @@
 --     Patched with migration 191's pg_temp.patch_function, dropped right after.
 --  5. public.get_grn_number_clashes(p_limit, p_offset): the notices for administrators and supervisors (one row per draft, first
 --     refused less than 14 days ago), read only.
+--  6. warehouse_sync.settings_rows: staff receive the GRN numbering rule (not dispatch or invoice), and one feed entry brings the changed
+--     'numbering' row to copies that exist (feed format stays 8).
 -- No role is created, altered or dropped.
 
 -- ===== 1. the table =====
@@ -208,5 +210,44 @@ REVOKE ALL ON FUNCTION public.get_grn_number_clashes(integer, integer) FROM PUBL
 GRANT EXECUTE ON FUNCTION public.get_grn_number_clashes(integer, integer) TO authenticated, service_role;
 COMMENT ON FUNCTION public.get_grn_number_clashes(integer, integer) IS
   'WH-693: GRN number clash notices (administrators and supervisors, read only): one row per draft refused for its number less than 14 days ago, newest first, with the latest refused number, holder and saved GRN; {success, rows, total}.';
+
+-- ===== 6. staff phones receive the GRN numbering rule =====
+-- The 'numbering' settings row of the sync feed (migrations 209 and 220 left this text). For staff the GRN entry is now the rule
+-- document_number_suggestion reads (scheme, prefix, width, start, first_letter, per_letter, check) with fy_reset and server_issues, so a
+-- staff phone with no connection can show the next GRN number (Product, Q1 of WH-693; replaces "Product, Q2" of migration 209 for the
+-- GRN rule only). Staff still receive of the dispatch and invoice numbering only server_issues, and never updated_at or updated_by.
+-- Nothing changes what any role may set: set_document_numbering stays as it was. Administrators and supervisors receive what they did.
+CREATE OR REPLACE FUNCTION warehouse_sync.settings_rows(p_role text) RETURNS TABLE(id text, body jsonb)
+ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp
+AS $$
+  SELECT 'charging_rule', warehouse_security.charging_rule_json(r)
+           || jsonb_build_object('invoice_as_goods_leave', r.invoice_as_goods_leave, 'updated_at', r.updated_at, 'updated_by', r.updated_by)
+    FROM warehouse_security.charging_rule r WHERE r.id AND p_role = 'admin'
+  UNION ALL
+  SELECT 'numbering', jsonb_object_agg(n.document_type, CASE WHEN p_role IN ('admin', 'supervisor')
+           THEN warehouse_security.document_rule_json(n) || jsonb_build_object('fy_reset', n.fy_reset, 'server_issues', n.scheme <> 'free',
+                  'updated_at', n.updated_at, 'updated_by', n.updated_by)
+           WHEN n.document_type = 'grn'
+           THEN warehouse_security.document_rule_json(n) || jsonb_build_object('fy_reset', n.fy_reset, 'server_issues', n.scheme <> 'free')
+           ELSE jsonb_build_object('server_issues', n.scheme <> 'free') END)
+    FROM warehouse_security.document_numbering n WHERE p_role IN ('admin', 'supervisor', 'staff') HAVING count(*) > 0
+  UNION ALL
+  SELECT 'rack_presets', warehouse_security.rack_presets_json() WHERE p_role IN ('admin', 'supervisor', 'staff')
+  UNION ALL
+  SELECT 'gst_details', jsonb_build_object('data', warehouse_security.gst_settings()
+           || jsonb_build_object('saved_by_name', (SELECT p.name FROM public.user_profiles p
+                                                    WHERE p.id::text = warehouse_security.gst_settings()->>'saved_by'),
+                                 'states', (SELECT jsonb_agg(jsonb_build_object('code', s.code, 'name', s.name) ORDER BY s.name)
+                                              FROM warehouse_security.gst_state_list() s)))
+    WHERE p_role = 'admin'
+  UNION ALL
+  SELECT 'bills_allowed', jsonb_build_object('allowed', warehouse_security.bills_allowed()) WHERE p_role IN ('admin', 'supervisor', 'staff')
+$$;
+ALTER FUNCTION warehouse_sync.settings_rows(text) OWNER TO supabase_admin;
+REVOKE ALL ON FUNCTION warehouse_sync.settings_rows(text) FROM PUBLIC, anon, authenticated, service_role;
+
+-- Copies that exist receive the changed row: one change of the 'numbering' setting in the feed, as a change of a rule logs it
+-- (log_change, document_numbering). The payload only gains keys for staff, so the feed format stays 8 and no phone reloads everything.
+SELECT warehouse_sync.log_entry('settings', 'numbering', 'U', NULL, NULL, NULL, NULL);
 
 NOTIFY pgrst, 'reload schema';
