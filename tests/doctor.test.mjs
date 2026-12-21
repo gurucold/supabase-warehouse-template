@@ -626,7 +626,12 @@ test('doctor LAN report: nothing while off; the address line while it works; the
 test('doctor --lan: the address and a closing line when it works; an error naming each failure when it does not; a hint while it is off', async () => {
   const scratch = mkdtempSync(join(tmpdir(), 'doctor-lan-'));
   const saved = process.env.WAREHOUSE_STATE_DIR;
+  // lanDoctor reads this process's environment: the machine is a plain Linux server, whatever this host is (a CI runner is a cloud VM).
+  const savedHost = { WAREHOUSE_SYS_DIR: process.env.WAREHOUSE_SYS_DIR, WAREHOUSE_OSRELEASE_FILE: process.env.WAREHOUSE_OSRELEASE_FILE };
   try {
+    writeFileSync(join(scratch, 'osrelease'), '6.8.0-40-generic\n');
+    process.env.WAREHOUSE_OSRELEASE_FILE = join(scratch, 'osrelease');
+    process.env.WAREHOUSE_SYS_DIR = join(scratch, 'sys');
     const state = join(scratch, 'state');
     const provider = join(scratch, 'provider.env');
     writeFileSync(provider, 'SMS_PROVIDER=msg91\nMSG91_AUTH_KEY=isolated-no-delivery-key\nMSG91_TEMPLATE_ID=000000000000000000000001\nMSG91_PE_ID=1\nMSG91_SENDER_ID=CHECK\n', { mode: 0o600 });
@@ -637,6 +642,13 @@ test('doctor --lan: the address and a closing line when it works; an error namin
     assert.match(await lanDoctor(lanOptions()), /^The LAN fallback is off \(LAN_ENABLED is not true in config\/compose\.env\)\. Turn it on with: bash scripts\/lan\.sh on auto$/);
     const envPath = join(state, 'config/compose.env');
     const base = readFileSync(envPath, 'utf8');
+    // Off on a rented cloud machine: the same reason and command as `lan.sh status`; the operator's own off is said first.
+    mkdirSync(join(scratch, 'sys/class/dmi/id'), { recursive: true });
+    writeFileSync(join(scratch, 'sys/class/dmi/id/sys_vendor'), 'Hetzner\n');
+    assert.match(await lanDoctor(lanOptions()), /^The LAN fallback is off \(LAN_ENABLED is not true in config\/compose\.env\)\. The LAN fallback is not turned on: this server looks like a rented Hetzner machine \(sys_vendor "Hetzner"\).*bash scripts\/lan\.sh on <its address on that network> \(or on auto\)$/);
+    writeFileSync(envPath, `${base.replace(/^LAN_ENABLED=.*$/m, 'LAN_ENABLED=false')}LAN_OPERATOR_OFF=true\n`, { mode: 0o600 });
+    assert.match(await lanDoctor(lanOptions()), /^The LAN fallback is off: it was turned off on this server \(bash scripts\/lan\.sh off\)/);
+    rmSync(join(scratch, 'sys'), { recursive: true });
     writeFileSync(envPath, `${base.replace(/^LAN_ENABLED=.*$/m, 'LAN_ENABLED=true').replace(/^LAN_BIND_IP=.*$/m, 'LAN_BIND_IP=192.168.1.52').replace(/^LAN_CIDR=.*$/m, 'LAN_CIDR=192.168.1.0/24')}COMPOSE_PROFILES=lan\n`, { mode: 0o600 });
     assert.equal(await lanDoctor(lanOptions({ fetchImpl: async () => answer })), 'LAN address for the app: http://192.168.1.52:8080\nThe LAN fallback answers from this host as this installation.');
     // The instance id of the manifest is the one compared.
@@ -644,6 +656,7 @@ test('doctor --lan: the address and a closing line when it works; an error namin
     await assert.rejects(lanDoctor(lanOptions({ interfaces: [], fetchImpl: async () => answer })), /LAN fallback: LAN_BIND_IP 192\.168\.1\.52 is not an address of this host/);
   } finally {
     if (saved === undefined) delete process.env.WAREHOUSE_STATE_DIR; else process.env.WAREHOUSE_STATE_DIR = saved;
+    for (const [name, value] of Object.entries(savedHost)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
     rmSync(scratch, { recursive: true, force: true });
   }
 });

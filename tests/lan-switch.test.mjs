@@ -14,7 +14,7 @@ import {
   lanAddressValue, lanCidrValue, lanChoice, lanOffText, lanOnText, lanOperatorOffText, lanPortValue, normalizeCidr, parseIPv4, probeLanKeys, probeLanSigner,
 } from '../scripts/lan-common.mjs';
 import {
-  LAN_OFF_KEPT, LAN_WSL_LEFT_OFF, addressFree, announceLines, defaultAction, dockerSourceWarnings, followPlan, guardProfiles, lanChecks, lanPublishers, planOn,
+  LAN_OFF_KEPT, LAN_WSL_LEFT_OFF, addressFree, announceLines, defaultAction, lanCloudLeftOff,dockerSourceWarnings, followPlan, guardProfiles, lanChecks, lanPublishers, planOn,
   smallRangeWarning, statusLines,
 } from '../scripts/lan.mjs';
 import { checkerWarnings, lanDefaultFailedWarning } from '../scripts/doctor.mjs';
@@ -431,7 +431,11 @@ function fixture({ env } = {}) {
     FAKE_PORTS: '127.0.0.1:18000->8000/tcp', FAKE_LAN_PORTS: '192.168.77.5:8080->8080/tcp', NODE_OPTIONS: `--import=${join(scratch, 'fetch-stub.mjs')}`,
   };
   delete base.COMPOSE_PROFILES;
-  const lan = (args, extra = {}) => spawnSync('bash', [join(root, 'scripts/lan.sh'), ...args], { encoding: 'utf8', env: { ...base, ...extra }, timeout: 60000 });
+  // The machine under test is a plain Linux server on the premises, whatever this host is (a CI runner is a cloud VM).
+  writeFileSync(join(scratch, 'osrelease-plain'), '6.8.0-40-generic\n');
+  base.WAREHOUSE_OSRELEASE_FILE = join(scratch, 'osrelease-plain');
+  base.WAREHOUSE_SYS_DIR = join(scratch, 'sys');
+  const lan =(args, extra = {}) => spawnSync('bash', [join(root, 'scripts/lan.sh'), ...args], { encoding: 'utf8', env: { ...base, ...extra }, timeout: 60000 });
   const compose = (args, extra = {}) => spawnSync('bash', [join(root, 'scripts/compose.sh'), ...args], { encoding: 'utf8', env: { ...base, ...extra }, timeout: 60000 });
   return { scratch, state, envPath, lan, compose, env: () => readFileSync(envPath, 'utf8'), calls: () => readFileSync(log, 'utf8'), profiles: () => readFileSync(envLog, 'utf8').replace(/\n$/, '').split('\n'), fetched: () => readFileSync(fetchLog, 'utf8').trim() };
 }
@@ -891,6 +895,39 @@ test('lan.sh default on Windows (WSL2) leaves it off with the reason and starts 
     assert.equal(run.stderr.trim(), LAN_WSL_LEFT_OFF);
     assert.equal(f.calls(), '');
     assert.equal(existsSync(failedFile(f)), false, 'left out on purpose, not a failure');
+  } finally { clean(f); }
+});
+
+test('lan.sh default on a rented cloud machine leaves it off and says why and how to turn it on; on still works and stays', () => {
+  const cloud = { provider: 'Amazon EC2', signal: 'sys_vendor "Amazon EC2"' };
+  const reason = lanCloudLeftOff(cloud);
+  assert.match(reason, /not turned on: this server looks like a rented Amazon EC2 machine \(sys_vendor "Amazon EC2"\).*turn it on with: bash scripts\/lan\.sh on <its address on that network>/);
+  const never = `${TEMPLATE_LINE}\n`;
+  assert.deepEqual(defaultAction(never, { cloud }), { action: 'keep', reason });
+  assert.deepEqual(defaultAction('LAN_ENABLED=false\n', { cloud }), { action: 'keep', reason: LAN_OFF_KEPT });
+  assert.deepEqual(defaultAction('LAN_ENABLED=true\n', { cloud }), { action: 'start' });
+  const f = fixture();
+  try {
+    mkdirSync(join(f.scratch, 'sys/class/dmi/id'), { recursive: true });
+    writeFileSync(join(f.scratch, 'sys/class/dmi/id/sys_vendor'), 'Amazon EC2\n');
+    const before = f.env();
+    const run = f.lan(['default']);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stderr.trim(), reason);
+    assert.equal(f.env(), before);
+    assert.equal(f.calls(), '', 'nothing is started');
+    assert.equal(existsSync(failedFile(f)), false, 'left out on purpose, not a failure');
+    assert.equal(f.lan(['status']).stdout.trim(), `LAN fallback is off.\n${reason}`);
+    const on = f.lan(['on', 'auto']);
+    assert.equal(on.status, 0, on.stderr + on.stdout);
+    assert.equal(readEnv(f.envPath).LAN_ENABLED, 'true');
+    const upgrade = f.lan(['default']);
+    assert.equal(upgrade.status, 0, upgrade.stderr);
+    assert.equal(readEnv(f.envPath).LAN_ENABLED, 'true', 'turned on by hand stays on');
+    assert.doesNotMatch(upgrade.stderr, /rented/);
+    assert.match(f.calls(), / up -d --no-deps --wait --wait-timeout 60 lan-signer gateway-lan$/m);
+    assert.equal(f.lan(['off']).status, 0);
+    assert.match(f.lan(['status']).stdout, /^LAN fallback is off: it was turned off on this server/, "the operator's off is said before the host");
   } finally { clean(f); }
 });
 
