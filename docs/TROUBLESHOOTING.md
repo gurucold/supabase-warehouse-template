@@ -456,8 +456,10 @@ unreachable, work from the host:
 1. `bash scripts/lan.sh status`. It prints `LAN address for the app: http://<address>:<port>`, whether the host still has that address,
    and the state of the `gateway-lan` container. Compare the address with the one the phone shows.
 2. **`WARNING: this host no longer has <address>`** (also the alert `lan_ip_changed` and a warning in `doctor`): the router gave the host
-   another address, usually after a power cut. Run `bash scripts/lan.sh on auto`, then give the host a DHCP reservation in the router so
-   it stays put. Phones learn the new address the next time they connect over the internet; until then a phone holds the old one.
+   another address, usually after a power cut. The 5-minute checker moves the fallback to the new address by itself (within about 7
+   minutes of the change; the alert `lan_moved`). If the warning stays, or the checker is not installed, run `bash scripts/lan.sh on auto`.
+   Then give the host a DHCP reservation in the router so it stays put. Phones learn the new address when they next connect over the
+   internet; until then a phone holds the old one.
    Meanwhile the public path is unaffected: `compose.sh` leaves the `lan` profile out while the address is missing, so `start.sh` and
    the boot unit start everything else.
 3. **The container is not running or not healthy**: `bash scripts/compose.sh --profile lan logs --tail 50 gateway-lan`. A message

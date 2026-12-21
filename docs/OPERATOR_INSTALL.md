@@ -78,8 +78,13 @@ Sections: [host prerequisites](#host-prerequisites),
   the backups and the backup key sit only on this host: set up the drive, or record the decision not to keep a copy
   (see "Recovery point and recovery time" under [Backup and restore](#backup-and-restore)).
 - `cloudflared` for the tunnel ([Cloudflare Tunnel ingress](#cloudflare-tunnel-ingress)).
+- **To keep working when the internet is down, the server must run Linux.** Phones then use the
+  [LAN fallback](#lan-fallback-plain-http-on-the-warehouse-network) over the warehouse Wi-Fi. A [Windows host](#windows-host-ubuntu-in-wsl2)
+  does not have it: decide this before choosing Windows. [What it needs](#what-working-without-internet-needs) lists the router and power
+  requirements.
 - **Recommended: a router with dual-WAN or 4G/5G failover.** The Cloudflare Tunnel is the only way in, so an outage of the
-  facility's single internet line stops goods receipt (GRN), dispatch and every other app request, even though the host is fine.
+  facility's single internet line stops goods receipt (GRN), dispatch and every other app request, even though the host is fine (except for phones on the warehouse
+  Wi-Fi that can use the [LAN fallback](#lan-fallback-plain-http-on-the-warehouse-network)).
   A second line (another ISP, or a 4G/5G modem on the router's failover port) lets the tunnel reconnect by itself within a minute
   or two. The tunnel dials out, so no address or port needs to be kept the same. Test it once (step "WAN pulled" of the [Windows acceptance list](#acceptance), which applies to any host).
 
@@ -321,7 +326,9 @@ anything when no address pool is free), starts only the database, applies the mi
 storage, bootstraps the administrator, starts every service with `--wait` and runs the local doctor. The gateway listens
 on `127.0.0.1:18000` only; the database, CUPS and the sensor bridge are never published.
 
-Optional services are Compose profiles that setup does not start: `printing`, `pooler`, `sensors` and `lan` (the [LAN fallback](#lan-fallback-plain-http-on-the-warehouse-network), switched with `bash scripts/lan.sh on|off|status`; once it is on, setup and start bring it up too, apart from the services they wait for, so that a fault of the fallback is a warning and never stops them). The pooler is off by default and is switched with `bash scripts/pooler.sh on|off|status`, not with `--profile` (see [Pooler (optional)](#pooler-optional)); `sensors` is the Tapo sensor
+Setup also turns on the [LAN fallback](#lan-fallback-plain-http-on-the-warehouse-network) (Compose profile `lan`) on a Linux server, not on Windows (WSL2) or a rented cloud machine, and says so; `bash scripts/lan.sh off` turns it off. Setup and start bring it up apart from the services they wait for, so a fault of the fallback is a warning and never stops them.
+
+Optional services are Compose profiles that setup does not start: `printing`, `pooler` and `sensors`. The pooler is off by default and is switched with `bash scripts/pooler.sh on|off|status`, not with `--profile` (see [Pooler (optional)](#pooler-optional)); `sensors` is the Tapo sensor
 bridge. **Sensors are optional:** without sensors skip all of this; the install is complete without it. If you do have sensor
 details (hub addresses, the Tapo login), set it up as in [SENSORS.md](SENSORS.md#run-it-as-a-profile-of-the-installation), then
 `node scripts/set-capability.mjs sensors on` and a new `db:backup`. The install is then **not done until ingest is verified in the
@@ -1296,13 +1303,42 @@ An internet outage stops the public path (the Cloudflare Tunnel) and, with it, t
 phones are on the same Wi-Fi. The LAN fallback gives the phones a second address for the same server: the server's own address on the
 warehouse network, over **plain http**. The app is built to try the public address first and to use the LAN address only after the
 public one has failed, and to return to the public address by itself when the internet is back. No
-certificate, no DNS record and no router setting are involved; this is the one case in which the app uses cleartext.
+certificate, no DNS record and no port forwarding are involved; this is the one case in which the app uses cleartext.
+
+**It is on by default on a Linux server.** Setup, and every upgrade, turn it on (`bash scripts/lan.sh default`) and say so; while it is
+in use, what phones send and receive can be read on the Wi-Fi (signed, **not encrypted**: see "The exposure you accept" below). They
+leave it off, and print why:
+
+- where the operator turned it off with `bash scripts/lan.sh off`. This is remembered (`LAN_OPERATOR_OFF=true` in `config/compose.env`)
+  through restarts, upgrades and address changes until `bash scripts/lan.sh on`. An upgrade from an older version also leaves it off
+  where it was turned off there, or where that cannot be told;
+- on Windows (WSL2), where phones on the warehouse Wi-Fi cannot reach the server's address;
+- on a rented cloud or VPS host (below).
+
+If it cannot be turned on (no usable private address, the port taken), setup warns and finishes; `doctor` and the checker (`lan_default_failed`)
+report it until `lan.sh on` or `lan.sh off`, and the next upgrade tries again.
+
+### What working without internet needs
+
+- A **Linux** server. A Windows host (WSL2) does not have the fallback.
+- A **fixed address** for the server, reserved in the router (DHCP reservation). The server follows a changed address (step 1 below),
+  but a phone that was offline since the change does not learn the new one until it has been on the internet again.
+- **Battery backup** for the server, the router and the Wi-Fi access points.
+- **One network**: not a second router behind the first, and phones and server on the same network.
+- **No client isolation** on the Wi-Fi.
+- A Wi-Fi that **does not switch itself off** when the internet is down.
+- The [monitoring units](#setup) installed (`sudo bash scripts/watch-timer.sh install`), or the server cannot follow a changed address.
+
+The server is not announced on the Wi-Fi (no mDNS or other discovery): a phone gets the address from the server itself.
+
+### The listener
+
 
 **The app that uses it ships separately and is not released yet.** Until a version of the app that has it is installed on the phones,
 turning the fallback on only opens the listener: nothing uses it, and the exposure below is not yet incurred, only the listener is there.
 (The app's version number will be named here when it is released.)
 
-- **What it is.** A second nginx container, `gateway-lan` (Compose profile `lan`, off by default), that is **the gateway's own image**
+- **What it is.** A second nginx container, `gateway-lan` (Compose profile `lan`), that is **the gateway's own image**
   (`docker/nginx`; it has no build of its own, so an upgrade that rebuilds the gateway rebuilds this too). It listens on port 8080 inside
   the container and is published on the host's **own private address** only (`LAN_BIND_IP:LAN_HTTP_PORT`). It has the same key check,
   body limits and rate limits as the public gateway, with differences that matter: it takes the client address from the connection,
@@ -1378,10 +1414,15 @@ Reserve this address for the host in the router (DHCP reservation). ...
 
 1. **Reserve the address.** Give the host a DHCP reservation in the router, so its address stays the same. If it changes anyway (a power
    cut and a new lease), the container cannot be published on the old one: `compose.sh` leaves the `lan` profile out of the command
-   and says so, the public services start as usual, `bash scripts/lan.sh status` and `doctor` print a warning, and the checker alerts
-   `lan_ip_changed` ([MONITORING.md](MONITORING.md)). Run `bash scripts/lan.sh on auto` again. The phones learn the new address the
-   next time they connect over the internet (the app refreshes it from `get-config`); a phone that has been offline since the change
-   cannot use the fallback until then.
+   and says so, and the public services start as usual. The 5-minute checker then moves the fallback to the new private address of the
+   same interface by itself, **within about 7 minutes** of the change (alert `lan_moved`); a move **pauses the server for a few seconds**
+   (the function runtime is recreated), and a save under way then ends like any lost answer (the app never sends it twice). After a power
+   cut where the router answers late, it starts the listener once the address is there. It never guesses: if it cannot tell which address
+   is the warehouse one, `lan_ip_changed` stays ([MONITORING.md](MONITORING.md#lan-fallback)) and you run `bash scripts/lan.sh on auto`.
+   **Following needs the monitoring units** (`sudo bash scripts/watch-timer.sh install`); without them run that command yourself. It does
+   not follow while `lan.sh off` is in force, an upgrade is unfinished, maintenance mode is on or the stack was stopped by the operator.
+   Phones learn the new address when they next connect over the internet (the app refreshes it from `get-config`); a phone that has been
+   offline since the change cannot use the fallback until then.
 2. **The firewall: there is nothing to add.** ufw does not see the traffic of a port that Docker publishes: Docker accepts it in its own
    rules first, so **no `ufw allow` or `ufw route` rule is needed, and none would have any effect** (that includes
    `ufw default deny routed`). The controls are the bind address (the container is published on that one address, not on every
@@ -1394,13 +1435,13 @@ Reserve this address for the host in the router (DHCP reservation). ...
    a range that no phone is in (a narrow `--cidr`, a Wi-Fi on another subnet than the server's, an interface that is a /31 or /32: they
    warn about a range of fewer than 4 addresses). Look at the Wi-Fi details of one phone: its address must be inside `LAN_CIDR`
    (`bash scripts/lan.sh status` prints it). A phone outside it is answered `403` and never reaches the server. The app is to check the
-   address while the internet is up and show the result in Settings, which is the check that tells before the outage.
+   address while the internet is up and show the result in Help → Connection, which is the check that tells before the outage.
 4. **The server's address is the Host the phones write.** The listener answers only a request whose `Host` header is
    `LAN_BIND_IP` or `LAN_BIND_IP:LAN_HTTP_PORT` (anything else gets `404`), because the app addresses the server by its IP address.
    A browser, a `curl` that names the host by a DNS name, or a phone that was given a name for the server, gets 404: use the address
    `lan.sh status` prints.
 5. **Reading the address.** `bash scripts/lan.sh status` and `node scripts/doctor.mjs --local` print `LAN address for the app: http://<address>:<port>`.
-   The app is given it by the server (a signed-in phone has it after its next successful `get-config`); in Settings it shows the
+   The app is given it by the server (a signed-in phone has it after its next successful `get-config`); in Help → Connection it shows the
    address and the path it is on, "Connected via: warehouse network" or "internet" (the app change ships separately, and the address can be typed there when the saved one is stale).
 6. **Several facilities on one host** each need their own address or port: `--port` (the public gateway ports are loopback).
 7. **Backups and restore.** `compose.env` is in every backup, so a restore brings the LAN lines back. On a new host that does not have
@@ -3070,7 +3111,8 @@ console session signed in at all, a physical re-plug of the drive, a USB run tha
 - **Windows 11 (Pro, Enterprise or Home), x64, is the supported host.** Windows 10 is at your own risk: the steps below were
   verified on Windows 10 22H2, which is out of Microsoft's support, and not yet on Windows 11. Home has no Group Policy editor, so
   the "no auto-restart" policy of [Windows Update](#windows-update) is set in the registry there. This route has the Cloudflare tunnel only,
-  with no LAN fallback ([Ingress and the LAN](#ingress-and-the-lan)).
+  with no LAN fallback ([Ingress and the LAN](#ingress-and-the-lan)). **Working without internet needs a Linux server**: a facility that
+  needs it should not use Windows.
 - **Full-disk encryption is recommended**: BitLocker (Pro, Enterprise) or device encryption (Home) on the drive that holds the
   distro's virtual disk, because the whole installation, its keys included, is one file on it. `doctor` cannot see this from
   inside Ubuntu and stays silent. Check from PowerShell [PS-admin]: `manage-bde -status C:` should say `Protection On`
@@ -3308,7 +3350,8 @@ nothing is published to the Windows network.
   per-source sign-in limits, and all other clients share one.
 - The [LAN fallback](#lan-fallback-plain-http-on-the-warehouse-network) is not available on a WSL2 host with the default NAT
   networking: `lan.sh` binds an address of the distro's private network, which phones cannot reach. Windows 11 mirrored
-  networking (`networkingMode=mirrored` in `.wslconfig`) is not verified. A facility on this route has no fallback if the
+  networking (`networkingMode=mirrored` in `.wslconfig`) is not verified. Setup and upgrade therefore do not turn the
+  fallback on under WSL2 and print the reason, so phones are given no local address. A facility on this route has no fallback if the
   internet or Cloudflare is down.
 - The external doctor runs inside the distro, on the install host ([External doctor](#external-doctor)).
 - Because there is no LAN fallback here, an internet outage stops the facility. Put the host behind a **dual-WAN or 4G/5G-failover

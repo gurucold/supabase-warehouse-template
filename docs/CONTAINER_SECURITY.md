@@ -255,7 +255,10 @@ code per person), and what the server sends back is encrypted under a key derive
 private address on the warehouse network. The app uses it only after a transport failure of the public https address, and returns to
 the public address when that works again. No other cleartext is allowed: the app still refuses an `http` address anywhere else.
 
-**What runs.** The optional Compose service `gateway-lan` (profile `lan`, switched by `bash scripts/lan.sh on|off`, off by default).
+**What runs.** The optional Compose service `gateway-lan` (profile `lan`, switched by `bash scripts/lan.sh on|off`).
+It is **on by default**: setup and every upgrade turn it on on a Linux server unless the operator turned it off with
+`bash scripts/lan.sh off`, which is remembered; they leave it off on Windows (WSL2) and on a machine that shows itself as a rented cloud
+or VPS host. The checker moves it to the host's new private address when the router changes it.
 It is **the gateway's own image**, not a second build: the image holds the public server in `/etc/nginx/templates` and the LAN server
 (`docker/nginx/lan/gateway-lan.conf.template`) with a copy of the http-level template in `/etc/nginx/templates-lan`, and the
 service tells the image's entrypoint to render that directory (`NGINX_ENVSUBST_TEMPLATE_DIR`). So an upgrade that rebuilds the
@@ -297,7 +300,7 @@ the LAN path". Three parts:
   /functions/v1/operator-otp/break-glass`, and for a local-only facility (WH-146) `POST /functions/v1/pairing-redeem` (its answer has
   its own proof and encryption; the function limits tries per address) and the download page `GET /app` and `GET /app/warehouse.apk`
   (no credential passed on). Request ids are kept in memory: after a restart of the signer a request stamped before the
-  restart is refused. So that this holds when the host's clock was set back before the restart (WH-700), the signer keeps a replay
+  restart is refused. So that this holds when the host's clock was set back before the restart, the signer keeps a replay
   mark in the `lan-signer-state` volume: the latest request time it accepted, written to the disk before the request is passed on (and
   the clock's time at every health check). It starts its clock at the host's time or a second after the mark, whichever is later, so
   the clock never goes back across a restart and every request accepted before it is refused; phones follow the signer's clock (every
@@ -373,7 +376,8 @@ and fail on the gateway's 401. **The app must not end its session on a 401 that 
 fault dangerous (see the note under "Gateway limits and routes").
 
 **The exposure the owner accepted** (decisions of 2026-10-26 and 2026-11-07; stated in full here). The fallback is plain http with
-signatures, not encryption.
+signatures, not encryption. Because it is on by default, a facility carries this exposure without having asked for it;
+`bash scripts/lan.sh off` ends it, and setup and upgrades then leave it off.
 
 *Closed by signing (WH-133):*
 

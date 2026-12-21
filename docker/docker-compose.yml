@@ -92,7 +92,7 @@ services:
   # service above, not a second build: an upgrade that rebuilds the gateway rebuilds this too, and the two can never be different
   # versions) with a second server (docker/nginx/lan/gateway-lan.conf.template, kept in that image under /etc/nginx/templates-lan)
   # that listens on plain http on the warehouse network. Phones use it only when the internet path to the public address fails. It is
-  # a Compose profile, off by default: `bash scripts/lan.sh on` writes LAN_ENABLED, LAN_BIND_IP, LAN_HTTP_PORT, LAN_CIDR and
+  # a Compose profile, on by default on a Linux server (setup.sh runs `lan.sh default`): `bash scripts/lan.sh on` writes LAN_ENABLED, LAN_BIND_IP, LAN_HTTP_PORT, LAN_CIDR and
   # COMPOSE_PROFILES=lan to config/compose.env, and start.sh, setup.sh and the boot unit start it with the rest (start.sh and
   # setup.sh start it apart from the others and never wait for it: a fault of the fallback is a warning there, never a stop).
   # A separate container, so that a failed bind (the router gave the host another address) or a mistake in the LAN server cannot
