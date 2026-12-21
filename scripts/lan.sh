@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The LAN fallback (Compose profile `lan`, service gateway-lan): a second, plain-http nginx listener on the host's own private
 # address, which the app uses only when the public address fails (an internet outage). It is on by default (WH-700): setup and upgrade
-# turn it on (`default` below) unless the operator turned it off with `lan.sh off` or the host is Windows (WSL2); a fault only warns.
+# turn it on (`default` below) unless the operator turned it off with `lan.sh off`, the host is Windows (WSL2), or the host shows itself as
+# a rented cloud or VPS machine (scripts/cloud-host.mjs, read from the machine only); a fault only warns.
 # The fallback needs no certificate, no DNS record and no port forwarding (a DHCP reservation for the host is advised). Read
 # docs/OPERATOR_INSTALL.md, "LAN fallback", first: while the fallback is in use, tokens cross the Wi-Fi unencrypted (still true: every
 # request and answer is signed with the session's warehouse network key, so nothing can be changed on the way, but everything can be
@@ -31,8 +32,9 @@
 #                                   host has the address. It always exits 0; a fault is a warning.
 #   bash scripts/lan.sh default     For setup.sh (a new install and every upgrade): `start` when the fallback is on; `on auto` when
 #                                   nobody chose (scripts/lan-common.mjs, lanChoice, tells "never on" from "turned off" in a
-#                                   compose.env of an older version); nothing, with the reason, when the operator turned it off or the
-#                                   host is Windows (WSL2). It always exits 0; a fault is a warning. When it could not turn the fallback
+#                                   compose.env of an older version); nothing, with the reason, when the operator turned it off, the
+#                                   host is Windows (WSL2) or a rented cloud machine (the reason names the signal and the command to
+#                                   turn it on by hand, which works there too). It always exits 0; a fault is a warning. When it could not turn the fallback
 #                                   on it writes the reason to config/lan-default-failed, which doctor and the checker report until
 #                                   `on` or `off` removes it.
 #   bash scripts/lan.sh follow      For the 5-minute checker (scripts/watch.mjs, lanFollow): when the router gave the host another address,

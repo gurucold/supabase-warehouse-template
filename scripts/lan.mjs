@@ -25,6 +25,7 @@ import {
   lanInterfaceName, probeLanKeys, probeLanSigner, profileList, readHostInterfaces,
 } from './lan-common.mjs';
 import { isWslHost } from './wsl-host.mjs';
+import { cloudHost } from './cloud-host.mjs';
 
 // ---------------------------------------------------------------- turning it on
 // Whether address:port is free on this host (a connect-free test: try to bind it). Only "in use" and "not allowed" count as taken;
@@ -84,10 +85,12 @@ export function stageLanEnv(envPath, stagedPath, text) {
 // The lines `status` and `on` print. `container` is what the caller read from Compose ("running healthy"), or empty.
 // `text` is the raw compose.env (lanChoice needs it) and `defaultFailed` the content of LAN_DEFAULT_FAILED_FILE, or null; both only change the
 // line printed while the fallback is off.
-export function statusLines(env, { interfaces = readHostInterfaces(), container = '', text = null, defaultFailed = null } = {}) {
+// `hostReason`: why setup and upgrade leave the fallback off on this host (hostLeftOffReason), or null.
+export function statusLines(env, { interfaces = readHostInterfaces(), container = '', text = null, defaultFailed = null, hostReason = null } = {}) {
   const lan = lanSettings(env);
   if (!lan.enabled) {
     if (text !== null && lanChoice(text) === 'off') return [`LAN fallback is off: it was turned off on this server (bash scripts/lan.sh off), so setup and upgrade leave it off. Turn it on with: bash scripts/lan.sh on auto`];
+    if (hostReason) return ['LAN fallback is off.', hostReason];
     const failed = lanDefaultFailure(defaultFailed);
     return failed ? ['LAN fallback is off.', failed] : ['LAN fallback is off. Turn it on with: bash scripts/lan.sh on auto'];
   }
@@ -120,17 +123,28 @@ export const announceLines = env => {
 
 // ---------------------------------------------------------------- on by default (WH-700)
 // What setup and upgrade do with the fallback (scripts/lan.sh default). Returns { action, reason }: 'start' when it is on (start it as
-// before); 'on' when nobody chose (turn it on); 'keep' with the reason when it stays off: the operator turned it off, or the host is
-// Windows (WSL2), where the address the server has is one no phone on the warehouse Wi-Fi reaches (under the default NAT networking; the
-// mirrored mode cannot be told apart reliably, so every WSL host is left out). An address switched on by hand on WSL stays on ('start').
+// before); 'on' when nobody chose (turn it on); 'keep' with the reason when it stays off: the operator turned it off, the host is a
+// rented cloud machine (below), or the host is Windows (WSL2), where the address the server has is one no phone on the warehouse Wi-Fi
+// reaches (under the default NAT networking; the mirrored mode cannot be told apart reliably, so every WSL host is left out). An address switched on by hand on either stays on ('start').
 export const LAN_OFF_KEPT = 'The LAN fallback stays off: it was turned off on this server. To turn it on: bash scripts/lan.sh on auto';
 export const LAN_WSL_LEFT_OFF = 'The LAN fallback is not turned on: this server runs in Windows (WSL2), where phones on the warehouse Wi-Fi cannot reach the address it has. Working without internet needs a Linux server (docs/OPERATOR_INSTALL.md).';
-export function defaultAction(text, { wsl = false } = {}) {
+// A rented cloud or VPS machine (scripts/cloud-host.mjs, spec step 2a-1): its private address is the provider's network, which no phone of
+// the warehouse is on, and the plain-http listener would be open to that network. `cloud` is cloudHostSignal's { provider, signal }.
+export const lanCloudLeftOff = cloud => `The LAN fallback is not turned on: this server looks like a rented ${cloud.provider} machine (${cloud.signal}), whose private address is the provider's network, not a warehouse network: no phone reaches it, and the plain-http listener would be open to that network. If this server really is on the warehouse network, turn it on with: bash scripts/lan.sh on <its address on that network> (or on auto)`;
+export function defaultAction(text, { wsl = false, cloud = null } = {}) {
   const choice = lanChoice(text);
   if (choice === 'on') return { action: 'start' };
   if (choice === 'off') return { action: 'keep', reason: LAN_OFF_KEPT };
   if (wsl) return { action: 'keep', reason: LAN_WSL_LEFT_OFF };
+  if (cloud) return { action: 'keep', reason: lanCloudLeftOff(cloud) };
   return { action: 'on' };
+}
+// Why setup and upgrade leave the fallback off on this host (Windows, or a rented cloud machine), or null; read from the machine only.
+// For `default`, `status` and doctor alike.
+export function hostLeftOffReason(env = process.env, readText = file => readFileSync(file, 'utf8')) {
+  if (isWslHost(env, readText)) return LAN_WSL_LEFT_OFF;
+  const cloud = cloudHost(env, readText);
+  return cloud ? lanCloudLeftOff(cloud) : null;
 }
 
 // ---------------------------------------------------------------- following a changed address (WH-700)
@@ -322,7 +336,7 @@ if (isMain(import.meta.url)) {
       const path = envFile(rest[0]);
       let defaultFailed = null;
       try { defaultFailed = readFileSync(resolve(dirname(path), '..', LAN_DEFAULT_FAILED_FILE), 'utf8'); } catch { /* none recorded */ }
-      console.log(statusLines(readEnv(path), { container: rest[1] ?? '', text: readFileSync(path, 'utf8'), defaultFailed }).join('\n'));
+      console.log(statusLines(readEnv(path), { container: rest[1] ?? '', text: readFileSync(path, 'utf8'), defaultFailed, hostReason: hostLeftOffReason() }).join('\n'));
     } else if (command === 'follow' && rest.length === 1) {
       const path = envFile(rest[0]);
       let name = '';
@@ -345,7 +359,8 @@ if (isMain(import.meta.url)) {
       const own = readHostInterfaces().find(item => item.address === lan.ip);
       if (own && lanInterfaceName(own.name)) console.log(own.name);
     } else if (command === 'default' && rest.length === 1) {
-      const decision = defaultAction(readFileSync(envFile(rest[0]), 'utf8'), { wsl: isWslHost(process.env, file => readFileSync(file, 'utf8')) });
+      const readText = file => readFileSync(file, 'utf8');
+      const decision = defaultAction(readFileSync(envFile(rest[0]), 'utf8'), { wsl: isWslHost(process.env, readText), cloud: cloudHost(process.env, readText) });
       if (decision.reason) console.error(decision.reason);
       console.log(decision.action);
     } else throw new Error(USAGE);

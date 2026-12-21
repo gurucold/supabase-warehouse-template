@@ -21,8 +21,8 @@ import { releaseLine } from './release-check.mjs';
 import { defaultDeps, legacyDailyAdvice, loadState, maintenanceMarked, runHealth, statePath, stoppedByOperator } from './watch.mjs';
 import { ADAPTERS, TARGET_IDS } from './notify.mjs';
 import { sensorReport } from './sensors-check.mjs';
-import { lanChecks } from './lan.mjs';
-import { LAN_DEFAULT_FAILED_FILE, lanAddressLine, lanDefaultFailure, lanSettings } from './lan-common.mjs';
+import { hostLeftOffReason, lanChecks } from './lan.mjs';
+import { LAN_DEFAULT_FAILED_FILE, lanAddressLine, lanChoice, lanDefaultFailure, lanSettings } from './lan-common.mjs';
 
 export const CHECKER_MAX_AGE_MS = 15 * 60 * 1000;
 // The unit is named from the facility's Compose project (WAREHOUSE_PROJECT_NAME in config/compose.env), not from the
@@ -345,8 +345,14 @@ export function lanDefaultFailedWarning(env, state) {
 export async function lanDoctor(options = {}) {
   const state = process.env.WAREHOUSE_STATE_DIR;
   checkStatePlacement(state);
-  const env = readEnv(resolve(state, 'config/compose.env'));
+  const envPath = resolve(state, 'config/compose.env');
+  const env = readEnv(envPath);
   if (!lanSettings(env).enabled) {
+    // As `lan.sh status` says it (scripts/lan.mjs, statusLines): turned off by the operator, left off on this host (Windows or a rented
+    // cloud machine, with the reason and the command), or not turned on.
+    if (lanChoice(readFileSync(envPath, 'utf8')) === 'off') return 'The LAN fallback is off: it was turned off on this server (bash scripts/lan.sh off), so setup and upgrade leave it off. Turn it on with: bash scripts/lan.sh on auto';
+    const host = hostLeftOffReason();
+    if (host) return `The LAN fallback is off (LAN_ENABLED is not true in config/compose.env). ${host}`;
     const failed = lanDefaultFailedWarning(env, state);
     return `The LAN fallback is off (LAN_ENABLED is not true in config/compose.env). Turn it on with: bash scripts/lan.sh on auto${failed ? `\nWarning: ${failed}` : ''}`;
   }

@@ -1340,6 +1340,14 @@ turning the fallback on only opens the listener: nothing uses it, and the exposu
   and turn the fallback off with `bash scripts/lan.sh off` if the facility does not want this exposure. The full statement is in
   [CONTAINER_SECURITY.md](CONTAINER_SECURITY.md#lan-fallback-gateway-lan).
 
+**A rented server (cloud or VPS) has no warehouse network.** Its private address is the provider's network, which no phone of the
+warehouse is on, and the listener would be open to that network. When the machine shows itself as one (its firmware names the provider,
+for example Amazon EC2, Google Compute Engine, Microsoft Azure, Oracle Cloud, Hetzner or DigitalOcean; `scripts/cloud-host.mjs` lists
+them; nothing is asked over the network), setup and upgrade leave the fallback off and print the reason and the command; `lan.sh status`
+and `doctor --lan` say the same. A virtual machine on the facility's own premises (QEMU/KVM, VMware, VirtualBox, Hyper-V, Proxmox) is not
+taken for one. Where the server really is on the warehouse network (for example over a site-to-site VPN), `bash scripts/lan.sh on
+<address>` turns it on by hand and it stays on.
+
 Steps (the stack must be running; the host needs a private address on the warehouse network):
 
 ```bash
