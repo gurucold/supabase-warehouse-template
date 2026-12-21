@@ -742,6 +742,9 @@ The functions load nothing from the network when a worker starts.
   `functions/_shared/supabase-rest.ts` makes the few REST, RPC and Storage calls the functions need with plain `fetch`, and
   adds a 60 s timeout to each call (the worker's own wall-clock limit is 60 s, `functions/main/index.ts`). There is no
   import map and no standard-library import: the functions call the runtime's own `Deno.serve`.
+- **The Anthropic SDK.** `functions/vendor/anthropic.mjs` (`@anthropic-ai/sdk` 1.22.0) is built the same way and loaded only by
+  `read-grn-page`. It holds the SDK's base client, its Messages resource and its error classes, and imports nothing. The words
+  `import('node:buffer')` in it are part of an error message.
 - **How it is built.** `scripts/vendor-edge-modules.sh` installs the exact packages of
   `scripts/edge-vendor/package-lock.json` (integrity-hashed, without install scripts) into a temporary directory and
   bundles them with esbuild. Two runs give byte-identical files. `functions/vendor/SHA256SUMS` records them, and
@@ -749,7 +752,7 @@ The functions load nothing from the network when a worker starts.
   function imports anything that is not a file of this repository, or when a version in the manifest is not exact.
 - **To change a version:** edit `scripts/edge-vendor/package.json`, run `npm install --package-lock-only --ignore-scripts` in
   that directory, run the script, then start the stack and call `get-public-config`, `operator-otp`, `get-config` and one
-  PDF function before committing. The root `package.json` pins the same jose for the unit tests. Dependabot proposes jose updates like any other (the root `package.json` and `scripts/edge-vendor/package.json` must move together: `tests/edge-imports.test.mjs`); jose 6 is in use since 6.2.12, with no change to the functions' calls (`jwtVerify`, `createLocalJWKSet`, `decodeProtectedHeader`).
+  PDF function before committing (for the Anthropic SDK: `read-grn-page` against a stand-in for the API). The root `package.json` pins the same jose for the unit tests. Dependabot proposes jose updates like any other (the root `package.json` and `scripts/edge-vendor/package.json` must move together: `tests/edge-imports.test.mjs`); jose 6 is in use since 6.2.12, with no change to the functions' calls (`jwtVerify`, `createLocalJWKSet`, `decodeProtectedHeader`).
 - **The image.** `docker/edge-runtime/Dockerfile` is multi-stage: it copies only `/usr/local/bin/edge-runtime` from the
   upstream image (which also holds a 277 MB symbols file and an unused 50 MB ONNX runtime that the binary does not link)
   onto `debian:bookworm-slim` (the same Debian release as upstream, pinned by digest), adds `ca-certificates` and `tzdata`,

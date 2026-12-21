@@ -1,8 +1,9 @@
 {
   "name": "warehouse-edge-vendor",
   "private": true,
-  "description": "Builds the libraries the edge functions load (jose, ipp), as files under functions/vendor.",
+  "description": "Builds the libraries the edge functions load (jose, ipp, the Anthropic SDK), as files under functions/vendor.",
   "dependencies": {
+    "@anthropic-ai/sdk": "1.22.0",
     "ipp": "2.0.1",
     "jose": "6.2.18"
   },
