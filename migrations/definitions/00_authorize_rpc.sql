@@ -70,7 +70,7 @@ BEGIN
     'apply_grn_changes',
     -- The holding list (topics "hand over held items" and "held outcome seen", WH-304): staff hand over their own refused items and
     -- see their outcome. The list, the item and the decision are for administrators and supervisors (the line above them) and are
-    -- refused to staff and customer accounts by the final ELSE.
+    -- refused to staff and customer accounts by the final ELSE, as get_grn_number_clashes (WH-693, the GRN number clash notices) is.
     'hold_items','mark_held_item_seen',
     -- The photos of a held item (topic "held item photos", WH-304): the body lets only the item's recorder, or the administrator who moved it.
     'register_held_photo_upload','confirm_held_photo_upload','mark_held_photo_missing',

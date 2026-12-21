@@ -17,7 +17,9 @@
 --  4. hold_items: a newGrn item whose request key has a clash notice of the same person is answered
 --     {request_key, reason: 'CLASH_KEPT_AS_DRAFT'} and nothing is written for it (the phone keeps it as a draft; the holding list never
 --     gets a second copy). The key of another person's notice is answered REQUEST_KEY_REUSED, as a held key of another person is.
---     Patched with migration 191's pg_temp.patch_function, dropped at the end of this file.
+--     Patched with migration 191's pg_temp.patch_function, dropped right after.
+--  5. public.get_grn_number_clashes(p_limit, p_offset): the notices for administrators and supervisors (one row per draft, first
+--     refused less than 14 days ago), read only.
 -- No role is created, altered or dropped.
 
 -- ===== 1. the table =====
@@ -152,5 +154,59 @@ $m$      CONTINUE;
 ]);
 
 DROP FUNCTION pg_temp.patch_function(regprocedure, text[], text[]);
+
+-- ===== 5. the administrator's read: get_grn_number_clashes =====
+-- Administrators and supervisors (authorize_rpc admits them; staff and customer accounts are refused by its final ELSE, and the body
+-- checks the role again). One row per draft: its first notice, refused less than 14 days ago, newest first, with the latest refusal's
+-- number, holder, phone and customer, and the GRN the draft was saved as (save_grn marks the first notice). {success, rows, total}.
+CREATE FUNCTION public.get_grn_number_clashes(p_limit integer DEFAULT 50, p_offset integer DEFAULT 0)
+    RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+    AS $$
+DECLARE
+  v_limit integer := LEAST(GREATEST(COALESCE(p_limit, 50), 1), 200);
+  v_offset integer := GREATEST(COALESCE(p_offset, 0), 0);
+  v_since timestamptz := now() - interval '14 days';
+  v_rows jsonb;
+  v_total bigint;
+BEGIN
+  PERFORM warehouse_security.authorize_rpc('get_grn_number_clashes', jsonb_build_object('p_limit', p_limit, 'p_offset', p_offset));
+  IF COALESCE(warehouse_security.active_role(), '') NOT IN ('admin', 'supervisor') THEN
+    RAISE EXCEPTION 'Administrator or supervisor required' USING ERRCODE = '42501';
+  END IF;
+  SELECT count(*) INTO v_total
+    FROM public.grn_number_clash_notices f WHERE f.first_notice_id IS NULL AND f.refused_at > v_since;
+  SELECT COALESCE(jsonb_agg(jsonb_build_object(
+           'id', pg.id,
+           'number', l.refused_number,
+           'first_refused_at', pg.refused_at,
+           'refused_at', l.refused_at,
+           'holder', jsonb_build_object('grn_id', l.holder_grn_id, 'gr_no', l.refused_number, 'date', l.holder_grn_date,
+                                        'customer_name', l.holder_customer_name),
+           'recorded_by', jsonb_build_object('id', pg.recorded_by, 'name', p.name),
+           'customer_id', l.customer_id,
+           'customer_name', l.customer_name,
+           'recorded_at', l.recorded_at,
+           'device_name', l.device_name,
+           'saved', CASE WHEN pg.saved_at IS NOT NULL THEN
+                      jsonb_build_object('grn_id', pg.saved_grn_id, 'gr_no', pg.saved_grn_number, 'at', pg.saved_at) END)
+         ORDER BY pg.refused_at DESC, pg.id), '[]'::jsonb)
+    INTO v_rows
+    FROM (SELECT f.* FROM public.grn_number_clash_notices f
+           WHERE f.first_notice_id IS NULL AND f.refused_at > v_since
+           ORDER BY f.refused_at DESC, f.id LIMIT v_limit OFFSET v_offset) pg
+    CROSS JOIN LATERAL (
+      SELECT n.* FROM public.grn_number_clash_notices n
+       WHERE n.id = pg.id OR n.first_notice_id = pg.id
+       ORDER BY n.refused_at DESC, (n.first_notice_id IS NOT NULL) DESC, n.id DESC LIMIT 1) l
+    LEFT JOIN public.user_profiles p ON p.id = pg.recorded_by;
+  RETURN jsonb_build_object('success', true, 'rows', v_rows, 'total', v_total);
+END $$;
+ALTER FUNCTION public.get_grn_number_clashes(integer, integer) OWNER TO supabase_admin;
+REVOKE ALL ON FUNCTION public.get_grn_number_clashes(integer, integer) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.get_grn_number_clashes(integer, integer) TO authenticated, service_role;
+COMMENT ON FUNCTION public.get_grn_number_clashes(integer, integer) IS
+  'WH-693: GRN number clash notices (administrators and supervisors, read only): one row per draft refused for its number less than 14 days ago, newest first, with the latest refused number, holder and saved GRN; {success, rows, total}.';
 
 NOTIFY pgrst, 'reload schema';
