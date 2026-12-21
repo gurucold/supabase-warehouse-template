@@ -14,7 +14,11 @@
 --  3. save_grn gains the trailing parameters p_keeps_draft boolean DEFAULT false, p_device_name text DEFAULT NULL and
 --     p_replaces_request_key text DEFAULT NULL (the old 20-argument function is dropped); none is part of the request digest. The body is
 --     the definition file's (migrations/definitions/save_grn.sql). Without p_keeps_draft every answer is today's.
--- No role is created, altered or dropped. No pg_temp helper is used.
+--  4. hold_items: a newGrn item whose request key has a clash notice of the same person is answered
+--     {request_key, reason: 'CLASH_KEPT_AS_DRAFT'} and nothing is written for it (the phone keeps it as a draft; the holding list never
+--     gets a second copy). The key of another person's notice is answered REQUEST_KEY_REUSED, as a held key of another person is.
+--     Patched with migration 191's pg_temp.patch_function, dropped at the end of this file.
+-- No role is created, altered or dropped.
 
 -- ===== 1. the table =====
 CREATE TABLE public.grn_number_clash_notices (
@@ -100,5 +104,53 @@ END
 $function$;
 
 REVOKE ALL ON FUNCTION public.save_grn(character varying, timestamp with time zone, uuid, character varying, uuid, character varying, uuid, character varying, character varying, character varying, boolean, character varying, jsonb, jsonb, text, character varying, jsonb, boolean, boolean, timestamp with time zone, boolean, text, text) FROM PUBLIC, anon, authenticated, service_role;
+
+-- ===== 4. hold_items: a GRN refused for its number is kept as a draft, not held =====
+-- Migration 191's helper: every marker must match once, and no replacement may contain its own marker.
+CREATE FUNCTION pg_temp.patch_function(p_function regprocedure, p_old text[], p_new text[]) RETURNS void
+    LANGUAGE plpgsql AS $$
+DECLARE
+  v_def text := pg_get_functiondef(p_function);
+  v_count integer;
+  i integer;
+BEGIN
+  IF array_length(p_old, 1) IS DISTINCT FROM array_length(p_new, 1) THEN
+    RAISE EXCEPTION '%: the marker list and the replacement list differ in length', p_function;
+  END IF;
+  FOR i IN 1 .. array_length(p_old, 1) LOOP
+    IF position(p_old[i] IN p_new[i]) > 0 THEN
+      RAISE EXCEPTION '%: the replacement of marker % contains the marker', p_function, i;
+    END IF;
+    v_count := (length(v_def) - length(replace(v_def, p_old[i], ''))) / length(p_old[i]);
+    IF v_count <> 1 THEN
+      RAISE EXCEPTION '%: expected marker % once, found % times', p_function, i, v_count;
+    END IF;
+    v_def := replace(v_def, p_old[i], p_new[i]);
+  END LOOP;
+  EXECUTE v_def;
+END $$;
+
+-- After the repeated-key answer (an item already held keeps its first answer), before anything of the item is written.
+SELECT pg_temp.patch_function('public.hold_items(jsonb, uuid, text)'::regprocedure, ARRAY[
+$m$      CONTINUE;
+    END IF;
+
+    v_parent := NULL;$m$
+], ARRAY[
+$m$      CONTINUE;
+    END IF;
+
+    -- WH-693: a new GRN refused for its number with a clash notice is kept as a draft on the recorder's phone, so it is never held
+    -- as well: answered CLASH_KEPT_AS_DRAFT, nothing written. The key of another person's notice is refused as a reused key.
+    IF v_kind = 'newGrn' AND EXISTS (SELECT 1 FROM public.grn_number_clash_notices n WHERE n.request_key = v_key) THEN
+      v_answers[v_ord] := jsonb_build_object('request_key', v_key, 'reason',
+        CASE WHEN EXISTS (SELECT 1 FROM public.grn_number_clash_notices n WHERE n.request_key = v_key AND n.recorded_by = v_recorder)
+             THEN 'CLASH_KEPT_AS_DRAFT' ELSE 'REQUEST_KEY_REUSED' END);
+      CONTINUE;
+    END IF;
+    v_parent := NULL;$m$
+]);
+
+DROP FUNCTION pg_temp.patch_function(regprocedure, text[], text[]);
 
 NOTIFY pgrst, 'reload schema';
