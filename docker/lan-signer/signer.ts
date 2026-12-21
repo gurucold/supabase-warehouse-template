@@ -83,8 +83,12 @@ const EXEMPT = new Map<string, Exempt>([
 export type SignerDeps = {
   env: (name: string) => string | undefined;
   fetch: (input: string, init: RequestInit) => Promise<Response>;
-  /** Milliseconds since the epoch. */
+  /** Milliseconds since the epoch: read once, when the service starts. */
   now: () => number;
+  /** Milliseconds from any fixed point that only moves forward, at the rate of real time (performance.now): the clock of the service is
+   * the wall time at its start plus the time this has moved since, so a wall clock set back or forward after the start changes nothing
+   * here (WH-700, spec step 2c). Without it the service reads `now` each time, as before. */
+  monotonic?: () => number;
   log: (line: string) => void;
 };
 
@@ -166,9 +170,18 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
   const serviceKey = deps.env('SUPABASE_SERVICE_ROLE_KEY');
   const upstream = deps.env('LAN_SIGNER_UPSTREAM');
   if (!restUrl || !serviceKey || !upstream) throw new Error('lan-signer: LAN_SIGNER_REST_URL, SUPABASE_SERVICE_ROLE_KEY and LAN_SIGNER_UPSTREAM are required');
+  // The service's clock (WH-700, spec step 2c): the wall time at the start plus the monotonic time elapsed since. With the wall clock set back
+  // after the start, every request was refused (its time before startedSeconds) until a restart; with this clock the window, the start
+  // check and the memory of ids keep working as WH-133 has them, and no protection is weakened: a request stamped before the start is still
+  // refused, and an id is still remembered for REMEMBER_MS of real time. The phone's time follows this clock (every proof and signed answer
+  // carries it). A wall clock corrected after the start (NTP) is not followed until the service restarts; the phones follow this one.
+  const startWall = deps.now();
+  const monotonic = deps.monotonic;
+  const startMonotonic = monotonic ? monotonic() : 0;
+  const clock = monotonic ? () => startWall + Math.max(0, monotonic() - startMonotonic) : () => deps.now();
   // Ids remembered before a restart are gone, so a request stamped before this service started is refused: a request captured earlier
   // cannot be sent again after a restart. The phone's time follows the server's (the proof and every signed answer carry it).
-  const startedSeconds = Math.floor(deps.now() / 1000);
+  const startedSeconds = Math.floor(startWall / 1000);
   const remembered = new Map<string, number>();
   const lookups = new Map<string, Promise<string | null>>();
   let held = 0;
@@ -262,7 +275,7 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
 
   async function signedAnswer(key: CryptoKey, keyId: string, requestId: string, status: number, headers: Headers, body: Bytes): Promise<Response> {
     const bytes = emptyBodyStatus(status) ? new Uint8Array(0) : body;
-    const serverTime = String(Math.floor(deps.now() / 1000));
+    const serverTime = String(Math.floor(clock() / 1000));
     const text = canonicalAnswer({ keyId, requestId, serverTime, status, bodyHash: await sha256Hex(bytes), header: name => headers.get(name) });
     const signature = toHex(await crypto.subtle.sign('HMAC', key, encoder.encode(text)));
     headers.set('x-lan-request-id', requestId);
@@ -343,7 +356,7 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
       }
       const bytes = emptyBodyStatus(answer.status) ? new Uint8Array(0) : answer.body;
       if (key) {
-        const serverTime = String(Math.floor(deps.now() / 1000));
+        const serverTime = String(Math.floor(clock() / 1000));
         const text = canonicalProof({ keyId: keyId!, challenge: challenge!, serverTime, status: answer.status, bodyHash: await sha256Hex(bytes) });
         out.set('x-lan-server-time', serverTime);
         out.set('x-lan-proof', toHex(await crypto.subtle.sign('HMAC', key, encoder.encode(text))));
@@ -399,7 +412,7 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
       // From here the request is the key holder's own: every answer, a refusal included, is signed.
       const key = await importKey(hex, 'sign');
       const refuse = (status: number, code: string, message: string) => signedRefusal(key, keyId, requestId, status, code, message, method, client);
-      const now = deps.now();
+      const now = clock();
       const seconds = Number(time);
       if (Math.abs(now - seconds * 1000) > TIME_WINDOW_MS || seconds < startedSeconds) {
         return refuse(403, 'lan_time', 'The request time is outside the accepted window');

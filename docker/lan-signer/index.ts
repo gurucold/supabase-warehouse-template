@@ -6,6 +6,8 @@ const handle = createSigner({
   env: name => Deno.env.get(name),
   fetch: (input, init) => fetch(input, init),
   now: () => Date.now(),
+  // Monotonic (WH-700): the service's clock is the start time plus this, so a wall clock set back after the start locks no phone out.
+  monotonic: () => performance.now(),
   log: line => console.error(line),
 });
 
