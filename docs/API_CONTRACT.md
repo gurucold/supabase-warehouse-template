@@ -328,7 +328,7 @@ is 4 since migration "replaced entries list and feed" (WH-303); it was 3 from mi
   `partly_invoiced`, the GRN list's `invoice_state`; one function builds both). From format 2 a `goodsreceived_trl` row also carries
   `emptied_at`: the latest stock movement that left the lot at zero (what `get_customer_stock_summary` dates an emptied lot by), null
   when there is none, for every role that receives the lot; it stays after the lot is refilled. `settings`: `rack_presets`, `numbering`
-  (staff: per document type only `server_issues`), `charging_rule` (administrators only), `gst_details` (administrators only; `{data}` as `get_gst_details` answers) and `bills_allowed` (`{allowed}`; administrators, supervisors,
+  (staff: the GRN rule without `updated_at` and `updated_by`, and of dispatch and invoice only `server_issues`; migration 287, WH-693), `charging_rule` (administrators only), `gst_details` (administrators only; `{data}` as `get_gst_details` answers) and `bills_allowed` (`{allowed}`; administrators, supervisors,
   staff).
   From format 3: `orders` (every column but `revisions`, plus `updated_by_name` and `updated_by_display_name`) and `order_items` (every column but
   `revisions`) for every role, soft-deleted orders with `deleted_at` set for administrators, supervisors and staff; `payments` (`payment_json` plus
@@ -2263,6 +2263,49 @@ An **offline send** is a `save_grn` or `create_dispatch_with_stock_check` that c
 **Permanent request ID.** An offline send must carry a request key (`REQUEST_KEY_REQUIRED` otherwise). The key and a digest of the request are stored on the document (`request_key`, `request_digest`). A repeat returns the first answer however late, with `idempotent: true`, and writes nothing (the saved answer while it is kept, else one rebuilt from the document: GRN `data.{grn_id, gr_no, item_mapping}`, dispatch `dispatch_id` and `disp_no`; a rebuilt dispatch answer has no `order_effects`). The same key with other contents, or from another person: `REQUEST_KEY_REUSED`. The document deleted meanwhile: `RECORD_DELETED` (the key of every deleted offline document is kept in `warehouse_security.deleted_request_keys`, never purged). `get_submission_result` finds an offline document by its key without the 7 days; `found: false` once it is deleted.
 
 **Refusal codes.** `success: false` with a `reason`, today's text beside it, online and offline: GRN number taken `NUMBER_TAKEN` + `number`; stock short `STOCK_SHORT` + `lines: [{lot_id, item_name, available, requested}]` (only the short lots; `error` keeps "Insufficient stock: ..."); a deleted or deactivated customer on `save_grn` `CUSTOMER_INACTIVE` (it no longer raises); a lot removed meanwhile `LOT_NOT_FOUND` + `lot_ids`. The dispatch save keeps no customer check. The other codes are unchanged.
+
+## A new GRN refused for its number is kept as a draft (WH-693, migration 287 `grn_number_clash_notice`)
+
+An app that keeps a queued new GRN refused for its number as a draft on the phone says so with a marker; only then does the server
+refuse such a GRN without holding it and write a **clash notice**. Without the marker every answer is the one of WH-161 above (the phone
+hands the GRN to the holding list, and a server-issued number stays as it was). Spec: `grn-number-offline-clash-draft`.
+
+**`save_grn` arguments.** Three trailing parameters after `p_recorded_at`; none is part of the request digest. The 20-argument function
+is dropped, so a client that names its arguments is unaffected.
+- `p_keeps_draft boolean DEFAULT false`: the marker. It counts only on an offline send that carries `p_recorded_at` (and so a request key)
+  and the number the person saw (`p_issue_number` false).
+- `p_device_name text DEFAULT NULL`: the phone's name for the notice (trimmed, at most 100 characters).
+- `p_replaces_request_key text DEFAULT NULL`: the request key of this person's refused request, when the draft is sent again as a new
+  request with its own key. A key that names no notice of this person changes nothing.
+
+**Answers.**
+- Number used, with the marker: `{success:false, reason:'NUMBER_TAKEN', error_code:'WH409', error, message, number, draft:true,
+  notice_id, first_notice_id, refused_at, first_refused_at, holder:{grn_id, gr_no, date, customer_name}}`. Nothing of the GRN is
+  written. `refused_at` is the server's time of this refusal; `first_refused_at` that of the draft's first refusal, where its 14 days
+  start. `holder.customer_name` is null unless the caller may open that customer; `holder.grn_id` is null once the other GRN is deleted.
+- The same request key sent again: the same answer with `idempotent:true`, and no second notice; this holds also after the other GRN was
+  deleted (the draft, a new request, is the only way to save it). The key with other contents, or from another person:
+  `REQUEST_KEY_REUSED`.
+- A draft sent again and refused again: a new notice linked to the first (`first_notice_id` is the first's id, `first_refused_at`
+  unchanged).
+- A draft saved: the usual `save_grn` answer; the notice it names and that draft's first notice record the saved GRN's id, number and time.
+
+**`hold_items`.** A `newGrn` item whose request key has a clash notice of the same person is answered `{request_key, reason:
+'CLASH_KEPT_AS_DRAFT'}` and nothing is written for it; the holding list never gets a second copy. The key of another person's notice is
+answered `REQUEST_KEY_REUSED`, as a held key of another person is. Other items of the call are held as before.
+
+**`get_grn_number_clashes(p_limit integer DEFAULT 50, p_offset integer DEFAULT 0)`.** Administrators and supervisors, read only (staff
+and customer accounts are refused, `Staff access required`). One row per draft whose first refusal is less than 14 days old, newest first;
+`p_limit` is clamped to 1..200, `p_offset` to at least 0. `{success:true, rows:[{id, number, first_refused_at, refused_at,
+holder:{grn_id, gr_no, date, customer_name}, recorded_by:{id, name}, customer_id, customer_name, recorded_at, device_name,
+saved:{grn_id, gr_no, at} | null}], total}`: `id` is the first notice's; the number, holder, phone, customer and times are the latest
+refusal's; `total` counts every row of the 14 days. A server without it answers PGRST202.
+
+**The numbering rule on a staff phone.** The sync `settings` row `numbering` now gives staff the GRN rule that the next-number suggestion
+reads: `scheme, prefix, width, start, first_letter, per_letter, check, fy_reset, server_issues` (not `updated_at` or `updated_by`). Of the
+dispatch and invoice numbering staff still receive only `server_issues`; administrators and supervisors receive what they did, and no role
+gains `get_document_numbering` or `set_document_numbering`. The migration logs one change of `numbering`, so a copy that exists receives
+the new row as an upsert; the feed format stays 8 (no reload).
 
 ## Statement and Customer dues take unmatched payments off what is due (WH-578)
 

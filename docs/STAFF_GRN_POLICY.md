@@ -96,6 +96,8 @@ The current role table comes first; the sections after it record how each role's
 | The next GRN, dispatch or invoice number under the facility's numbering rule (`suggest_document_number`, migration 127) | yes | yes | yes | **no** (`Staff access required`) |
 | Read the numbering rules (`get_document_numbering`, migration 127) | yes | yes | **no** (`Staff access required`) | no |
 | Change a numbering rule (`set_document_numbering`, migration 127) | yes | **no** (`Administrator required`) | no | no |
+| The numbering rule in the phone's copy (sync `settings` row `numbering`, migration 287, WH-693) | every rule | every rule | **the GRN rule** (no `updated_at`, `updated_by`); of dispatch and invoice only whether the server issues the number | no |
+| GRN number clash notices (`get_grn_number_clashes`, migration 287, WH-693): read only | yes | yes | **no** (`Staff access required`) | no |
 | Read or change the charging rule (`get_charging_rule`, `set_charging_rule`, migration 164) | yes | **no** (`Administrator required`) | no | no |
 | The order effect of a dispatch or GRN save before it is made (`preview_create_dispatch`, `preview_update_dispatch`, `preview_update_grn`, migration 128) | yes | yes | yes | **no** (`Staff access required`) |
 | The order effect of a GRN delete before it is made (`preview_delete_grn`, migration 128) | yes | yes | **no** (`Staff access required`) | no |
