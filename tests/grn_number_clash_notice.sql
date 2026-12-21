@@ -140,9 +140,11 @@ SELECT :'s1'::jsonb#>>'{data,grn_id}' AS holder_id \gset
 SELECT pg_temp.gc_as(:'staff_claims'::jsonb, format(
   'SELECT public.save_grn(p_gr_no=>''A0300'', p_date=>''2026-04-01T12:00:00Z'', p_customer_id=>%L::uuid, p_customer_name=>''Clash Customer B'', '
   || 'p_sender_id=>NULL, p_sender_name=>''Fixture Sender'', p_supervisor_id=>%L::uuid, p_supervisor_name=>''Clash Supervisor'', p_registration=>NULL, '
-  || 'p_note=>NULL, p_leon=>false, p_pricing_mode=>''MONTHLY'', p_items=>''[{"item_name":"Clash Potatoes","qty":5,"weight":50}]''::jsonb, '
+  || 'p_note=>NULL, p_leon=>false, p_pricing_mode=>''MONTHLY'', p_items=>%L::jsonb, '
   || 'p_images=>''[]''::jsonb, p_idempotency_key=>''gc-old-ok'', p_duration_mode=>''legacy'', p_rates=>NULL, p_warn_duplicate=>false, '
-  || 'p_issue_number=>false, p_recorded_at=>now())', :'cb', :'supervisor_profile')) AS s2ok \gset
+  || 'p_issue_number=>false, p_recorded_at=>now())', :'cb', :'supervisor_profile',
+  (SELECT jsonb_build_array(jsonb_build_object('item_id', id, 'item_name', name, 'qty', 5, 'weight', 50))
+     FROM public.items WHERE name = 'Clash Potatoes'))) AS s2ok \gset
 SELECT pg_temp.gc_assert(:'s2ok'::jsonb->>'success' = 'true' AND :'s2ok'::jsonb#>>'{data,gr_no}' = 'A0300',
   'S2: the previous argument list still saves: ' || :'s2ok');
 SELECT pg_temp.gc_counts() AS s2c \gset
