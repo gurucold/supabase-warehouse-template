@@ -63,6 +63,8 @@ BEGIN
   -- Approved document RPCs only; no shared ownership or table-policy change.
   IF role_name = 'staff' AND rpc IN (
     'save_grn','update_grn','check_grn_exists','get_next_grn_number',
+    -- The day's count of register pages read from a photo (migration 288, WH-706): whoever may create a GRN.
+    'register_photo_check','register_photo_take',
     -- A lot's rack and package mark from its row (topic "lot rack and mark change"); a customer account stays refused by the final ELSE.
     'set_lot_rack_and_mark',
     -- Edit GRN by field changes (topic "edit GRN by field changes", WH-303), as update_grn. The replaced-entries list and "mark checked"
