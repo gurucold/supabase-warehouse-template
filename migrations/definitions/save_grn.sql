@@ -1,7 +1,7 @@
 -- public.save_grn: the definition setup applies after the numbered migrations whenever this file's checksum changes
 -- (scripts/migration-plan.mjs, table warehouse_migrations.definitions). Edit the function here, never in a new migration.
 -- Starts as the function migrations 000 to 126 leave (the numbered files that patched it stay as they are, never edited).
-CREATE OR REPLACE FUNCTION public.save_grn(p_gr_no character varying, p_date timestamp with time zone, p_customer_id uuid, p_customer_name character varying, p_sender_id uuid DEFAULT NULL::uuid, p_sender_name character varying DEFAULT NULL::character varying, p_supervisor_id uuid DEFAULT NULL::uuid, p_supervisor_name character varying DEFAULT NULL::character varying, p_registration character varying DEFAULT NULL::character varying, p_note character varying DEFAULT NULL::character varying, p_leon boolean DEFAULT false, p_pricing_mode character varying DEFAULT NULL::character varying, p_items jsonb DEFAULT '[]'::jsonb, p_images jsonb DEFAULT '[]'::jsonb, p_idempotency_key text DEFAULT NULL::text, p_duration_mode character varying DEFAULT 'legacy'::character varying, p_rates jsonb DEFAULT NULL::jsonb, p_warn_duplicate boolean DEFAULT false, p_issue_number boolean DEFAULT false, p_recorded_at timestamp with time zone DEFAULT NULL::timestamp with time zone)
+CREATE OR REPLACE FUNCTION public.save_grn(p_gr_no character varying, p_date timestamp with time zone, p_customer_id uuid, p_customer_name character varying, p_sender_id uuid DEFAULT NULL::uuid, p_sender_name character varying DEFAULT NULL::character varying, p_supervisor_id uuid DEFAULT NULL::uuid, p_supervisor_name character varying DEFAULT NULL::character varying, p_registration character varying DEFAULT NULL::character varying, p_note character varying DEFAULT NULL::character varying, p_leon boolean DEFAULT false, p_pricing_mode character varying DEFAULT NULL::character varying, p_items jsonb DEFAULT '[]'::jsonb, p_images jsonb DEFAULT '[]'::jsonb, p_idempotency_key text DEFAULT NULL::text, p_duration_mode character varying DEFAULT 'legacy'::character varying, p_rates jsonb DEFAULT NULL::jsonb, p_warn_duplicate boolean DEFAULT false, p_issue_number boolean DEFAULT false, p_recorded_at timestamp with time zone DEFAULT NULL::timestamp with time zone, p_keeps_draft boolean DEFAULT false, p_device_name text DEFAULT NULL::text, p_replaces_request_key text DEFAULT NULL::text)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -37,6 +37,10 @@ AS $function$
       v_pre_mapping jsonb;
       v_accepter uuid;
       v_item_packaging character varying(40);
+      v_notice record;
+      v_notice_id uuid;
+      v_first_notice uuid;
+      v_holder record;
 BEGIN
   PERFORM warehouse_security.authorize_rpc('save_grn',jsonb_build_object('p_customer_id',p_customer_id));
   -- Migration 90: rates typed on the GRN sheet are an administrator's or a supervisor's.
@@ -93,6 +97,17 @@ BEGIN
               v_repeat := warehouse_security.offline_repeat('save_grn', p_idempotency_key, v_user_profile_id, v_digest);
               IF v_repeat IS NOT NULL THEN
                   RETURN v_repeat;
+              END IF;
+              -- WH-693: a request refused for its number (a clash notice, below) stays refused when it is sent again, also after the
+              -- other GRN was deleted: the repeat gets the first answer and no second notice. Only the draft, sent as a new request, can
+              -- save it. The key of another person or another request is refused as offline_repeat refuses it.
+              SELECT n.id, n.recorded_by, n.request_digest INTO v_notice
+                FROM grn_number_clash_notices n WHERE n.request_key = p_idempotency_key;
+              IF FOUND THEN
+                  IF v_notice.recorded_by IS DISTINCT FROM v_user_profile_id OR v_notice.request_digest IS DISTINCT FROM v_digest THEN
+                      RETURN warehouse_security.refuse('REQUEST_KEY_REUSED', 'This request key was already used for another request.', '{}'::jsonb);
+                  END IF;
+                  RETURN warehouse_security.grn_clash_answer(v_notice.id) || jsonb_build_object('idempotent', true);
               END IF;
           END IF;
       END IF;
@@ -224,6 +239,30 @@ BEGIN
       END IF;
 
       IF EXISTS (SELECT 1 FROM goodsreceived WHERE gr_no = p_gr_no) THEN
+          -- WH-693: an offline send from an app that keeps a GRN refused for its number as a draft (p_keeps_draft), with the number the
+          -- person saw (not one the server gives), is refused with a clash notice: the notice's fields only, nothing of the GRN itself.
+          -- A draft sent again (p_replaces_request_key names this person's refused request) and refused again is linked to the first
+          -- notice, whose refusal time stays the start of the 14 days. Without the marker the answer is today's (the phone holds it).
+          IF v_offline AND COALESCE(p_keeps_draft, false) AND NOT COALESCE(p_issue_number, false)
+             AND v_digest IS NOT NULL AND warehouse_security.acting_profile() IS NULL THEN
+              SELECT g.id, g.date, g.customer_id, g.customer_name INTO v_holder FROM goodsreceived g WHERE g.gr_no = p_gr_no;
+              v_first_notice := NULL;
+              IF NOT warehouse_security.is_blank_text(p_replaces_request_key) THEN
+                  SELECT COALESCE(n.first_notice_id, n.id) INTO v_first_notice
+                    FROM grn_number_clash_notices n
+                   WHERE n.request_key = p_replaces_request_key AND n.recorded_by = v_user_profile_id;
+              END IF;
+              INSERT INTO grn_number_clash_notices (
+                  request_key, request_digest, first_notice_id, refused_number, holder_grn_id, holder_grn_date, holder_customer_id,
+                  holder_customer_name, recorded_by, customer_id, customer_name, recorded_at, device_name
+              ) VALUES (
+                  p_idempotency_key, v_digest, v_first_notice, p_gr_no, v_holder.id, v_holder.date, v_holder.customer_id,
+                  v_holder.customer_name, v_user_profile_id, p_customer_id,
+                  COALESCE((SELECT name FROM customers WHERE id = p_customer_id), p_customer_name), p_recorded_at,
+                  left(warehouse_security.trimmed_reason(p_device_name), 100)
+              ) RETURNING id INTO v_notice_id;
+              RETURN warehouse_security.grn_clash_answer(v_notice_id);
+          END IF;
           -- WH-161: the code and the number beside today's message.
           RETURN warehouse_security.refuse('NUMBER_TAKEN', 'GRN number already exists: ' || p_gr_no,
               jsonb_build_object('number', p_gr_no));
@@ -478,6 +517,18 @@ BEGIN
               END IF;
           END IF;
 
+          -- WH-693: a draft saved (p_replaces_request_key names this person's refused request): its notice and the first notice of
+          -- that draft show the GRN it was saved as. A key that names no notice of this person changes nothing.
+          IF NOT warehouse_security.is_blank_text(p_replaces_request_key) THEN
+              UPDATE grn_number_clash_notices n
+                 SET saved_grn_id = v_grn_id, saved_grn_number = p_gr_no, saved_at = now()
+               WHERE n.recorded_by = v_user_profile_id
+                 AND n.saved_at IS NULL
+                 AND n.id IN (SELECT x FROM grn_number_clash_notices r,
+                                LATERAL (VALUES (r.id), (COALESCE(r.first_notice_id, r.id))) AS v(x)
+                               WHERE r.request_key = p_replaces_request_key AND r.recorded_by = v_user_profile_id);
+          END IF;
+
           v_result := jsonb_build_object(
               'success', true,
               'message', 'GRN created successfully',
@@ -536,5 +587,5 @@ BEGIN
   END;
   $function$;
 
-REVOKE ALL ON FUNCTION public.save_grn(character varying,timestamp with time zone,uuid,character varying,uuid,character varying,uuid,character varying,character varying,character varying,boolean,character varying,jsonb,jsonb,text,character varying,jsonb,boolean,boolean,timestamp with time zone) FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.save_grn(character varying,timestamp with time zone,uuid,character varying,uuid,character varying,uuid,character varying,character varying,character varying,boolean,character varying,jsonb,jsonb,text,character varying,jsonb,boolean,boolean,timestamp with time zone) TO service_role, authenticated;
+REVOKE ALL ON FUNCTION public.save_grn(character varying,timestamp with time zone,uuid,character varying,uuid,character varying,uuid,character varying,character varying,character varying,boolean,character varying,jsonb,jsonb,text,character varying,jsonb,boolean,boolean,timestamp with time zone,boolean,text,text) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.save_grn(character varying,timestamp with time zone,uuid,character varying,uuid,character varying,uuid,character varying,character varying,character varying,boolean,character varying,jsonb,jsonb,text,character varying,jsonb,boolean,boolean,timestamp with time zone,boolean,text,text) TO service_role, authenticated;
