@@ -142,7 +142,7 @@ BEGIN
     -- One sensor (migration 74).
     'get_sensor_device',
     -- The print "View jobs" sheet (migration 123); customers stay refused by the final ELSE.
-    'get_print_jobs','cancel_print_job'
+    'get_print_jobs'
   ) THEN RETURN; END IF;
   -- Photo removal in the edit forms (owner decision, 2026-10-11): a photo of a
   -- receipt or dispatch that staff can open for editing, and that is confirmed

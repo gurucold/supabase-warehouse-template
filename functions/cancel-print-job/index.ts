@@ -2,7 +2,7 @@
 // Stops a print job for real. Who may cancel: administrators, supervisors and staff, any job (owner decision, migration 123).
 // Body: { "print_job_id": "<uuid>" }. The CUPS job is cancelled first (IPP Cancel-Job); only when CUPS cancelled it is the row
 // marked 'cancelled'. Jobs the print service cannot stop answer 409 CANNOT_CANCEL (see functions/_shared/print-cancel.ts).
-// The cancel_print_job database function only marks a row; the app calls this function instead.
+// The database function cancel_print_job, which only marked a row, was dropped in migration 302 (WH-744).
 
 import { securityHeaders } from '../_shared/security-headers.ts'
 import { validatePrintAccess, createAuthErrorResponse } from '../_shared/auth-helpers.ts'

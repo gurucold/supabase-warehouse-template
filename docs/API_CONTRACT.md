@@ -23,7 +23,7 @@ calls (the name is in a variable: `src/config/supabaseConfig.ts`, `src/utils/ser
 (for example `get_dispatch_list`), so it must not be used.
 `get-config` still publishes `urls.realtime` for older app builds that require it; it will be removed only in a release whose app-compat minimum excludes them. The printing functions (`print-grn-preprinted`, `print-dispatch-preprinted`, `print-invoice-preprinted`,
 `get-printer-status`) are served by the router (`functions/main/index.ts`) and answer 503 `PRINTING_OFF` only while the `printing` capability is off; the app names the three preprinted ones through a variable, so they are not in the literal
-count. There is no `manage-print-jobs` function. `cancel-print-job` stops a job for real (IPP Cancel-Job, then the row; admin, supervisor and staff may cancel any job; a job the print service cannot stop answers 409 `CANNOT_CANCEL`) and `sweep-print-jobs` (service-role key only, called by the checker) settles jobs stuck `queued` or `printing` after 5 minutes as `unknown`. `get_print_jobs` and `cancel_print_job` (the print "View jobs" sheet; `cancel_print_job` only marks the row) are open to admin, supervisor and staff since migration 123; customers and anon are refused. Since migration 183 `get_print_jobs` also answers `server_now` (the server's time of the read), which the sheet compares with each job's `updated_at` instead of the phone's clock.
+count. There is no `manage-print-jobs` function. `cancel-print-job` stops a job for real (IPP Cancel-Job, then the row; admin, supervisor and staff may cancel any job; a job the print service cannot stop answers 409 `CANNOT_CANCEL`) and `sweep-print-jobs` (service-role key only, called by the checker) settles jobs stuck `queued` or `printing` after 5 minutes as `unknown`. `cancel_print_job`, which only marked the row while the paper came out, was dropped (migration 302). `get_print_jobs` (the print "View jobs" sheet) is open to admin, supervisor and staff since migration 123; customers and anon are refused. Since migration 183 `get_print_jobs` also answers `server_now` (the server's time of the read), which the sheet compares with each job's `updated_at` instead of the phone's clock.
 
 The checker exits 1 only for a missing name or, with `--live`, a mismatch. Name presence is not signature, security or
 behaviour validation, and a missing endpoint is never replaced with a success stub to make the check pass.
@@ -234,6 +234,11 @@ CANCEL_FAILED` when CUPS could not be reached; `400 INVALID_REQUEST` for a missi
 `422 {"success": false, "code": "TOO_MANY_DOCUMENTS", "error": "…", "max": 100}`; nothing is printed and no `print_jobs` row is
 written. Cancelled invoices of the range and numbers that do not exist do not count; an invoice that is in the range and is then
 skipped because it does not fit the form does. A request cannot change the limit.
+
+**Which numbers a range holds (migration 302, WH-744).** A GRN or dispatch number is read as what stands in front, digits, and letters behind
+(`A0998`, `A1000B`, `9998`, `GRN/26-27/0998`). When both ends have the same front, the digits are compared as a number: 9998 to 10002 is five
+numbers, 1200 to 1210 holds no 12000. Otherwise the ends are compared as text. Capital and small letters count the same. A GRN number given
+as both ends is that number only.
 
 **The customer on the pre-printed invoice (migration 292, WH-733).** For a document made with the GST details (`doc_type` other than
 `invoice`) `get_invoice_range_for_print` answers `gstin` and `address` as they were saved with the document (`address` without the PIN code)
