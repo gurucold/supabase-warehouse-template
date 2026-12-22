@@ -24,8 +24,9 @@ old tag's dependency set under the new application.
    lockfile version of its own lock. The build's `npm install` runs that npm under the image's `/app/.npmrc` (`engine-strict`,
    `allow-git=root`, `strict-allow-scripts`), so keep the publisher's `engines` and `allowScripts`.
 4. Set the tag and digest in `Dockerfile` (`FROM ... AS patched`), keep stage 2's Node image (`node:<x>-alpine<y>`)
-   equal in major, minor and Alpine to the publisher image's (`docker run --rm --entrypoint node
-   supabase/storage-api:<tag> -v`; `cat /etc/alpine-release` in the same image) and set `ENV VERSION` to the tag's
+   equal in major and Alpine to the publisher image's and never older (`docker run --rm --entrypoint node
+   supabase/storage-api:<tag> -v`; `cat /etc/alpine-release` in the same image; a newer minor or patch is right when Node has a
+   security fix that the publisher's lacks) and set `ENV VERSION` to the tag's
    version. Build with `--no-cache`, and scan
    the result (`trivy image --severity HIGH,CRITICAL`). Raise or override what
    the scan still names and repeat from step 3. The build fails if the image's npm
@@ -141,7 +142,7 @@ below (v1.95.0, npm 12.2.1) kept all five raises and their overrides, because th
 vulnerable copies, and dropped none of them; it dropped only other overrides.
 
 2026-11-21, v1.80.2 to v1.95.0 (Dependabot #224): v1.85.0 moved the publisher image to Node 26 and npm 12, so stage 2 is
-`node:26.13.1-alpine3.24` (Node 26.13.1 since #235; the publisher's stage 1 is 26.13.0, same major and Alpine 3.24.3) and the manifest takes the publisher's `packageManager`
+`node:26.15.1-alpine3.24` (since WH-708, the 2026-12-22 entry below; the publisher's stage 1 has an older Node 26, same major and Alpine 3.24) and the manifest takes the publisher's `packageManager`
 (`npm@12.2.1`), `engines` (Node 26, npm 12.2.1), `allowScripts` and its own override of `@fastify/busboy` (3.2.4, under
 `@fastify/multipart`). The lock was regenerated from the v1.95.0 manifest and lock with npm 12.2.1 (`--lockfile-version 2`, the
 publisher's); npm 11.12.1 writes the same bytes. Dropped because the new tree already meets them or they would now go backwards:
@@ -177,3 +178,9 @@ and the `glob@^10` and `glob@^13` overrides from 14.0.2 to 14.0.9 (GHSA-qxr8-q82
 GHSA-37g9-w4hg-h9qr high) within their parents' caret ranges. Regenerated the lockfile with `npx -y npm@12.2.1 install
 --package-lock-only --ignore-scripts --lockfile-version 2` (twice, identical sha256); `npm audit --omit=dev` reports 0 vulnerabilities
 and `npm ls --omit=dev --all` passes.
+
+2026-12-22 (WH-708): stage 2 moves from Node 26.13.1 to 26.15.1 for
+[CVE-2026-143945](https://nvd.nist.gov/vuln/detail/CVE-2026-143945) (critical; a malformed JSON body corrupts the memory of a
+Node 26 process below 26.15.1). It also brings the Node security release 26.15.0 (http2, tls, crypto, fs). Same major, so the
+native modules built in the publisher's image load unchanged (`process.versions.modules` is 147 in both). The publisher's
+v1.98.5 image still has 26.13.0, which only runs npm during the build. The manifest and the lock do not change.
