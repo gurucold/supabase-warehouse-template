@@ -120,8 +120,8 @@ BEGIN
   PERFORM pg_temp.ous_set_caps('60', '60', '300');
   -- Insert 150 unknown attempts spread over the last 20 hours so hourly limit is not hit.
   FOR i IN 1..150 LOOP
-    INSERT INTO public.otp_verifications(phone_number, otp_code, expires_at, created_at, quota_known)
-    VALUES ('91972000' || lpad(i::text, 4, '0'), '123456', now() + interval '5 minutes', now() - interval '3 hours', false)
+    INSERT INTO public.otp_verifications(phone_number, otp_code, expires_at, created_at, quota_known, purpose)
+    VALUES ('91972000' || lpad(i::text, 4, '0'), '123456', now() + interval '5 minutes', now() - interval '3 hours', false, 'login')
     RETURNING id INTO req;
     INSERT INTO warehouse_security.otp_provider_attempts(request_id, status, attempts, created_at)
     VALUES (req, 'success', 1, now() - interval '3 hours');
@@ -153,8 +153,8 @@ BEGIN
   -- Reset hourly window and fill daily unknown attempts to 150.
   UPDATE warehouse_security.operator_otp_global_limit SET hourly_count = 0, unknown_count = 0, window_started = now() WHERE id;
   FOR i IN 1..90 LOOP
-    INSERT INTO public.otp_verifications(phone_number, otp_code, expires_at, created_at, quota_known)
-    VALUES ('91973002' || lpad(i::text, 4, '0'), '123456', now() + interval '5 minutes', now() - interval '4 hours', false)
+    INSERT INTO public.otp_verifications(phone_number, otp_code, expires_at, created_at, quota_known, purpose)
+    VALUES ('91973002' || lpad(i::text, 4, '0'), '123456', now() + interval '5 minutes', now() - interval '4 hours', false, 'login')
     RETURNING id INTO req;
     INSERT INTO warehouse_security.otp_provider_attempts(request_id, status, attempts, created_at)
     VALUES (req, 'success', 1, now() - interval '4 hours');
@@ -174,8 +174,8 @@ BEGIN
   PERFORM pg_temp.ous_reset();
   PERFORM pg_temp.ous_set_caps('300', '60', NULL);
   FOR i IN 1..200 LOOP
-    INSERT INTO public.otp_verifications(phone_number, otp_code, expires_at, created_at, quota_known)
-    VALUES ('91974000' || lpad(i::text, 4, '0'), '123456', now() + interval '5 minutes', now() - interval '5 hours', false)
+    INSERT INTO public.otp_verifications(phone_number, otp_code, expires_at, created_at, quota_known, purpose)
+    VALUES ('91974000' || lpad(i::text, 4, '0'), '123456', now() + interval '5 minutes', now() - interval '5 hours', false, 'login')
     RETURNING id INTO req;
     INSERT INTO warehouse_security.otp_provider_attempts(request_id, status, attempts, created_at)
     VALUES (req, 'success', 1, now() - interval '5 hours');

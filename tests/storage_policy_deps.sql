@@ -45,7 +45,19 @@ DECLARE
     'starter_manager_images_delete -> public.dispatch.disp_image_url',
     'starter_manager_images_delete -> public.dispatch_images.storage_path',
     'starter_manager_images_delete -> public.goodsreceived.gr_image_url',
-    'starter_manager_images_delete -> public.grn_images.storage_path'
+    'starter_manager_images_delete -> public.grn_images.storage_path',
+    'starter_manager_images_insert -> public.dispatch.disp_image_url',
+    'starter_manager_images_insert -> public.dispatch_images.status',
+    'starter_manager_images_insert -> public.dispatch_images.storage_path',
+    'starter_manager_images_insert -> public.goodsreceived.gr_image_url',
+    'starter_manager_images_insert -> public.grn_images.status',
+    'starter_manager_images_insert -> public.grn_images.storage_path',
+    'starter_manager_images_update -> public.dispatch.disp_image_url',
+    'starter_manager_images_update -> public.dispatch_images.status',
+    'starter_manager_images_update -> public.dispatch_images.storage_path',
+    'starter_manager_images_update -> public.goodsreceived.gr_image_url',
+    'starter_manager_images_update -> public.grn_images.status',
+    'starter_manager_images_update -> public.grn_images.storage_path'
   ];
   actual text[];
   missing text[];

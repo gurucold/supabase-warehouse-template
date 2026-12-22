@@ -305,8 +305,8 @@ BEGIN
   PERFORM pg_temp.nan_assert(
     (dues#>>'{totals,invoices_amount}') IS DISTINCT FROM 'NaN'
     AND (dues#>>'{totals,invoices_amount}')::numeric <> 'NaN'::numeric
-    AND (dues#>>'{totals,invoices_amount}')::numeric = 100,
-    'get_customer_dues totals.invoices_amount is finite 100: ' || (dues->'totals')::text);
+    AND (dues#>>'{totals,invoices_amount}')::numeric = 150,
+    'get_customer_dues totals.invoices_amount is finite 150: ' || (dues->'totals')::text);
 END $$;
 RESET ROLE;
 

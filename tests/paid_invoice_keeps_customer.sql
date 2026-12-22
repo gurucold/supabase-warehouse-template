@@ -420,7 +420,7 @@ END $$;
 RESET ROLE;
 
 -- Cancelled partner -> moves like a single invoice (paid to B1 -> INVOICE_HAS_PAYMENTS; unpaid to A2 -> succeeds).
-UPDATE public.invoice SET cancelled_at = now() WHERE id = :'inv_p2'::uuid;
+UPDATE public.invoice SET cancelled_at = now(), cancelled_by = :'admin_profile'::uuid, cancel_reason = 'Cancelled partner fixture' WHERE id = :'inv_p2'::uuid;
 SELECT set_config('request.jwt.claims', :'admin_claims', true);
 SET LOCAL ROLE authenticated;
 DO $$
@@ -442,10 +442,10 @@ DO $$
 DECLARE ctx record; res jsonb;
 BEGIN
   SELECT * INTO ctx FROM pkc_ctx;
-  res := pg_temp.pkc_update(ctx.inv_p1, jsonb_build_object('inv_no', 72602, 'inv_fin_year', 2026, 'customer_id', ctx.cust_a, 'customer_name', 'PKC Customer A',
+  res := pg_temp.pkc_update(ctx.inv_p1, jsonb_build_object('inv_no', 72602, 'inv_fin_year', 2026, 'customer_id', ctx.cust_b, 'customer_name', 'PKC Customer B',
     'inv_date', '2026-05-04T12:00:00Z', 'total', 0, 'tax_amount', 0, 'labour', 0, 'discount', 0, 'duration_mode', 'legacy',
-    'gr_id', ctx.a2->>'grn_id', 'gr_no', 'A2'), ctx.a2->'lines');
-  PERFORM pg_temp.pkc_assert(res->>'success' = 'true', 'cancelled partner unpaid move to A2 succeeds: ' || res::text);
+    'gr_id', ctx.b1->>'grn_id', 'gr_no', 'B1'), ctx.b1->'lines');
+  PERFORM pg_temp.pkc_assert(res->>'success' = 'true', 'cancelled partner unpaid move to free B1 succeeds: ' || res::text);
 END $$;
 RESET ROLE;
 

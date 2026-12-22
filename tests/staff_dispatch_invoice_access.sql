@@ -235,6 +235,7 @@ SELECT pg_temp.core_assert(public.cancel_dispatch_image_upload(:'own_pending_ima
 SELECT pg_temp.core_assert((SELECT count(*)=1 FROM public.dispatch_images),'cancelled own pending metadata removed');
 SELECT public.register_dispatch_image_upload(:'dispatch_a'::uuid,'fixture.webp',32,'image/webp') AS dispatch_upload \gset
 SELECT pg_temp.core_assert(:'dispatch_upload'::jsonb->>'success'='true','staff registers dispatch attachment: '||COALESCE(:'dispatch_upload'::jsonb->>'error',''));
+SELECT set_config('storage.operation', 'storage.object.upload', true);
 INSERT INTO storage.objects(bucket_id,name) VALUES ('dispatch-images',:'dispatch_upload'::jsonb->>'storage_path');
 SELECT pg_temp.core_assert((SELECT count(*)=1 FROM storage.objects WHERE bucket_id='dispatch-images'),'own pending dispatch object readable');
 DO $$ BEGIN

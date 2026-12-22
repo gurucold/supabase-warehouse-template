@@ -74,7 +74,10 @@ test('every function the router can start has a list, and the router passes only
   // Print routes (refused with PRINTING_OFF while the capability is off), the service-key route, and cancel-print-job, which stays
   // open while printing is off.
   const setOf = variable => [...new RegExp(`const ${variable} = new Set\\(\\[([^\\]]+)\\]\\)`).exec(router)[1].matchAll(/'([a-z-]+)'/g)].map(match => match[1]);
-  assert.deepEqual(setOf('printFunctions'), ['get-printer-status', 'print-via-ipp', 'print-grn-preprinted', 'print-dispatch-preprinted', 'print-invoice-preprinted']);
+  assert.deepEqual(setOf('printFunctions'), ['get-printer-status', 'print-grn-preprinted', 'print-dispatch-preprinted', 'print-invoice-preprinted']);
+  assert.equal(existsSync(join(functions, 'print-via-ipp/index.ts')), false, 'WH-734: print-via-ipp is removed');
+  assert.ok(!allowed.includes('print-via-ipp'), 'WH-734: print-via-ipp is not routable');
+  assert.equal(workerEnvNames['print-via-ipp'], undefined, 'WH-734: print-via-ipp has no worker env list');
   assert.deepEqual(setOf('serviceFunctions'), ['sweep-print-jobs']);
   assert.match(router, /\.\.\.printFunctions, 'cancel-print-job'/);
   for (const name of [...setOf('printFunctions'), 'cancel-print-job', 'sweep-print-jobs']) {
@@ -88,8 +91,8 @@ test('every function the router can start has a list, and the router passes only
   }
   // PRINTBRIDGE_TOKEN reaches the workers that send to the bridge, and no other.
   const withToken = Object.keys(workerEnvNames).filter(name => workerEnvNames[name].includes('PRINTBRIDGE_TOKEN')).sort();
-  assert.deepEqual(withToken, ['get-printer-status', 'print-dispatch-preprinted', 'print-grn-preprinted', 'print-invoice-preprinted', 'print-via-ipp']);
-  assert.deepEqual(Object.fromEntries(workerEnv('print-via-ipp', { ...container, PRINT_TRANSPORT: 'bridge', PRINTER_NAME: 'LQ1310_RAW', PRINTBRIDGE_URL: 'http://192.0.2.1:6632', PRINTBRIDGE_TOKEN: 'unit-token' }))
+  assert.deepEqual(withToken, ['get-printer-status', 'print-dispatch-preprinted', 'print-grn-preprinted', 'print-invoice-preprinted']);
+  assert.deepEqual(Object.fromEntries(workerEnv('print-grn-preprinted', { ...container, PRINT_TRANSPORT: 'bridge', PRINTER_NAME: 'LQ1310_RAW', PRINTBRIDGE_URL: 'http://192.0.2.1:6632', PRINTBRIDGE_TOKEN: 'unit-token' }))
     .PRINTBRIDGE_TOKEN, 'unit-token');
   assert.ok(!workerEnv('get-config', { ...container, PRINTBRIDGE_TOKEN: 'unit-token' }).some(([key]) => key === 'PRINTBRIDGE_TOKEN'));
   // The container environment is read once, as the source the list selects from.

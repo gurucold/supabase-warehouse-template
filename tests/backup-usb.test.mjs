@@ -392,7 +392,7 @@ test('scan starts a backup for each attached enrolled drive; uninstall removes e
     writeFileSync(join(f.state, 'config/backup-nightly'), `${nightly}\n`);
     const scan = f.asRoot(['scan']);
     assert.equal(scan.status, 0, scan.stderr);
-    assert.match(f.calls(), /^systemctl start --no-block warehouse-usb-backup@sdb1\.service$/m);
+    assert.match(f.calls(), /^systemctl start --no-block warehouse-usb-backup@daily_sdb1\.service$/m);
     f.put('uuids', 'sda2 210f776f\n');
     assert.match(f.asRoot(['scan']).stdout, /No enrolled drive is attached/);
 
@@ -1124,20 +1124,22 @@ test('WH-712: scan copies nightly backup once without running backup.sh, defers 
     const [night, newest] = f.backups(2);
     writeFileSync(join(f.state, 'config/backup-nightly'), `${night}\n`);
 
-    // 1. Scan offers `night` once, writes daily mark, starts unit
+    // 1. Scan offers `night` without writing a mark file or usb-backup.daily, and starts @daily_sdb1
     const scan1 = f.asRoot(['scan']);
     assert.equal(scan1.status, 0, scan1.stderr);
     assert.match(scan1.stdout, new RegExp(`Started the daily copy of ${night} to drive ${UUID}`));
-    assert.equal(readFileSync(join(f.runDir, 'daily.sdb1'), 'utf8').trim(), night);
-    assert.equal(readFileSync(join(f.state, 'config/usb-backup.daily'), 'utf8').trim(), `${UUID} ${night}`);
+    assert.equal(existsSync(join(f.runDir, 'daily.sdb1')), false, 'no daily mark file is written');
+    assert.equal(existsSync(join(f.state, 'config/usb-backup.daily')), false, 'scan alone must not note usb-backup.daily');
+    assert.match(f.calls(), /^systemctl start --no-block warehouse-usb-backup@daily_sdb1\.service$/m);
 
-    // 2. Running with the daily mark copies `night` WITHOUT calling backup.sh
+    // 2. Running @daily_sdb1 copies `night` WITHOUT calling backup.sh and notes usb-backup.daily under the lock
     const backupLog = join(f.scratch, 'backup-called.log');
     writeFileSync(join(f.root, 'scripts/backup.sh'), `#!/usr/bin/env bash\necho called >> "${backupLog}"\nexit 1\n`, { mode: 0o755 });
-    const runRes = f.run(['run', '--device', 'sdb1'], { ...f.verifyEnv(), WAREHOUSE_USB_BACKUP_FRESH: 'yes' });
+    const runRes = f.run(['run', '--device', 'daily_sdb1'], { ...f.verifyEnv(), WAREHOUSE_USB_BACKUP_FRESH: 'yes' });
     assert.equal(runRes.status, 0, runRes.stderr + runRes.stdout);
     assert.match(runRes.stdout, new RegExp(`Daily copy of the nightly backup ${night}: no fresh backup is taken`));
     assert.equal(existsSync(backupLog), false, 'daily copy must never invoke backup.sh');
+    assert.equal(readFileSync(join(f.state, 'config/usb-backup.daily'), 'utf8').trim(), `${UUID} ${night}`);
     assert.deepEqual(f.archives(), [`${night}.tar.enc`]);
 
     // 3. Second scan for the same night does NOT start a second copy (even if copy had failed: offered once per night)
@@ -1174,9 +1176,8 @@ test('WH-712: scan copies nightly backup once without running backup.sh, defers 
       }
     }
 
-    // 5. Manual attach (no daily mark) copies `newest` and records it in usb-backup.daily so scan does not copy it again
+    // 5. Manual attach (sdb1) copies `newest` and records it in usb-backup.daily so scan does not copy it again
     writeFileSync(join(f.state, 'config/backup-nightly'), `${newest}\n`);
-    rmSync(join(f.runDir, 'daily.sdb1'), { force: true });
     const manual = f.run(['run', '--device', 'sdb1'], { ...f.verifyEnv(), WAREHOUSE_USB_BACKUP_FRESH: 'no' });
     assert.equal(manual.status, 0, manual.stderr + manual.stdout);
     assert.equal(readFileSync(join(f.state, 'config/usb-backup.daily'), 'utf8').trim(), `${UUID} ${newest}`);
@@ -1228,9 +1229,10 @@ test('WH-712: watch.mjs keeps PASS_SAFE_CHECKS running during a USB copy with he
   const otherCmd = makeWatchWorld({ startedIso: '2026-12-22T04:00:00Z', cmdline: 'sleep\x00300\x00' });
   try { assert.equal(W.runningUsbCopy(otherCmd.ctx), null); } finally { otherCmd.clean(); }
 
-  // Live USB copy (1h old): PASS_SAFE_CHECKS run, others do not, readingsFeed.held is false
+  // Live USB copy (1h old): PASS_SAFE_CHECKS run, others do not, readingsFeed.held is false, plannedStop is null (WH-778)
   const live = makeWatchWorld({ startedIso: '2026-12-22T04:00:00Z' });
   try {
+    assert.equal(W.plannedStop(live.ctx), null, 'USB copy is not a planned stop');
     const ran = [];
     let feedHeld = null;
     await W.runOnce(live.deps, {
@@ -1247,8 +1249,8 @@ test('WH-712: watch.mjs keeps PASS_SAFE_CHECKS running during a USB copy with he
     assert.equal(feedHeld, false, 'USB copy stops no service so readingsFeed.held must be false');
   } finally { live.clean(); }
 
-  // Stuck USB copy (6h old): treated as stuck operator lock
-  const stuck = makeWatchWorld({ startedIso: '2026-12-21T23:00:00Z', busySince: now - 6 * 3600000 });
+  // Stuck USB copy (6h old): treated as stuck operator lock even on the first look (busySince null, WH-778)
+  const stuck = makeWatchWorld({ startedIso: '2026-12-21T23:00:00Z', busySince: null });
   try {
     const ran = [];
     await W.runOnce(stuck.deps, {
@@ -1257,8 +1259,107 @@ test('WH-712: watch.mjs keeps PASS_SAFE_CHECKS running during a USB copy with he
       ],
       heal: false,
     });
-    assert.deepEqual(ran, ['http_health'], 'USB copy >= 6h is stuck and runs full checks');
+    assert.deepEqual(ran, ['http_health'], 'USB copy >= 6h is stuck on first look and runs full checks');
   } finally { stuck.clean(); }
+});
+
+test('WH-712r1: start failure retries next check, run sdb1 is never daily, mount/unmount respect owner, two drives start, lock lost and unwritable note leave no copy', () => {
+  const f = fixture('warehouse-wh712r1-');
+  const shimDir = join(f.scratch, 'r1shims');
+  mkdirSync(shimDir, { recursive: true });
+  writeFileSync(join(shimDir, 'systemctl'), String.raw`#!/bin/sh
+echo "systemctl $*" >> "$FAKE_LOG"
+if [ "$1" = "show" ] && [ "$2" = "-p" ] && [ "$3" = "ActiveState" ] && [ "$4" = "--value" ]; then
+  cat "$FAKE_DIR/active.$5" 2>/dev/null || echo inactive
+  exit 0
+fi
+if [ "$1" = "start" ] && [ "$FAKE_FAIL_START" = "1" ]; then
+  exit 1
+fi
+exit 0
+`, { mode: 0o755 });
+  const r1Env = (extra = {}) => ({ PATH: `${shimDir}:${f.scratch}/shims:${f.scratch}/dockerbin:${process.env.PATH}`, ...extra });
+  try {
+    assert.equal(f.asRoot(['setup', '--state', f.state, '--enroll', 'sdb1']).status, 0);
+    const [night] = f.backups(1);
+    writeFileSync(join(f.state, 'config/backup-nightly'), `${night}\n`);
+
+    // 1. Start fails -> scan exits 1 and writes no note; next check starts it
+    const failScan = f.asRoot(['scan'], r1Env({ FAKE_FAIL_START: '1' }));
+    assert.equal(failScan.status, 1);
+    assert.match(failScan.stderr, /the next check tries again/);
+    assert.equal(existsSync(join(f.state, 'config/usb-backup.daily')), false);
+    const retryScan = f.asRoot(['scan'], r1Env());
+    assert.equal(retryScan.status, 0, retryScan.stderr);
+    assert.match(f.calls(), /^systemctl start --no-block warehouse-usb-backup@daily_sdb1\.service$/m);
+
+    // 2. Two attached enrolled drives both start in one check (even when the first fails)
+    const uuid2 = '9B22-44CC';
+    writeFileSync(join(f.etc, 'warehouse-usb-backup.drives'), `${UUID} ${PART}\n${uuid2} deadbeef-02\n`);
+    f.put('uuids', `sda2 210f776f\nsdb1 ${UUID}\nsdc1 ${uuid2}\n`);
+    writeFileSync(join(f.scratch, 'tools.log'), '');
+    const twoScan = f.asRoot(['scan'], r1Env());
+    assert.equal(twoScan.status, 0, twoScan.stderr);
+    assert.match(f.calls(), /^systemctl start --no-block warehouse-usb-backup@daily_sdb1\.service$/m);
+    assert.match(f.calls(), /^systemctl start --no-block warehouse-usb-backup@daily_sdc1\.service$/m);
+
+    // 3. mount daily_sdb1 gives way while @sdb1 is activating, and unmount daily_sdb1 leaves a drive owned by attach
+    f.put('active.warehouse-usb-backup@sdb1.service', 'activating\n');
+    const yieldMount = f.asRoot(['mount', 'daily_sdb1'], r1Env());
+    assert.equal(yieldMount.status, 1);
+    assert.match(yieldMount.stderr, /daily copy waits for the next check/);
+    mkdirSync(f.runDir, { recursive: true });
+    writeFileSync(join(f.runDir, 'owner.sdb1'), 'attach\n');
+    writeFileSync(join(f.scratch, 'tools.log'), '');
+    const leaveUnmount = f.asRoot(['unmount', 'daily_sdb1'], r1Env());
+    assert.equal(leaveUnmount.status, 0, leaveUnmount.stderr);
+    assert.doesNotMatch(f.calls(), /^umount /m);
+    assert.equal(readFileSync(join(f.runDir, 'owner.sdb1'), 'utf8').trim(), 'attach');
+
+    // 4. run --device sdb1 is never a daily copy even if a stale daily.sdb1 mark exists
+    writeFileSync(join(f.runDir, 'daily.sdb1'), `${night}\n`);
+    const attachRun = f.run(['run', '--device', 'sdb1'], { ...f.verifyEnv(), WAREHOUSE_USB_BACKUP_FRESH: 'no' });
+    assert.equal(attachRun.status, 0, attachRun.stderr + attachRun.stdout);
+    assert.doesNotMatch(attachRun.stdout, /Daily copy of the nightly backup/);
+
+    // 5. Daily copy when operator lock is held: exits 0, records no failure, writes no note
+    const night2 = 'warehouse-20990202T023000Z';
+    f.localBackup(night2);
+    writeFileSync(join(f.state, 'config/backup-nightly'), `${night2}\n`);
+    rmSync(join(f.state, 'config/usb-backup.last'), { force: true });
+    const lockFile = join(f.state, 'config/operator.lock');
+    writeFileSync(lockFile, '');
+    const lockHolder = spawn('flock', ['-x', lockFile, 'sleep', '30'], { stdio: 'ignore', detached: true });
+    try {
+      let locked = false;
+      for (let i = 0; i < 40; i++) {
+        if (spawnSync('flock', ['-n', lockFile, 'true']).status !== 0) { locked = true; break; }
+        pause(50);
+      }
+      assert.equal(locked, true);
+      const deferred = f.run(['run', '--device', 'daily_sdb1'], { ...f.verifyEnv(), WAREHOUSE_USB_BACKUP_FRESH: 'no', WAREHOUSE_USB_BACKUP_LOCK_WAIT: '0' });
+      assert.equal(deferred.status, 0, deferred.stderr + deferred.stdout);
+      assert.match(deferred.stdout, /daily copy waits for the next check/);
+      assert.equal(existsSync(join(f.state, 'config/usb-backup.last')), false, 'lock lost must record no failure');
+      assert.doesNotMatch(readFileSync(join(f.state, 'config/usb-backup.daily'), 'utf8'), new RegExp(night2));
+    } finally {
+      try { process.kill(-lockHolder.pid, 'SIGKILL'); } catch { /* already gone */ }
+      for (let i = 0; i < 40; i++) {
+        if (spawnSync('flock', ['-n', lockFile, 'true']).status === 0) break;
+        pause(25);
+      }
+    }
+
+    // 6. Unwritable usb-backup.daily directory entry: no copy is made
+    writeFileSync(join(f.state, 'config/usb-backup.daily'), `${UUID} ${night}\n`);
+    chmodSync(join(f.state, 'config'), 0o555);
+    try {
+      const noNote = f.run(['run', '--device', 'daily_sdb1'], { ...f.verifyEnv(), WAREHOUSE_USB_BACKUP_FRESH: 'no' });
+      assert.notEqual(noNote.status, 0);
+      assert.match(noNote.stderr, /Could not write .*usb-backup\.daily/);
+      assert.equal(f.archives().includes(`${night2}.tar.enc`), false);
+    } finally { chmodSync(join(f.state, 'config'), 0o700); }
+  } finally { f.cleanup(); }
 });
 
 test('WH-712: STANDARD_INSTALL.md and OPERATOR_INSTALL.md document drive stays plugged in, daily copy behavior, and --no-daily', () => {

@@ -121,6 +121,7 @@ SELECT pg_temp.grn_assert(:'upload'::jsonb->>'success'='true','staff registers a
 -- These policies use the registered GRN metadata's uploaded_by, not Storage's
 -- legacy owner FK to auth.users. Operator sessions do not create GoTrue users;
 -- leave that unrelated nullable column unset in this SQL-only policy fixture.
+SELECT set_config('storage.operation', 'storage.object.upload', true);
 INSERT INTO storage.objects(bucket_id,name)
  VALUES ('grn-images',:'upload'::jsonb->>'storage_path');
 SELECT pg_temp.grn_assert((SELECT count(*)=1 FROM storage.objects),'own pending upload readable');
@@ -134,7 +135,17 @@ DO $$ BEGIN
   INSERT INTO storage.objects(bucket_id,name) VALUES ('dispatch-images','unrelated.webp');
   RAISE EXCEPTION 'unrelated bucket staff upload accepted';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ -- WH-774: signed upload URLs and missing storage.operation are refused even for a registered pending path.
 END $$;
+SELECT set_config('storage.operation', 'storage.object.sign_upload_url', true);
+DO $$ BEGIN
+ BEGIN
+  INSERT INTO storage.objects(bucket_id,name)
+   VALUES ('grn-images', (SELECT storage_path FROM public.grn_images WHERE status='pending' ORDER BY created_at DESC LIMIT 1));
+  RAISE EXCEPTION 'sign_upload_url accepted';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $$;
+SELECT set_config('storage.operation', 'storage.object.upload', true);
 
 SELECT pg_temp.grn_assert(public.confirm_grn_image_upload((:'upload'::jsonb->>'image_id')::uuid,
  (:'upload'::jsonb->>'upload_token')::uuid)->>'success'='true','staff confirms own attachment');

@@ -248,6 +248,7 @@ SELECT pg_temp.img_assert((SELECT count(*)=3 AND bool_and(status='confirmed' AND
 SELECT pg_temp.img_assert(pg_temp.img_refused(format('SELECT public.confirm_grn_image_upload(%L::uuid,%L::uuid)',
  :'reg_b_pending'::jsonb->>'image_id',:'reg_b_pending'::jsonb->>'upload_token'),'%Staff access required%'),'a customer cannot confirm an upload');
 -- A customer account writes to neither image bucket, not even into its own document's folder.
+SELECT set_config('storage.operation', 'storage.object.upload', true);
 SELECT pg_temp.img_assert(pg_temp.img_refused(format('INSERT INTO storage.objects(bucket_id,name) VALUES (%L,%L)','grn-images','headers/'||:'grn_b'||'/by-customer.webp'),
  '%row-level security%'),'a customer cannot add a file to the receipt image bucket');
 SELECT pg_temp.img_assert(pg_temp.img_refused(format('INSERT INTO storage.objects(bucket_id,name) VALUES (%L,%L)','dispatch-images',:'dispatch_b'||'/by-customer.webp'),

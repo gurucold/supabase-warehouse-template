@@ -93,21 +93,17 @@ test("a job query reply says whether CUPS still lists the job", () => {
   }
 });
 
-test('all six places that read an IPP reply validate it', () => {
+test('all five places that read an IPP reply validate it', () => {
   const status = read('get-printer-status/index.ts');
   assert.match(status, /printerStatusFromReply\(result\)/);
   assert.ok(!status.includes("?.[\"printer-attributes-tag\"] || {}") && !status.includes('?? true'), 'no default for a missing block or flag');
   assert.ok(!status.includes('PRINTER_STATE_MESSAGES'), 'the state names live in the shared module');
-  // Since WH-109 the Print-Job reply is read in one place, the transport; the four print functions go through it.
+  // Since WH-109 the Print-Job reply is read in one place, the transport; the three print functions go through it (WH-734 removed print-via-ipp).
   const transport = read('_shared/print-transport.ts');
   assert.match(transport, /submittedJob\(reply\)/);
   assert.match(transport, /The printer did not confirm the job/);
   assert.ok(!transport.includes("|| 'unknown'"), 'no stand-in job id');
   assert.match(transport, /status: 'unknown'/, 'an unconfirmed job is recorded as unknown');
-  const viaIpp = read('print-via-ipp/index.ts');
-  assert.match(viaIpp, /submitRawJob\(/);
-  assert.match(viaIpp, /printFailureBody\(outcome, null\)/);
-  assert.match(viaIpp, /status: 502/);
   for (const path of ['print-grn-preprinted/index.ts', 'print-dispatch-preprinted/index.ts', 'print-invoice-preprinted/index.ts']) {
     const source = read(path);
     assert.match(source, /submitRawJob\(/, path);
@@ -130,5 +126,4 @@ test('every "printer did not confirm" 502 says unconfirmed: true, also when the 
     assert.match(source, unconfirmed, path);
   }
   assert.match(read('_shared/print-transport.ts'), /error: 'The printer did not confirm the job', code: 'PRINT_UNCONFIRMED', unconfirmed: true, print_job_id: printJobId/);
-  assert.match(read('print-via-ipp/index.ts'), /printFailureBody\(outcome, null\)/);
 });

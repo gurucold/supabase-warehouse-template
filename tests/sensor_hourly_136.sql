@@ -17,9 +17,9 @@ BEGIN
      OR has_table_privilege('authenticated', 'public.sensor_hourly', 'INSERT') OR NOT has_table_privilege('service_role', 'public.sensor_hourly', 'SELECT') THEN
     RAISE EXCEPTION 'sensor hourly: table grants are not service_role only';
   END IF;
-  IF has_function_privilege('anon', 'public.get_sensor_hourly(uuid,timestamptz,timestamptz)', 'EXECUTE')
-     OR NOT has_function_privilege('authenticated', 'public.get_sensor_hourly(uuid,timestamptz,timestamptz)', 'EXECUTE')
-     OR NOT has_function_privilege('service_role', 'public.get_sensor_hourly(uuid,timestamptz,timestamptz)', 'EXECUTE')
+  IF has_function_privilege('anon', 'public.get_sensor_hourly(uuid,timestamptz,timestamptz,text)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.get_sensor_hourly(uuid,timestamptz,timestamptz,text)', 'EXECUTE')
+     OR NOT has_function_privilege('service_role', 'public.get_sensor_hourly(uuid,timestamptz,timestamptz,text)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'warehouse_maintenance.rollup_sensor_hourly(timestamptz,boolean)', 'EXECUTE')
      OR NOT has_function_privilege('service_role', 'warehouse_maintenance.rollup_sensor_hourly(timestamptz,boolean)', 'EXECUTE') THEN
     RAISE EXCEPTION 'sensor hourly: function grants are wrong';
@@ -29,7 +29,7 @@ BEGIN
           OR NOT has_function_privilege('service_role', 'warehouse_maintenance.' || f, 'EXECUTE')) THEN
     RAISE EXCEPTION 'sensor hourly: the roll-up helpers are not for service_role alone';
   END IF;
-  IF NOT (SELECT prosrc ~ 'authorize_rpc\(''get_sensor_hourly''' FROM pg_proc WHERE oid = 'public.get_sensor_hourly(uuid,timestamptz,timestamptz)'::regprocedure) THEN
+  IF NOT (SELECT prosrc ~ 'authorize_rpc\(''get_sensor_hourly''' FROM pg_proc WHERE oid = 'public.get_sensor_hourly(uuid,timestamptz,timestamptz,text)'::regprocedure) THEN
     RAISE EXCEPTION 'sensor hourly: get_sensor_hourly does not call authorize_rpc first';
   END IF;
 END $$;
