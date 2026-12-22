@@ -6,6 +6,17 @@ Where an earlier section says otherwise, a note marks it as superseded.
 
 **Direct reads (migration 123):** app roles can read directly only 12 tables (`customers`, `dispatch`, `dispatch_images`, `dispatch_trl`, `feature_flags`, `goodsreceived`, `goodsreceived_trl`, `grn_images`, `invoice`, `invoice_trl`, `items`, `user_profiles`); `orders`, `order_items`, `order_revisions`, `payments`, `print_jobs`, `printer_status`, `stock_movements` and 11 more have no app-role read, so where a section below says staff or customers "read" such a table (for example `order_revisions`), they now read it through the RPCs only. Also dropped: `restore_customer`, `safe_delete_customer`, `get_open_invoices_for_customer`. View jobs (`get_print_jobs`; `cancel_print_job` was dropped in migration 302) is open to administrator, supervisor and staff. `tests/role_allowlist.sql` is the list.
 
+**What a customer account reads from these tables (migration 315, WH-764).** All roles share one database role, so columns are given to
+everybody or to nobody. `dispatch` and `invoice` are granted by column, without the internal numbers of the staff who made, changed, accepted
+or deleted the document. `grn_images` and `dispatch_images` give a customer account no row; its photos come with `get_grn_details` and
+`get_dispatch_details`, and it still downloads the files (`warehouse_security.customer_photo_file`). `goodsreceived` and `customers` are still
+granted as a whole, because the apps in use read them with `*` on the screens of staff and managers: a customer account can still see those
+numbers (never a name or a mobile number) in its own rows of these two. Staff, supervisors and administrators read the same rows as before.
+
+**Names (migration 315, WH-764).** A changed `name` or `display_name` of a profile is cleaned by the rule of the sign-up
+(`warehouse_security.clean_person_name`: letters of any script, digits and simple punctuation, at least one letter, 30 characters), whatever way
+the change comes. An empty or not allowed one is refused (`22023`). Names stored earlier stay as they are.
+
 **Removed in migration 123 (2026-10-21):** `create_item_storage_price`, `update_item_storage_price`, `delete_item_storage_price`,
 `find_or_create_item_storage_price`, `get_item_grn_rates(p_item_id)`, `get_cart_dispatches`, `update_order_metadata`, `save_invoice(jsonb)`
 and the table `sensor_health_events` no longer exist; where a section below names them, it is history. Rates are written by

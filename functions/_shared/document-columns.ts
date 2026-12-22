@@ -8,6 +8,11 @@
 // list with the fields document-pdf.ts uses.
 export const invoiceHeaderColumns = 'id,customer_name,inv_date,inv_fin_year,inv_prefix,labour,tax_amount,discount,total';
 
+// The header of a GRN and of a dispatch: what their PDFs print. `dispatch` is granted by column too (migration 315); `goodsreceived` is not,
+// but asking for the names keeps this function working when it is.
+export const grnHeaderColumns = 'id,customer_name,date';
+export const dispatchHeaderColumns = 'id,customer_name,disp_date';
+
 // A cancelled invoice prints one more line (migration 134). Its two columns are read apart from the header, so the header list above stays
 // the fields every invoice prints.
 export const invoiceCancelColumns = 'cancelled_at,cancel_reason';
@@ -30,4 +35,4 @@ export const invoiceImportedLineColumns = 'duration,no_of_days,labour_rate,charg
   + 'details_kept_at,kept_item_name,kept_disp_qty,dispatch_trl(disp_qty,goodsreceived_trl(item_name))';
 
 export const headerColumns = (kind: 'grn' | 'dispatch' | 'invoice') =>
-  kind === 'invoice' ? invoiceHeaderColumns : '*';
+  kind === 'invoice' ? invoiceHeaderColumns : kind === 'grn' ? grnHeaderColumns : dispatchHeaderColumns;
