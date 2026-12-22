@@ -282,6 +282,9 @@ services:
       timeout: 5s
       interval: 5s
       retries: 3
+      # Storage applies its own migrations before it answers: it has the 180 seconds that setup waits. The first good answer makes it healthy at
+      # once, so a normal start takes no longer.
+      start_period: 180s
     depends_on:
       db:
         condition: service_healthy

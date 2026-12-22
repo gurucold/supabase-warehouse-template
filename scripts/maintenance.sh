@@ -9,6 +9,7 @@
 #                                       API is closed from then on). Safe to repeat. A gateway container that is not running, or that cannot be
 #                                       recreated, is removed (not stopped): only a Compose command can bring it back, and every one of them
 #                                       reads the marker, so the API is closed or down, never open. A stack that is not running starts closed.
+#                                       Exit status 3: Docker did not answer, so the API was not closed and nothing was changed.
 #   bash scripts/maintenance.sh off     Removes the marker, recreates the gateway (also one that was stopped or removed, so that a refused upgrade
 #                                       does not leave the facility down) and runs the health check (scripts/watch.mjs health), because the checks
 #                                       that setup and doctor ran while the API was closed could not probe it. If the gateway cannot be recreated
@@ -42,13 +43,33 @@ write_marker() {
   printf 'upgrading\n' > "$tmp" || { rm -f -- "$tmp"; return 1; }
   mv -f -- "$tmp" "$marker" || { rm -f -- "$tmp"; return 1; }
 }
-# exists SERVICE [COMPOSE OPTIONS]: there is a container of the service, running or not.
-exists() { [[ -n "$(compose "${@:2}" ps -aq "$1" 2>/dev/null || true)" ]]; }
-# running SERVICE [COMPOSE OPTIONS]: the container of the service exists and runs.
+# "Docker did not answer" is never taken for "there is no container" (WH-757): the gateway may run, with the API open.
+unanswered=1
+no_answer() {
+  echo "Docker did not answer, so it cannot be told whether the $1 service runs: ${2//$'\n'/ }" >&2
+  if ((unanswered == 3)); then echo 'This command did NOT close the API and changed nothing. Check Docker (docker ps), then run this again.' >&2
+  else echo "This command stopped half way; $([[ -e "$marker" || -L "$marker" ]] && echo "$marker is there" || echo "$marker is not there"). Check Docker (docker ps), then run the same command again before you rely on the API being closed or open." >&2; fi
+  exit "$unanswered"
+}
+# ask_ids all|running SERVICE [COMPOSE OPTIONS]: the container ids of the service in `ids`; 1, with the reason in `ids`, when there was no answer.
+ids=''
+ask_ids() {
+  local flag=-q err
+  [[ "$1" != all ]] || flag=-aq
+  err="$(mktemp)" || { ids='no temporary file could be made'; return 1; }
+  if ids="$(compose "${@:3}" ps "$flag" "$2" 2> "$err")"; then rm -f -- "$err"; return 0; fi
+  ids="$(tail -c 400 -- "$err" 2>/dev/null || true)"; rm -f -- "$err"
+  return 1
+}
+# exists SERVICE [COMPOSE OPTIONS]: there is a container of the service, running or not. No answer ends the command.
+exists() { ask_ids all "$@" || no_answer "$1" "$ids"; [[ -n "$ids" ]]; }
+# running SERVICE [COMPOSE OPTIONS]: the container of the service exists and runs. No answer ends the command.
 running() {
-  local id
-  id="$(compose "${@:2}" ps -q "$1" 2>/dev/null || true)"
-  [[ -n "$id" && "$(docker inspect --format '{{.State.Running}}' "$id" 2>/dev/null || true)" == true ]]
+  local state
+  ask_ids running "$@" || no_answer "$1" "$ids"
+  [[ -n "$ids" ]] || return 1
+  state="$(docker inspect --format '{{.State.Running}}' "$ids" 2>&1)" || no_answer "$1" "$state"
+  [[ "$state" == true ]]
 }
 # The WAREHOUSE_MAINTENANCE a running service was created with: upgrading, off, or nothing when there is no container.
 created_with() {
@@ -61,6 +82,11 @@ diagnose() { node "$ROOT/scripts/service-diagnostics.mjs" "$1" || true; }
 
 case "$command" in
   on)
+    # Asked before anything is written. From here on a missing answer ends with status 1: something may have been done.
+    unanswered=3
+    exists gateway || true
+    exists gateway-lan --profile lan || true
+    unanswered=1
     # config/maintenance-owner names the backup that owns the marker (scripts/backup.sh writes it after this command); the checker reopens the API
     # by itself only for a backup that is gone. A marker set by anything else (a person, upgrade.sh) must never carry an old tag.
     rm -f -- "$state/config/maintenance-owner"
@@ -111,11 +137,12 @@ case "$command" in
     echo "Maintenance mode is on: the API answers 503 \"upgrading\" (marker $marker). Turn it off with: bash scripts/maintenance.sh off"
     ;;
   off)
+    ask_ids all gateway || { echo "Docker did not answer, so the API was not opened and nothing was changed: ${ids//$'\n'/ } Check Docker (docker ps), then run this again." >&2; exit 1; }
     marker_exists || echo "Maintenance mode was not on (no $marker); the gateways are recreated anyway."
     rm -f -- "$marker" "$state/config/maintenance-owner"
     # Created again, without the word: one that runs is replaced, and one that is stopped or was removed (by `on`, after a refused or failed upgrade)
     # comes back. Without this a facility whose upgrade was refused would stay down, and this command would be the advice that does not help.
-    if ! exists gateway; then
+    if [[ -z "$ids" ]]; then
       if [[ -e "$state/config/stopped-by-operator" || -L "$state/config/stopped-by-operator" ]]; then
         echo 'Maintenance mode is off, but the stack was stopped by stop.sh (config/stopped-by-operator) and is left stopped: no gateway was created. Run: bash start.sh'
         exit 0
@@ -136,7 +163,9 @@ case "$command" in
     fi
     # A gateway-lan that exists but does not run is created again too; one that is meant to run (LAN_ENABLED) and has no container is started by
     # lan.sh start. A fault of the fallback is a warning here, as in start.sh.
-    if exists gateway-lan --profile lan && ! running gateway-lan --profile lan; then
+    if ! ask_ids all gateway-lan --profile lan; then
+      echo "Warning: Docker did not answer about the gateway-lan service, so it was left as it is: ${ids//$'\n'/ } The public services are up." >&2
+    elif [[ -n "$ids" ]] && ! (running gateway-lan --profile lan); then
       compose --profile lan up -d --no-deps --no-build --force-recreate --wait --wait-timeout 60 gateway-lan \
         || { diagnose gateway-lan; echo 'Warning: the gateway-lan service did not start (message above). The public services are up.' >&2; }
     fi
@@ -156,6 +185,7 @@ case "$command" in
     for service in gateway gateway-lan; do
       profile=()
       [[ "$service" == gateway ]] || profile=(--profile lan)
+      ask_ids running "$service" "${profile[@]+"${profile[@]}"}" || { echo "  $service: Docker did not answer (${ids//$'\n'/ })"; continue; }
       word="$(created_with "$service" "${profile[@]+"${profile[@]}"}")"
       [[ -z "$word" ]] || echo "  $service: started with WAREHOUSE_MAINTENANCE=$word"
     done

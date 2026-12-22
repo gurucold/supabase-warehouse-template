@@ -346,7 +346,11 @@ if [[ -n "$gateway_id" && "$(docker inspect --format '{{.State.Running}}' "$gate
 if [[ "$gateway_running" == yes ]]; then
   if [[ ! -e "$maintenance_marker" && ! -L "$maintenance_marker" ]]; then
     api_closed=yes
-    if ! bash "$ROOT/scripts/maintenance.sh" on; then
+    maintenance_rc=0
+    bash "$ROOT/scripts/maintenance.sh" on || maintenance_rc=$?
+    if ((maintenance_rc != 0)); then
+      # 3: Docker did not answer and nothing was closed, so there is nothing to open again.
+      ((maintenance_rc != 3)) || api_closed=no
       echo 'Refusing: the API could not be put in maintenance mode (message above). Nothing was stopped.' >&2
       exit 1
     fi

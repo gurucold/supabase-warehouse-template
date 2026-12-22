@@ -375,7 +375,15 @@ close_api() {
   # Closing recreates the gateways, and a recreated container starts with an empty log: keep the last 48 hours of each service first
   # (best effort, redacted; <state>/diagnostics/pre-upgrade-*). setup.sh saves them again before it recreates the rest.
   node "$ROOT/scripts/service-diagnostics.mjs" save upgrade || true
-  bash "$ROOT/scripts/maintenance.sh" on
+  local code=0
+  bash "$ROOT/scripts/maintenance.sh" on || code=$?
+  # 3: Docker did not answer and nothing was closed (WH-757). The upgrade stops here, before the backup; the record must not say that the API is
+  # closed. A resumed upgrade keeps what the first run did: its API may be closed.
+  if ((code == 3)) && [[ "$RESUME" == no ]]; then
+    MAINTENANCE=none
+    record_write || warn "could not update $RECORD"
+  fi
+  return "$code"
 }
 # Exit status 2 of `off` is "the API is open, but the health check failed": the record then says the API is open (`opened`), not closed, because
 # the report, the checker's alert and the operator read it to know whether phones can reach the facility. Any other failure leaves it closed.
