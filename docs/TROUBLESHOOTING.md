@@ -551,9 +551,9 @@ Turn the fallback off with `bash scripts/lan.sh off`; the phones keep working ov
   a drive that is already attached. Unplug the drive and attach it again, then follow the run with
   `journalctl -f -u 'warehouse-usb-backup@*'`.
 - **The drive stays plugged in, but last night's backup is not on it**: the hourly check says why:
-  `journalctl -u warehouse-usb-backup-scan.service -n 20` (no nightly backup was proved, an operator command was running, or no
-  enrolled drive is attached). It tries each night's backup once per drive; if that copy failed, `bash scripts/backup-usb.sh status` shows
-  the reason, and attaching the drive again makes another attempt. `Daily copy: off` at setup, or `daily timer: no` in `status`,
+  `journalctl -u warehouse-usb-backup-scan.service -n 20` (no nightly backup was proved, an operator command or another run was busy, or no
+  enrolled drive is attached). The copy's own output: `journalctl -u 'warehouse-usb-backup@daily*' -n 50`. A copy that failed is not tried again
+  for that night; `bash scripts/backup-usb.sh status` shows the reason, and attaching the drive again makes another attempt. `Daily copy: off` at setup, or `daily timer: no` in `status`,
   means it is switched off: `sudo bash scripts/backup-usb.sh setup --state <state> --daily`.
 - **`backup-usb.sh`: `Could not unmount …`**: a file manager window or terminal
   is using the drive; close it and run

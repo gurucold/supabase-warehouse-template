@@ -11,14 +11,18 @@
 #   run --device NAME      installation user (the service runs this): a fresh backup only if the newest verified one is
 #                          older than 20 hours, copy the newest verified backup as one archive, verify it, prune, record
 #   mount NAME | unmount NAME | scan
-#                          root, run by systemd from the installed helper copy (scan: the hourly check of the daily copy)
+#                          root, run by systemd from the installed helper copy (scan: the hourly check of the daily copy).
+#                          mount, unmount and run take `daily_NAME` when the run is the daily copy
 #   refused NAME UUID TEXT internal: the root helper, as the installation user, records a drive it did not mount
 #   due UUID               internal: the root helper, as the installation user, asks which nightly backup a drive is to get now
 # The daily copy (on unless `setup --no-daily` was typed) is for a drive that stays attached. Every hour `scan` looks whether the nightly
 # pass has proved a backup (<state>/config/backup-nightly, written by scripts/watch-daily.sh the moment its verify passed) that the attached
 # drive was not given yet, and then starts one run for it. So the copy follows the night's backup however long the pass takes, however often it is
-# tried again and whenever the host was off, without knowing the time of the pass. It copies that backup and never takes one itself. Each backup is
-# offered to a drive once (<state>/config/usb-backup.daily); a copy that failed is alerted, and the next night's is the next try.
+# tried again and whenever the host was off, without knowing the time of the pass. It copies that backup and never takes one itself.
+# The run is told that it is the daily copy by its unit's name, warehouse-usb-backup@daily_sdb1 (attaching the drive starts ...@sdb1), so a run begun by
+# attaching the drive is never turned into one. Under the operator lock, just before it copies, that run notes the backup as given to the drive
+# (<state>/config/usb-backup.daily): a run that did not come that far is tried again at the next check, a copy that failed is alerted and not
+# repeated, and the next night's is the next try.
 # Only enrolled drives receive a backup. Enrolment is not the volume serial alone, which is 32 bits
 # and can be copied: enroll writes warehouse-backups/.drive-enrolment onto the drive, an HMAC made
 # with the backup key (<state>/config/backup.key) over the filesystem UUID, the partition UUID and
@@ -82,6 +86,18 @@ kname() { local n="${1#/dev/}"; [[ "$n" =~ ^sd[a-z]+[0-9]*$ ]] || die "$1 is not
 # D_PARTUUID is '-' for a filesystem written to the whole disk, which has no partition entry.
 D_UUID=''
 D_PARTUUID=''
+# Splits the name systemd gives each step of a run, the instance of its unit: "sdb1" when the drive was attached, "daily_sdb1" for the daily copy.
+KIND=attach; NAME=''
+split_instance() {
+  KIND=attach
+  if [[ "$1" == daily_* ]]; then KIND=daily; fi
+  NAME="$(kname "${1#daily_}")"
+}
+# True from before the first step of that unit (mount) until after its last one (unmount): systemd names it activating, active, then deactivating.
+unit_at_work() {
+  case "$(systemctl show -p ActiveState --value "$UNIT@$1.service" 2>/dev/null || true)" in activating|active|reloading|deactivating) return 0 ;; esac
+  return 1
+}
 probe_drive() {
   local name="$1" row type parent tran
   row="$(lsblk -dnP -o NAME,TYPE,FSTYPE,UUID,RO,PKNAME,PARTUUID "/dev/$name" 2>/dev/null | head -n1 || true)"
@@ -442,10 +458,27 @@ cmd_uninstall() {
 }
 
 # ---------------------------------------------------------------- root: called by systemd
+# One run at a time has a drive. The hourly check and somebody attaching the drive can start both units at the same moment; each asks here, when its own
+# is already at work, so of two at least one sees the other. The daily copy gives way and is tried again at the next check. The run of an
+# attached drive waits for a daily copy that came first and then does all it does otherwise. owner.NAME says whose the drive is, for cmd_unmount.
+take_drive() {
+  local said=0
+  if [[ "$KIND" == daily ]]; then
+    ! unit_at_work "$NAME" || die "A run that began when the drive was attached has /dev/$NAME; the daily copy waits for the next check."
+  else
+    while unit_at_work "daily_$NAME"; do
+      if ((said == 0)); then echo "The daily copy has /dev/$NAME; this run goes on when it is over."; said=1; fi
+      sleep 5
+    done
+  fi
+  mkdir -p -m 0755 "$RUNDIR"
+  printf '%s\n' "$KIND" > "$RUNDIR/owner.$NAME"
+}
 cmd_mount() {
   local name mp existing i
-  name="$(kname "${1:-}")"
+  split_instance "${1:-}"; name="$NAME"
   require_root mount
+  take_drive
   probe_drive "$name"
   enrolled || not_enrolled "$name" 'nothing mounted.'
   # A desktop session may be mounting it at the same moment; use that mount if it appears.
@@ -459,11 +492,17 @@ cmd_mount() {
 }
 
 cmd_unmount() {
-  local name targets t ours=0 failed=0
-  name="$(kname "${1:-}")"
+  local name targets t ours=0 failed=0 owner
+  split_instance "${1:-}"; name="$NAME"
   require_root unmount
-  # The run is over (this is its last step, also after a failure): the next one is a daily copy only when scan says so again.
-  rm -f -- "$RUNDIR/daily.$name"
+  # systemd runs this step also for a run that never had the drive (take_drive): it must not take it from the one that has.
+  owner="$(cat "$RUNDIR/owner.$name" 2>/dev/null || true)"
+  if [[ "$KIND" == daily && "$owner" != daily ]]; then return 0; fi
+  if [[ "$KIND" == attach && "$owner" == daily ]] && unit_at_work "daily_$name"; then
+    echo "The daily copy has /dev/$name; it unmounts the drive when it is over."
+    return 0
+  fi
+  rm -f -- "$RUNDIR/owner.$name"
   # Unmount every mount of an enrolled drive so it is safe to remove; otherwise only our own mount.
   if ( probe_drive "$name" >/dev/null 2>&1 && enrolled ) 2>/dev/null; then
     targets="$(findmnt -n -o TARGET -S "/dev/$name" 2>/dev/null || true)"
@@ -481,11 +520,12 @@ cmd_unmount() {
   if ((ours == 0)); then echo "/dev/$name is unmounted; it is safe to remove the drive."; fi
 }
 
-# The hourly check of the daily copy: starts a run for an attached enrolled drive that the newest proved nightly backup was not given to yet
-# (cmd_due decides that, as the installation user). One drive per check: two runs at once would only wait for each other's lock. A drive that is
-# not attached is no fault here; the age of the last copy is what warns (scripts/usb-backup-status.mjs).
+# The hourly check of the daily copy: starts a run for each attached enrolled drive that the newest proved nightly backup was not given to yet
+# (cmd_due says so, as the installation user). It only asks: the run itself decides again under the operator lock and notes the backup (cmd_run), so
+# whatever goes wrong between here and there leaves the night to the next check. Of two drives one waits for the other's lock, and when that takes
+# too long it is the next check's. A drive that is not attached is no fault here; the age of the last copy is what warns (scripts/usb-backup-status.mjs).
 cmd_scan() {
-  local uuid name night mark attached=0
+  local uuid name night attached=0 failed=0
   require_root scan
   [[ -f "$DRIVES" ]] || die 'No drives are enrolled.'
   while read -r uuid _; do
@@ -493,18 +533,14 @@ cmd_scan() {
     name="$(lsblk -nr -o NAME,UUID 2>/dev/null | awk -v u="$uuid" '$2 == u { print $1; exit }')"
     [[ -n "$name" ]] || continue
     attached=1
+    name="$(kname "$name")"
+    if unit_at_work "$name" || unit_at_work "daily_$name"; then echo "A run has drive $uuid (/dev/$name) now; the daily copy waits for the next check."; continue; fi
     night="$(as_installation_user due "$uuid")" || continue   # it said why
-    [[ "$night" =~ $BACKUP_NAME ]] || die "Unexpected answer to which backup is due: $night"
-    # Tells the run that it is the daily copy, and of which backup. The drive's own unit is used, so that attaching the drive at this moment
-    # and the daily copy are one run, not two.
-    name="$(kname "$name")"; mark="$RUNDIR/daily.$name"
-    mkdir -p -m 0755 "$RUNDIR"
-    printf '%s\n' "$night" > "$mark"; chmod 0644 "$mark"
-    systemctl start --no-block "$UNIT@$name.service" || { rm -f -- "$mark"; die "Could not start $UNIT@$name.service."; }
-    echo "Started the daily copy of $night to drive $uuid (/dev/$name)."
-    return 0
+    if systemctl start --no-block "$UNIT@daily_$name.service"; then echo "Started the daily copy of $night to drive $uuid (/dev/$name)."
+    else echo "Could not start $UNIT@daily_$name.service; the next check tries again." >&2; failed=1; fi
   done < "$DRIVES"
   ((attached)) || echo 'No enrolled drive is attached.'
+  return "$failed"
 }
 
 # ---------------------------------------------------------------- installation user
@@ -582,12 +618,21 @@ nightly_backup() {
   read -r name < "$file" || true
   if [[ "$name" =~ $BACKUP_NAME && -d "$STATE/backups/$name" && ! -L "$STATE/backups/$name" ]]; then printf '%s\n' "$name"; fi
 }
-# config/usb-backup.daily: one "<filesystem UUID> <backup name>" line per drive, the nightly backup it was given (or offered) last.
+# The nightly backup that drive $1 (its filesystem UUID) is to be given; else says why there is none and returns 1.
+due_backup() {
+  local night
+  night="$(nightly_backup)"
+  if [[ -z "$night" ]]; then echo 'Nothing to copy: no nightly backup has been made and proved yet (node scripts/watch.mjs status).' >&2; return 1; fi
+  if grep -qxF -- "$1 $night" "$STATE/config/usb-backup.daily" 2>/dev/null; then echo "Nothing to copy: drive $1 was given $night, the newest proved nightly backup." >&2; return 1; fi
+  printf '%s\n' "$night"
+}
+# config/usb-backup.daily: one "<filesystem UUID> <backup name>" line per drive, the nightly backup it was given last. Written only by a run that holds
+# the operator lock, so two drives never write it at once. Returns 1 when it could not be written.
 note_nightly() {
   local file="$STATE/config/usb-backup.daily" tmp
-  tmp="$(mktemp "$STATE/config/.usb-backup.daily.XXXXXX")"
-  { grep -v -- "^$1 " "$file" 2>/dev/null || true; printf '%s %s\n' "$1" "$2"; } > "$tmp"
-  mv -f -- "$tmp" "$file"
+  tmp="$(mktemp "$STATE/config/.usb-backup.daily.XXXXXX")" || return 1
+  { { grep -v -- "^$1 " "$file" 2>/dev/null || true; } && printf '%s %s\n' "$1" "$2"; } > "$tmp" && mv -fT -- "$tmp" "$file" && return 0
+  rm -f -- "$tmp"; return 1
 }
 # True while a process holds the operator lock. /proc/locks is read, as scripts/watch.mjs does (lockIsHeld): trying the lock, even for an
 # instant, could make an operator command that starts just then fail.
@@ -827,7 +872,8 @@ cmd_run() {
   RESULT_FILE="$STATE/config/usb-backup.last"
   RECORDED=0
   trap on_run_exit EXIT
-  name="$(kname "$DEVICE")"; DEVICE="/dev/$name"
+  split_instance "$DEVICE"; name="$NAME"; DEVICE="/dev/$name"
+  if [[ "$KIND" == daily ]]; then daily=1; fi
   probe_drive "$name"
   # Archives are encrypted unless the operator typed --no-encrypt at setup (the unit then sets WAREHOUSE_BACKUP_ENCRYPT=0).
   [[ "${WAREHOUSE_BACKUP_ENCRYPT:-1}" == 0 ]] || ENCRYPT=1
@@ -860,15 +906,8 @@ cmd_run() {
   fi
   echo "Backing up to drive $D_UUID ($DEVICE, mounted at $mp)."
 
-  # Started by the hourly check of the daily copy (cmd_scan): it takes the backup the night already made, never one of its own, however old
-  # that backup is by now. Otherwise the drive was attached.
-  if [[ -f "$RUNDIR/daily.$name" ]]; then
-    daily=1; read -r night < "$RUNDIR/daily.$name" || true
-    if [[ ! "$night" =~ $BACKUP_NAME || ! -d "$STATE/backups/$night" || -L "$STATE/backups/$night" ]]; then night=''; fi
-    echo "Daily copy of the nightly backup${night:+ $night}: no fresh backup is taken."
-  fi
   # A fresh backup stops the write-facing services briefly, so it is taken only when the newest verified backup is older than
-  # 20 hours: a drive attached in the morning after the night's backup copies that one and stops nothing.
+  # 20 hours: a drive attached in the morning after the night's backup copies that one and stops nothing. The daily copy never takes one.
   if ((daily == 0)) && [[ "${WAREHOUSE_USB_BACKUP_FRESH:-yes}" != no ]]; then
     mapfile -t cands < <(backup_candidates)
     age=-1
@@ -884,12 +923,23 @@ cmd_run() {
     fi
   fi
   exec 9>"$STATE/config/operator.lock"
-  flock -w "$LOCK_WAIT" 9 || die "Another operator command held the lock for ${LOCK_WAIT}s; nothing was copied."
+  if ! flock -w "$LOCK_WAIT" 9; then
+    # Nothing failed and nothing was noted: the next check starts the daily copy again.
+    if ((daily)); then RECORDED=1; echo "Another operator command held the lock for ${LOCK_WAIT}s; the daily copy waits for the next check."; exit 0; fi
+    die "Another operator command held the lock for ${LOCK_WAIT}s; nothing was copied."
+  fi
   # From here to its end the run holds the lock and stops no service. The mark names it (as scripts/backup.sh names itself in
   # config/maintenance-owner), so that the 5-minute checker keeps watching the cold rooms meanwhile (scripts/watch.mjs, runningUsbCopy).
   boot_id="$(tr -d '[:space:]' < /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
   COPY_MARK="$STATE/config/usb-backup.running"
   printf 'backup %s %s%s\n' "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${boot_id:+ $boot_id}" > "$COPY_MARK" || true
+  # The daily copy takes the backup the night already made, however old that is by now. Under the lock it is settled which one, and it is noted as given
+  # before the first byte is written: what fails from here on is not repeated every hour. Without the note there is no copy.
+  if ((daily)); then
+    night="$(due_backup "$D_UUID")" || { RECORDED=1; exit 0; }
+    note_nightly "$D_UUID" "$night" || die "Could not write $STATE/config/usb-backup.daily, so the daily copy was not made; check the free space and the owner of $STATE/config."
+    echo "Daily copy of the nightly backup $night: no fresh backup is taken."
+  fi
 
   label="$(basename "$STATE" | tr -c 'A-Za-z0-9._\n-' '_')"
   [[ -n "$label" && "$label" != . && "$label" != .. ]] || die "Cannot derive a safe directory name from $STATE."
@@ -1033,18 +1083,15 @@ own_state() {
   STATE="$(conf_get STATE)"
   [[ -n "$STATE" && -d "$STATE/config" && ! -L "$STATE/config" && -O "$STATE/config" ]] || die "$CONF names no operator state of this user."
 }
-# Prints the nightly backup that the drive is to be given now and notes that it was offered; else says why not and ends with 3.
+# Prints the nightly backup that the drive is to be given now; else says why not and ends with 3. Changes nothing.
 cmd_due() {
   local uuid="${1:-}" night
   [[ "$(id -u)" != 0 ]] || die 'due reads the state as the installation user, never as root.'
   own_state
   [[ "$uuid" =~ ^[A-Za-z0-9-]+$ ]] || usage
-  night="$(nightly_backup)"
-  if [[ -z "$night" ]]; then echo 'Nothing to copy: no nightly backup has been made and proved yet (node scripts/watch.mjs status).' >&2; exit 3; fi
-  if grep -qxF -- "$uuid $night" "$STATE/config/usb-backup.daily" 2>/dev/null; then echo "Nothing to copy: drive $uuid was given $night, the newest proved nightly backup." >&2; exit 3; fi
+  night="$(due_backup "$uuid")" || exit 3
   # The nightly pass goes on after the proof (clean-up, off-site copy), and a run would wait 15 minutes for its lock and then fail.
   if lock_is_held; then echo "An operator command is running (the nightly pass, or another one): the copy of $night waits for the next check." >&2; exit 3; fi
-  note_nightly "$uuid" "$night"
   printf '%s\n' "$night"
 }
 cmd_refused() {
