@@ -201,41 +201,45 @@ function itemFinder(items: Entry[]): FindItem {
   };
 }
 
-function itemValue(rows: Row[], name: string, packing: string, find: FindItem): { item: Named; entry: Entry | null } {
+// `carried`: the packing is that of a line above, so an item that is found is not written exactly like this on the line itself.
+function itemValue(rows: Row[], name: string, packing: string, find: FindItem, carried = false): { item: Named; entry: Entry | null } {
   const match = find(name, packing);
   const doubts = rows.flatMap(({ line, cut, struck }) => [doubt(line.particulars, cut('particulars'), struck), doubt(line.packing, cut('packing'), struck)]);
-  return { item: namedValue(match, itemText(name, packing), ...doubts), entry: match.entry };
+  return { item: namedValue(match, itemText(name, packing), carried && match.entry !== null && 'notExact', ...doubts), entry: match.entry };
 }
 
 // An item written at the top of the page holds for the lines under it whose own box is blank, down to the first line that names a
 // different item: what a blank box after that one means is not certain, so it stays empty. A line that names the same item again belongs to
-// the group. A packing makes another item of the list, so a line with another packing is matched on its own; when that line also names the
-// item, the blank lines under it go with it. There is no heading item when every line names its item itself.
+// the group. A packing makes another item of the list, so a line with another packing is matched on its own; the lines under it that write no
+// packing have that same item, with a mark, until another packing is written (product spec, step 10). There is no heading item when no
+// blank line has the item of the top.
 function linesAndHeading(all: Row[], items: Entry[]): Pick<Reading, 'lines' | 'headingItem'> {
   const find = itemFinder(items);
   const nameOf = (row: Row) => textOf(row.line.particulars);
+  const packingOf = (row: Row) => textOf(row.line.packing);
   const name = all.length > 0 ? nameOf(all[0]) : '';
   const other = all.findIndex(row => nameOf(row) !== '' && !sameText(nameOf(row), name));
   const group = name === '' ? [] : all.slice(0, other === -1 ? all.length : other);
   const under = group.some(row => nameOf(row) === '') ? group.length : 0;
-  // The item alone in its row: a heading, not a line of its own. A box the reader could not read is not an empty one.
-  const alone = under > 0 && PLACE_AND_AMOUNT.every(key => isBlank(all[0].line[key]) && !all[0].line[key].doubt);
-  const rows = alone ? all.slice(1) : all;
-  const reach = alone ? under - 1 : under;
+  // The item alone in its row. A box that could not be read, or is cut off in this row and not in the next, may have something in it.
+  const alone = under > 0 && !all[0].struck && PLACE_AND_AMOUNT.every(key => (
+    isBlank(all[0].line[key]) && !all[0].line[key].doubt && (!all[0].cut(key) || all[1].cut(key))));
   // The heading's packing is the first one written, before a further line names the item with its own.
   const again = group.findIndex((row, index) => index > (alone ? 1 : 0) && nameOf(row) !== '');
-  const packing = firstText(group.slice(0, again === -1 ? under : again).map(row => textOf(row.line.packing)));
-  let lastNamed = packing;
-  const packings = rows.map((row, index) => {
-    const own = textOf(row.line.packing);
-    if (index < reach && own !== '' && nameOf(row) !== '') lastNamed = own;
-    return own === '' && index < reach ? lastNamed : own;
+  const packing = firstText(group.slice(0, again === -1 ? under : again).map(packingOf));
+  // A blank packing is the one of the line right above.
+  let above = packing;
+  const packings = all.map((row, index) => {
+    if (index === 0 || index >= under) return packingOf(row);
+    above = packingOf(row) || above;
+    return above;
   });
-  const covered = rows.flatMap((_, index) => (index < reach && sameText(packings[index], packing) ? [index] : []));
-  const heading = covered.some(index => nameOf(rows[index]) === '')
-    ? itemValue([...(alone ? [all[0]] : []), ...covered.map(index => rows[index])], name, packing, find) : null;
+  const covered = group.flatMap((_, index) => (index === 0 || sameText(packings[index], packing) ? [index] : []));
+  const heading = covered.some(index => nameOf(all[index]) === '') ? itemValue(covered.map(index => all[index]), name, packing, find) : null;
+  // The item alone in its row is not a line of its own when it is the heading of others. Otherwise it stays, so that nothing written is lost.
+  const first = heading && alone ? 1 : 0;
 
-  const lines = rows.map((row, index): ReadLine => {
+  const lines = all.map((row, index): ReadLine => {
     const { line, cut, struck } = row;
     let item = noName(marksOf(doubt(line.particulars, cut('particulars'), struck)));
     let entry: Entry | null = null;
@@ -243,8 +247,9 @@ function linesAndHeading(all: Row[], items: Entry[]): Pick<Reading, 'lines' | 'h
       entry = heading.entry;
       item = { ...noName(), value: heading.item.value, name: heading.item.name };
     } else {
-      const own = nameOf(row) || (index < reach ? name : '');
-      if (own !== '') ({ item, entry } = itemValue([row], own, packings[index], find));
+      const own = nameOf(row) || (index < under ? name : '');
+      const carried = !covered.includes(index) && packings[index] !== packingOf(row);
+      if (own !== '') ({ item, entry } = itemValue([row], own, packings[index], find, carried));
     }
     let weight = numberValue(line.approx_wt_kg, cut('approx_wt_kg'), struck, 'wholeKg');
     if (entry?.weighed === false && !isBlank(line.approx_wt_kg)) {
@@ -256,7 +261,7 @@ function linesAndHeading(all: Row[], items: Entry[]): Pick<Reading, 'lines' | 'h
       marks: marksOf(struck && 'struckOut'),
     };
   });
-  return { lines, headingItem: heading && { ...heading.item, lines: covered } };
+  return { lines: lines.slice(first), headingItem: heading && { ...heading.item, lines: covered.filter(index => index >= first).map(index => index - first) } };
 }
 
 // ----- the whole page -------------------------------------------------------------------------------------------------------------------

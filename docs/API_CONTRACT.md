@@ -2371,7 +2371,9 @@ Mark  = { reason, readings?: [{ label: "From" | "Name", text }] }
   (`NAME_MATCH_MIN` and `NAME_MATCH_LEAD`, `functions/read-grn-page/names.ts`). Otherwise `value` is null and `choices` has the nearest.
   An item is compared with its packing. Deactivated customers are left out.
 - `headingItem` is the item of the first line when lines under it leave their own box blank. It reaches down to the first line that names a
-  different item. Its lines have the item filled in; its marks and choices stand on `headingItem` only.
+  different item. Its lines have the item filled in; its marks and choices stand on `headingItem` only. A line in between that writes another
+  packing has the item with that packing, and so have the lines right under it that write no packing: these are marked `notExact`. None
+  of them is in `headingItem.lines`.
 
 **The count.** Two functions, for administrators, supervisors and staff; both count for the caller only, by the facility's day.
 - `register_photo_check(p_gr_no text DEFAULT NULL)`: `{success:true, data:{limit, used, reached, number_used}}`. Changes nothing.
