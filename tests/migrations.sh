@@ -565,7 +565,7 @@ test_files=(
   "$ROOT/tests/preferred_language.sql" "$ROOT/tests/dispatch_lot_ownership.sql"
   "$ROOT/tests/grn_edit_lines.sql" "$ROOT/tests/grn_qty_invoiced_lock.sql" "$ROOT/tests/invoice_line_rules.sql" "$ROOT/tests/invoice_other_customer_dispatches.sql" "$ROOT/tests/held_photos_after_decision.sql" "$ROOT/tests/dashboard_open_orders_count.sql" "$ROOT/tests/accountant_pack_wider_period_cancellation.sql"
   "$ROOT/tests/direct_write_guard.sql" "$ROOT/tests/image_path_rules.sql"
-  "$ROOT/tests/refresh_reuse.sql" "$ROOT/tests/otp_abuse_limits.sql" "$ROOT/tests/otp_unknown_share.sql"
+  "$ROOT/tests/refresh_reuse.sql" "$ROOT/tests/otp_abuse_limits.sql" "$ROOT/tests/otp_unknown_share.sql" "$ROOT/tests/wh771_sms_unknown_share.sql"
   "$ROOT/tests/admin_guards.sql" "$ROOT/tests/auth_and_access.sql"
   "$ROOT/tests/role_allowlist.sql" "$ROOT/tests/register_photo_count.sql" "$ROOT/tests/document_write_consistency.sql"
   "$ROOT/tests/invoice_number_per_year.sql" "$ROOT/tests/invoice_number_ceiling.sql"
