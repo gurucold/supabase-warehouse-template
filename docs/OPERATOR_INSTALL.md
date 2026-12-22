@@ -390,6 +390,45 @@ Running the same command again is safe: a rerun preserves identity, keys, databa
 through a symlink or inside the checkout, a running project owned by another checkout, and another operator command
 holding the lock. Private configuration belongs outside the checkout; no source edit is needed.
 
+### Reading GRN register pages from a photo
+
+**Optional and off by default.** Administrators, supervisors and staff can take a photo of a page of the paper GRN register, and the app
+fills in a new GRN from it for them to check and save. The page is read by Claude, a model of the company Anthropic, through the facility's
+own Anthropic account, which pays for each reading. The server needs internet for it; everything else works without.
+
+**Before you switch it on at a facility:** its privacy notice must name Anthropic and say how long it keeps the photos
+([PRIVACY_FOR_OPERATORS.md](PRIVACY_FOR_OPERATORS.md#photos-of-the-grn-register-if-you-switch-them-on)).
+
+1. In the Claude Console (`platform.claude.com`), with the facility's own account: buy credit, leave automatic reload **off** so that the
+   spending stops with the credit, and create an API key for this server only. Other use of the same account draws on the same credit.
+2. Open `<state>/config/compose.env` in an editor and set `ANTHROPIC_API_KEY=` to the key (add the line if the file has none). Do not type
+   the key in a command: it would stay in the shell history. A rerun of `setup.sh` and an upgrade keep the line.
+3. `node scripts/set-capability.mjs registerPhoto on`
+4. `bash scripts/compose.sh up -d functions` (a restart alone does not read `compose.env` again).
+5. `npm run db:backup`: a backup from before the change holds the old `instance.json`.
+
+The app shows the camera only when both the key and the capability are there: `get-public-config` then answers
+`capabilities.registerPhoto` `true`. It does not test the key. A wrong key shows at the first photo: the app says that the page could not
+be read, and the log of `functions` has the line `read-grn-page code=READ_FAILED kind="401 authentication_error"`. Every failed reading
+leaves such a line, with a code and a kind and never the photo, a name, the key or Anthropic's text
+([API_CONTRACT.md](API_CONTRACT.md#a-grn-register-page-read-from-its-photo-wh-706-migration-288-register_photo_count) lists the codes).
+`code=LIMIT_FACILITY` means that the credit or the spend limit of the Anthropic account is used up.
+
+To switch it off: `node scripts/set-capability.mjs registerPhoto off`, then `bash scripts/compose.sh restart functions`.
+
+**The limit of a person.** Each person can have 60 pages read a day (the facility's day). A photo the server refuses is not counted; a
+reading that fails at Anthropic is, because it may have cost money. To change the figure for everyone:
+
+```sql
+-- as supabase_admin: set, or change, the pages a person may have read in a day (0 = nobody)
+INSERT INTO warehouse_security.auth_config(key,value) VALUES ('register_photo_daily_limit','100')
+  ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+-- back to 60
+DELETE FROM warehouse_security.auth_config WHERE key='register_photo_daily_limit';
+```
+
+A value that is not a whole number of at most five digits counts as 60. It takes effect at once.
+
 ### Letterhead image (optional)
 
 The GRN, dispatch, invoice and customer stock PDFs can print the facility's letterhead (logo, name and address as a picture) at the
@@ -2479,7 +2518,8 @@ Do these, in this order, from another machine when the host is gone (the install
 
 `rotate-keys.sh` replaces the JWT secret and the two API keys derived from it. `compose.env`, and so every unencrypted
 backup, holds more. After a backup medium was exposed, these stay valid until you change them by hand. Except
-`SENSOR_INGEST_KEY`, which posts sensor readings through the tunnel and so must be replaced at once, none of them is usable
+`SENSOR_INGEST_KEY`, which posts sensor readings through the tunnel, and `ANTHROPIC_API_KEY`, which spends the facility's credit
+from anywhere, and so must both be replaced at once, none of them is usable
 from the internet through the tunnel: they matter to someone who also reaches the host or its network.
 
 | Secret | What it opens | How to replace it |
@@ -2492,6 +2532,7 @@ from the internet through the tunnel: they matter to someone who also reaches th
 | `POSTGRES_PASSWORD` | The superuser login (`supabase_admin`), from inside the Compose network or the host. | `npm run db:rotate-passwords -- --yes --superuser`; see [Rotating the database passwords](#rotating-the-database-passwords). |
 | `DB_PASSWORD_AUTHENTICATOR`, `DB_PASSWORD_STORAGE` (every install), `DB_PASSWORD_POOLER` (only after `pooler.sh on`) | Each one database login of one service (PostgREST, Storage, the pooler's pool user), from inside the Compose network. | `npm run db:rotate-passwords -- --yes`; see [Rotating the database passwords](#rotating-the-database-passwords). |
 | The MSG91 key (`MSG91_AUTH_KEY` in `compose.env`, with the template, PE and sender ids) | Sending SMS from the facility's MSG91 account, at the facility's cost, by anyone who holds the key. | Create a new key in the MSG91 account and delete the old one there, then rerun `setup.sh --operator` with your usual inputs and `--provider-env` (a private file holding the new key); see "MSG91 provider file" in the setup options table above. |
+| The Anthropic key (`ANTHROPIC_API_KEY` in `compose.env`, only where register pages are read from photos) | Using Claude from the facility's Anthropic account, at the facility's cost, from anywhere, by anyone who holds the key. | Create a new key in the Claude Console and delete the old one there, set the new value in `compose.env`, then `bash scripts/compose.sh up -d functions`. |
 | The backup key (`config/backup.key`, and every copy of it) | Signing backups (a leaked key lets someone forge a backup that a restore accepts) and opening the USB archives, which are encrypted with it (with a copy of a drive, a leaked key reads the whole database and the photos). | Replace it, with the steps under [Backup key](#backup-key) ("If the key itself may have been disclosed"): move it aside, take a new backup, store and confirm the new copy, re-sign the saved images and enrol each USB drive again. |
 | The Cloudflare Tunnel credential (`~/.cloudflared/<id>.json` or the tunnel token, and `cert.pem`) | Running a connector for this facility's hostname: whoever holds it can answer requests for the public address. | Delete the tunnel in Cloudflare (Zero Trust, Networks, Tunnels) and create a new one with `scripts/tunnel.sh create`; see [Cloudflare Tunnel ingress](#cloudflare-tunnel-ingress). |
 | The heartbeat URL (`config/heartbeat-url`) | Pinging the dead-man switch, by anyone who holds the URL. | Create a new check in the monitoring service, delete the old one, and rerun `setup.sh --operator` with `--heartbeat-url-file`. |

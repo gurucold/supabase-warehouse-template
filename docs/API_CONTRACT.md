@@ -2313,3 +2313,69 @@ the new row as an upsert; the feed format stays 8 (no reload).
 An unmatched payment is a payment with a customer and no invoice. With Record payments on, per customer: `unpaid` is the due on live invoices as before, `unmatched` the sum of the unmatched payments (below 0 counts as 0), `taken_off = min(unpaid, unmatched)`, `due = unpaid - taken_off`, `advance = unmatched - taken_off`.
 
 `get_customer_statement` (`figures.invoices_amount`) and `get_customer_dues` / `get_customer_dues_for` (`invoices_amount` of each row, and `totals.invoices_amount`, the sum of the listed rows) now carry the due. New keys, at the top level of the statement and on each dues row, amounts with two decimals: `invoices_unpaid_amount` (unpaid), `unlinked_taken_off_amount` (taken off), `advance_paid_amount` (advance). With Record payments off the three are `null` and `invoices_amount` is this financial year's invoiced total. `unlinked_paid_amount` is unchanged (all unmatched money, the plain sum). A row is listed when the due, the left figure or the in-store figure is above 0; the order of `get_customer_dues` runs on the lowered due. `totals` gains no key. An invoice's `paid_amount`, `due_amount` and `payment_status` do not change.
+
+## A GRN register page read from its photo (WH-706, migration 288 `register_photo_count`)
+
+The app photographs one page of the paper GRN register and gets the values of a new GRN, with marks where the person should look. Nothing
+is saved by it but the day's count: the GRN is saved with `save_grn` as always.
+
+**When it is there.** `capabilities.registerPhoto` in `get-public-config` is true only when the state's `instance.json` has it on
+(`node scripts/set-capability.mjs registerPhoto on`) **and** the server has an `ANTHROPIC_API_KEY`. False by default; missing on an older
+server. The app offers the camera only when it is true.
+
+**Request.** `POST /functions/v1/read-grn-page` with the caller's own token. The body is one JPEG (`Content-Type: image/jpeg`), at most
+6 MB and 8000 pixels a side. Administrators, supervisors and staff. The answer comes within 55 seconds of the request, or `TOOK_TOO_LONG`.
+
+**What happens to the photo.** Its metadata (place, time, phone, comments, a second picture) is removed, only a turned orientation stays;
+then it goes to the Claude API (`claude-haiku-5-5`), once, without a second try. The customers, items and supervisors it is compared with
+are read with the caller's own token after the answer has come, and are not sent anywhere.
+
+**Refusals.** `{success:false, code, error}`; `error` is English, for operators, and never Anthropic's text.
+
+| `code` | HTTP | Meaning | Counted |
+|---|---|---|---|
+| `REGISTER_PHOTO_OFF` | 503 | The capability is off or the server has no key | no |
+| `NOT_ALLOWED` | 403 | A customer account | no |
+| `LIMIT_PERSON` | 429 | The person's readings of the day are used up | no |
+| `PHOTO_REFUSED` | 400, 413 | Not a JPEG, damaged, or too large; or the Claude API refuses the picture | only when the Claude API refused it |
+| `NOT_A_PAGE`, `UNREADABLE`, `SEVERAL_GRNS` | 422 | Not a register page; not readable; more than one GRN on the photo | yes |
+| `LIMIT_FACILITY` | 503 | The credit or a spend limit of the facility's Anthropic account is used up | yes |
+| `SERVER_NO_INTERNET` | 503 | The Claude API cannot be reached | yes |
+| `TOOK_TOO_LONG` | 504 | Not finished in 55 seconds | once the photo was sent |
+| `READ_FAILED` | 502 | Anything else: an answer that is malformed or cut short, a refused key, a rate limit | once the photo was sent |
+
+A missing or expired token answers 401, and an ended session or a deactivated account 403, without a `code`, as every function does.
+
+**Answer.** `{success:true, reading}`:
+
+```
+reading = { grnNumber, date, vehicle, remarks : Value,          // date "YYYY-MM-DD"
+            customer, sender, supervisor      : Named,
+            hasThrough  : boolean,                               // false: nothing is written on "Through", so sender is empty
+            headingItem : null | Named & { lines: number[] },    // an item written once for several lines, and those lines (from 0)
+            lines       : [{ item: Named, quantity, weight, rack, floor, chamber, mark : Value, marks: Mark[] }],
+            pageTotal   : null | { total, sum, matches } }       // the total written on the page, and the sum of the lines read
+Value = { value: string | number | null, read: string | null, marks: Mark[] }
+Named = Value with value = the id, and name: string | null, choices: [{ id, name, packing? }]  // at most 3
+Mark  = { reason, readings?: [{ label: "From" | "Name", text }] }
+```
+
+- A box that is empty on the paper: `value` and `read` null, no mark. `read` is what stands on the page, given when it differs from what is
+  filled in or when nothing could be filled in.
+- `reason`: `hardToRead`, `cutOff`, `fromNotes` (stands only in the remarks), `struckOut` (a line that may be struck out; one that clearly
+  is, is left out), `date` (not a date, or not today or yesterday), `vehicle` (not an Indian registration), `numberUsed`, `noWeight` (a weight on an
+  item without one), `rackParts` (the place cannot be divided into rack, floor and chamber), `notExact`, `severalMatches`, `notInList`,
+  `twoNames` ("From" and "Name" name different customers; `readings` has both).
+- A name is filled in only when one entry of the list clearly leads: at least 0.80 alike and 0.10 ahead of the next
+  (`NAME_MATCH_MIN` and `NAME_MATCH_LEAD`, `functions/read-grn-page/names.ts`). Otherwise `value` is null and `choices` has the nearest.
+  An item is compared with its packing. Deactivated customers are left out.
+- The lines of `headingItem` have the item filled in; its marks and choices stand on `headingItem` only.
+
+**The count.** Two functions, for administrators, supervisors and staff; both count for the caller only, by the facility's day.
+- `register_photo_check(p_gr_no text DEFAULT NULL)`: `{success:true, data:{limit, used, reached, number_used}}`. Changes nothing.
+  `number_used` answers whether `save_grn` would refuse the number, so the number of a deleted GRN counts as used; null without `p_gr_no`.
+- `register_photo_take()`: counts one reading in one step, `{success:true, data:{taken, limit, used}}`; `taken` is false, and nothing is
+  counted, when the limit is reached. `read-grn-page` calls it before the photo is sent; the app does not call it.
+
+The limit is 60 a day, or `register_photo_daily_limit` in `warehouse_security.auth_config`
+([OPERATOR_INSTALL.md](OPERATOR_INSTALL.md#reading-grn-register-pages-from-a-photo)). The daily retention pass removes counts older than 7 days.
