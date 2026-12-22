@@ -340,6 +340,22 @@ Test: `tests/packaging_rule_142.sql`.
   `mobile` for one. Name and role stay. An administrator's answers do not change.
 - **`dispatch` and `invoice` are granted by column (`dispatch` since migration 315): name the columns, `*` is refused.** A customer account
   gets no row of `grn_images` and `dispatch_images`.
+- **One page instead of the whole history (migration 320 `customer_lists_by_page`, WH-766).** Three calls for an app that asks for no more than it
+  shows. An older backend answers PGRST202 to each of them; the app then asks as before.
+  - `get_own_dispatch_list(p_filters, p_sort_by, p_sort_order, p_limit, p_offset, p_include_items)`, for customer accounts: one page of the
+    dispatches of the account's own customers. `p_filters` (an object; blank values and unknown keys filter nothing): `customer_ids` (none
+    or an empty list = all of its own; one that is not its own is refused, 42501), `search`, `package_mark`, `item_ids`, `disp_no_from`,
+    `disp_no_to`, `date_from`, `date_to`, `disp_qty_min`, `disp_qty_max`, with the meaning they have in `get_dispatch_list_with_items`. That
+    list's `qty_min` and `qty_max` (the quantity RECEIVED) are not filters here: a customer account is not told what another customer
+    received. `p_sort_by` `dispatch_date` (default; within a date by number) or `disp_no`; `p_sort_order` `desc` (default) or `asc`;
+    `p_limit` is held to 1..100 (default 20). The answer is the one of `get_customer_dispatch_list`: `data.dispatches[]`, `data.pagination`
+    `{total_count, limit, offset, has_more}`, where `total_count` counts the matches. A value that is no date, number or id: `{success:false,
+    message:'Invalid filter'}`. Staff are refused, and so is an administrator or
+    supervisor to whom no customer is assigned.
+  - `get_customer_invoice_summary(..., p_with_lines)`: `false` leaves `line_items` out of each invoice (`item_count` and `total_quantity`
+    stay). Left out or `true`: as before.
+  - `get_grn_dispatches(p_grn_id)`: `data.items[]`, one for each lot, `{grn_item_id, dispatches, summary}`, where `dispatches` and `summary`
+    are what `get_grn_item_dispatches` answers for that lot. Same callers, same refusals.
 - **Customers do not see deleted documents**, in the direct reads and in `get_grn_details`, `get_grn_item_dispatches`, `get_dispatch_details`,
   `get_customer_dispatch_items` and `get_customer_stock_analysis_v2` (a deleted receipt or dispatch is "not found"; its lines are left out):
   see [STAFF_GRN_POLICY.md](STAFF_GRN_POLICY.md).

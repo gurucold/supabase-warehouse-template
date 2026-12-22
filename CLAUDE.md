@@ -92,7 +92,7 @@ The contract (token, endpoint, answers, what is stored) is [docs/CENTRAL_LOGIN.m
 
 - Schema changes are **new, append-only migrations** in `migrations/`; applied files are
   checksum-locked and must never be edited. Migrations 000-110 are the one file `00000000000000_baseline.sql`
-  (the old files: tag `migrations-pre-baseline`); the next migration is `00000000000320_<topic>.sql` (152, 153, 157 to 159, 167, 169, 200 and 201 are unused; ask before taking any). Patch large baseline functions with the
+  (the old files: tag `migrations-pre-baseline`); the next migration is `00000000000321_<topic>.sql` (152, 153, 157 to 159, 167, 169, 200 and 201 are unused; ask before taking any). Patch large baseline functions with the
   `DO $patch$` + marker-count pattern or migration 191's idempotent `pg_temp.patch_function` helper:
   require each marker to match once (`v_count = 1`), reject any replacement that contains its own
   marker (`position(p_old[i] IN p_new[i]) > 0`) unless guarded by an upfront already-patched check
