@@ -645,6 +645,12 @@ test_files=(
   "$ROOT/tests/held_items_hand_over_304.sql" "$ROOT/tests/held_items_reads_decide_304.sql" "$ROOT/tests/held_items_photos_304.sql"
   "$ROOT/tests/grn_missing_photos_385.sql" "$ROOT/tests/import_quiet_log_386.sql" "$ROOT/tests/session_device_name_411.sql" "$ROOT/tests/own_sessions_list_432.sql"
   "$ROOT/tests/orders_list_waiting_440.sql" "$ROOT/tests/dispatch_recent_vehicles_444.sql"
+  "$ROOT/tests/wh740_731_statement_aging_activity.sql" "$ROOT/tests/wh749_invoice_names_and_audit.sql"
+  "$ROOT/tests/wh750_order_once_and_preview.sql" "$ROOT/tests/wh742_delete_grn_dispatch_speed.sql"
+  "$ROOT/tests/wh737_733_751_775_money_stock.sql"
+  "$ROOT/tests/wh745_746_accountant_pack.sql" "$ROOT/tests/wh747_sensor_record_goes_on.sql"
+  "$ROOT/tests/wh748_audit_missing_entries.sql" "$ROOT/tests/wh741_indexes_and_numbering.sql"
+  "$ROOT/tests/wh752_765_766_767_sql.sql"
 )
 for test_sql in "${test_files[@]}"; do
   # WH-205: bills need saved GST details with a GSTIN; every suite starts from a registered store (the suites that test the state set their own).
@@ -837,16 +843,19 @@ op_after=$(op_stamp)
 sleep 1
 op_psql -v company='Test Company' < "$ROOT/scripts/configure-operator.sql" >/dev/null
 [[ "$(op_stamp)" = "$op_after" ]] || { echo 'configure-operator.sql changed the row on a rerun.' >&2; exit 1; }
-# WH-119, scripts/configure-sms-ceiling.sql: the facility-wide SMS ceilings. A given value is stored (and replaces the stored one); a value not
-# given is stored as the default (60 an hour, 300 a day) only when the key is absent AND the database never made a sign-in code; a rerun changes
+# WH-119 / WH-728, scripts/configure-sms-ceiling.sql: the facility-wide SMS ceilings. A given value is stored (and replaces the stored one);
+# a value not given is stored as the default (60 an hour, 300 a day) only for a new facility (no profile, no code ever made, and no daily
+# ceiling stored), where the baseline 300/60 unknown share is also cleared so unknown phones get half of the hourly cap; a rerun changes
 # nothing; a value that is not a whole number in range is refused before anything is written.
 sc_psql() { docker exec -i -e PGPASSWORD=disposable-test-database-only "$container" psql -X -qAt -U supabase_admin -d postgres -v ON_ERROR_STOP=1 "$@"; }
 sc_run() { sc_psql -v sms_hourly="$1" -v sms_daily="$2" < "$ROOT/scripts/configure-sms-ceiling.sql" >/dev/null; }
 sc_values() { sc_psql -c "SELECT COALESCE(max(value) FILTER (WHERE key='otp_global_hourly_cap'),'-') || '/' || COALESCE(max(value) FILTER (WHERE key='otp_daily_provider_attempt_cap'),'-') FROM warehouse_security.auth_config WHERE key IN ('otp_global_hourly_cap','otp_daily_provider_attempt_cap')"; }
+sc_unknown() { sc_psql -c "SELECT COALESCE((SELECT value FROM warehouse_security.auth_config WHERE key='otp_unknown_hourly_cap'),'-')"; }
 sc_expect() { [[ "$(sc_values)" == "$1" ]] || { echo "SMS ceilings: $2 (got $(sc_values), wanted $1)." >&2; exit 1; }; }
-sc_psql -c "DELETE FROM warehouse_security.auth_config WHERE key IN ('otp_global_hourly_cap','otp_daily_provider_attempt_cap'); DELETE FROM public.otp_verifications" >/dev/null
+sc_psql -c "INSERT INTO warehouse_security.auth_config(key,value) VALUES ('otp_global_hourly_cap','300'),('otp_unknown_hourly_cap','60') ON CONFLICT(key) DO UPDATE SET value=excluded.value; DELETE FROM warehouse_security.auth_config WHERE key='otp_daily_provider_attempt_cap'; DELETE FROM public.otp_verifications" >/dev/null
 sc_run '' ''
-sc_expect '60/300' 'a new install (no code ever made) gets the defaults'
+sc_expect '60/300' 'a new install (no profile, no code, no daily cap) replaces the baseline 300 with 60 and sets 300/day'
+[[ "$(sc_unknown)" == '-' ]] || { echo "SMS ceilings: a new install kept the baseline otp_unknown_hourly_cap='60' (got $(sc_unknown))." >&2; exit 1; }
 sc_run '' ''
 sc_expect '60/300' 'a rerun changes nothing'
 sc_run 120 ''
@@ -868,7 +877,13 @@ sc_expect '-/-' 'a facility that has sent codes is not given defaults'
 sc_run 90 ''
 sc_expect '90/-' 'a given value is stored there too, the other stays absent'
 sc_psql -c "DELETE FROM warehouse_security.auth_config WHERE key IN ('otp_global_hourly_cap','otp_daily_provider_attempt_cap'); DELETE FROM public.otp_verifications" >/dev/null
-echo 'SMS ceilings (scripts/configure-sms-ceiling.sql) passed: defaults only for a new install, given values stored, bad values refused, reruns change nothing.'
+# WH-728: a facility that already has a profile (even with no sign-in codes left) is NOT treated as new.
+sc_psql -c "INSERT INTO public.user_profiles(id, auth_user_id, mobile, name, role, active) VALUES ('00000000-0000-4000-8000-000000000728', '00000000-0000-4000-8000-000000000728', '919000000728', 'Existing User', 'staff', true); INSERT INTO warehouse_security.auth_config(key,value) VALUES ('otp_unknown_hourly_cap','60') ON CONFLICT(key) DO UPDATE SET value=excluded.value" >/dev/null
+sc_run '' ''
+sc_expect '-/-' 'a facility with an existing profile and no codes is not given defaults'
+[[ "$(sc_unknown)" == '60' ]] || { echo "SMS ceilings: an existing facility lost otp_unknown_hourly_cap (got $(sc_unknown))." >&2; exit 1; }
+sc_psql -c "DELETE FROM public.user_profiles WHERE id='00000000-0000-4000-8000-000000000728'; DELETE FROM warehouse_security.auth_config WHERE key='otp_unknown_hourly_cap'" >/dev/null
+echo 'SMS ceilings (scripts/configure-sms-ceiling.sql) passed: defaults only for a new install, baseline unknown share cleared, given values stored, bad values refused, reruns change nothing.'
 # TW-BE-003 (migration 92, scripts/configure-auth.sql): the JWT signing secret is not a database setting.
 # Every role reads a database-level setting through current_setting(), so that is checked as anon in a new
 # session. SET ROLE does not apply a role's own settings, so those are read from pg_db_role_setting.

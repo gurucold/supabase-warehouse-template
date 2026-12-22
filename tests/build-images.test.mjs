@@ -403,7 +403,7 @@ test('--save writes the images in use without building; with nothing to rebuild 
     assert.equal(none.status, 0, none.stderr);
     assert.match(none.stdout, /No built image of this installation exists on this host; nothing to save\./);
     assert.equal(existsSync(images(f)), false);
-    assert.match(run(f, { args: ['--save', '--all'] }).stderr, /Usage: bash scripts\/build-images\.sh \[--all \| --no-cache \| --replace-optional \| --save\]/);
+    assert.match(run(f, { args: ['--save', '--all'] }).stderr, /Usage: bash scripts\/build-images\.sh \[--all \| --no-cache \| --replace-optional \| --save \| --save-pending\]/);
   } finally { cleanup(f); }
 });
 
@@ -962,7 +962,7 @@ test('without --from-release nothing is fetched or pulled, whatever the tag; the
     for (const args of [['--from-release', '--all'], ['--all', '--from-release']]) {
       const refused = run(f, { args });
       assert.notEqual(refused.status, 0);
-      assert.match(refused.stderr, /Usage: bash scripts\/build-images\.sh \[--all \| --no-cache \| --replace-optional \| --save\]\n   or: bash scripts\/build-images\.sh --from-release/);
+      assert.match(refused.stderr, /Usage: bash scripts\/build-images\.sh \[--all \| --no-cache \| --replace-optional \| --save \| --save-pending\]\n   or: bash scripts\/build-images\.sh --from-release/);
     }
     // setup.sh passes it; start.sh never builds.
     assert.match(readFileSync(join(repo, 'setup.sh'), 'utf8'), /^bash "\$ROOT\/scripts\/build-images\.sh" --from-release$/m);

@@ -156,7 +156,7 @@ SELECT pg_temp.rip_assert(pg_get_functiondef(p.oid) NOT LIKE '%THEN net_total EL
     AND pg_temp.rip_count(pg_get_functiondef(p.oid), 'SUM(received_amount)') = 2
     AND pg_temp.rip_count(pg_get_functiondef(p.oid), 'SUM(balance_amount)') = 2
     AND pg_temp.rip_count(pg_get_functiondef(p.oid), '''paid_amount'', received_amount,') = 1
-    AND pg_temp.rip_count(pg_get_functiondef(p.oid), '''balance_amount'', balance_amount,') = 1
+    AND pg_temp.rip_count(pg_get_functiondef(p.oid), '''balance_amount'', balance_amount') = 1
     AND pg_temp.rip_count(pg_get_functiondef(p.oid), 'FROM invoices_full WHERE (payment_status->>''status'') = ''paid'')') = 1
     AND pg_temp.rip_count(pg_get_functiondef(p.oid), 'FROM invoices_full WHERE (payment_status->>''status'') = ''pending'')') = 1
     AND pg_temp.rip_count(pg_get_functiondef(p.oid), 'COALESCE(i.total, 0) as net_total') = 2
@@ -170,7 +170,7 @@ SELECT pg_temp.rip_assert(pg_get_functiondef(p.oid) NOT LIKE '%EXISTS (SELECT 1 
     AND pg_temp.rip_count(pg_get_functiondef(p.oid), '<= 0.50') = 1
     AND pg_temp.rip_count(pg_get_functiondef(p.oid), 'GREATEST(0, LEAST(') = 2
     AND pg_temp.rip_count(pg_get_functiondef(p.oid), '''total_pending_amount'', COALESCE(id.total_pending_amount, 0),') = 1
-    AND pg_temp.rip_count(pg_get_functiondef(p.oid), 'COALESCE(SUM(p.amount), 0) as total_paid_amount') = 1
+    AND pg_temp.rip_count(pg_get_functiondef(p.oid), 'COALESCE(SUM(paid.amount), 0) as total_paid_amount') = 1
     AND pg_temp.rip_count(pg_get_functiondef(p.oid), 'SUM(COALESCE(total, 0)), 0)') = 2
     AND pg_temp.rip_count(pg_get_functiondef(p.oid), 'COALESCE(i.total, 0) as net_total') = 1
     AND pg_get_functiondef(p.oid) LIKE '%inv_date >= warehouse_security.business_day_start(p_from_date)%',

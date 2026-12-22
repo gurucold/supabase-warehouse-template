@@ -73,3 +73,8 @@ B ^acl\|function\|public\.save_grn\(
 # update_grn, both already listed above.
 A ^function\|public\.get_sensor_polling_data\(
 B ^function\|public\.get_sensor_polling_data\(
+
+# WH-728 (2026-12-22, definition file): operator_prepare_otp keeps at least half of the hourly and daily SMS ceilings for known phones
+# (unknown_cap falls back to (global_cap+1)/2 when absent or >= global_cap; daily unknown attempts capped at (provider_cap+1)/2).
+A ^function\|public\.operator_prepare_otp\(
+B ^function\|public\.operator_prepare_otp\(

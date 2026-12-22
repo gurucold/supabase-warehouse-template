@@ -8,7 +8,7 @@
 BEGIN;
 CREATE FUNCTION pg_temp.rc_assert(ok boolean, label text) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN IF NOT COALESCE(ok, false) THEN RAISE EXCEPTION 'rpc callers: %', label; END IF; END $$;
--- The app (src/ and app/): 119 names, 7 of them reached through a variable or a fetch call (save_invoice, update_invoice, the three sensor calls, get_print_jobs, cancel_print_job).
+-- The app (src/ and app/): 118 names, 6 of them reached through a variable or a fetch call (save_invoice, update_invoice, the three sensor calls, get_print_jobs; cancel_print_job dropped in WH-744 migration 302).
 SELECT pg_temp.rc_assert(count(*) = 0, 'the app calls a function that is gone: ' || string_agg(n, ', ' ORDER BY n))
 FROM unnest(ARRAY[
   'add_item_to_order','assign_customer_to_user','cancel_dispatch_image_upload','cancel_grn_image_upload','check_dispatch_exists',
@@ -31,7 +31,7 @@ FROM unnest(ARRAY[
   'save_grn','search_customer_items_for_order','search_customers','search_grn_names','search_items_autocomplete','search_similar_customers','set_customer_active',
   'set_my_language','set_standard_rate','undo_rate_change','update_customer','update_dispatch_smart',
   'update_grn','update_item','update_order_item_quantity','update_user_role','update_user_status',
-  'user_accessible_customers','save_invoice','update_invoice','get_sensor_polling_data','get_print_jobs','cancel_print_job','get_sensor_device',
+  'user_accessible_customers','save_invoice','update_invoice','get_sensor_polling_data','get_print_jobs','get_sensor_device',
   'update_sensor_device','suggest_document_number','get_document_numbering','set_document_numbering',
   'cancel_invoice','get_sensor_hourly','list_user_sessions','list_own_sessions','revoke_session',
   -- functions/_shared/report-pdf.ts calls these by variable name (call.name of report-definitions.ts), with the caller's token.
@@ -54,7 +54,9 @@ FROM unnest(ARRAY[
   -- WH-157: the temperature report PDF reads its figures with the caller's token.
   'get_temperature_report',
   -- WH-158: the accountant pack reads its vouchers with the caller's token.
-  'get_accountant_pack']) AS n
+  'get_accountant_pack',
+  -- WH-752: PDF daily rate-limit RPCs called with service_role.
+  'operator_pdf_take','operator_pdf_give_back']) AS n
 WHERE NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = n
   AND has_function_privilege('service_role', p.oid, 'EXECUTE'));
 -- Edge functions (caller token): called with the caller's own JWT (authenticated role), not service_role (WH-706 read-grn-page).

@@ -101,8 +101,8 @@ SELECT pg_temp.gi_assert(pg_temp.gi_count('public.get_customer_grn_activity(uuid
     AND pg_temp.gi_count('public.get_customer_grn_activity(uuid,date,date)', '''invoice_number'', null, ''invoice_label'', null, ''inv_prefix'', null, ''invoice_count'', 0)) as invoice_status,') = 1
     AND pg_temp.gi_count('public.get_customer_grn_activity(uuid,date,date)', '''invoice_count''') = 2
     AND pg_temp.gi_count('public.get_customer_grn_activity(uuid,date,date)', 'FROM invoice i') = 1
-    AND pg_temp.gi_count('public.get_customer_grn_activity(uuid,date,date)', 'WHERE i.deleted_at IS NULL') = 1
-    AND pg_temp.gi_count('public.get_customer_grn_activity(uuid,date,date)', 'LEFT JOIN invoice_status inv ON gd.grn_id = inv.gr_id') = 1
+    AND pg_temp.gi_count('public.get_customer_grn_activity(uuid,date,date)', 'WHERE i.deleted_at IS NULL AND i.cancelled_at IS NULL AND i.gr_id = gd.grn_id') = 1
+    AND pg_temp.gi_count('public.get_customer_grn_activity(uuid,date,date)', ') inv ON true') = 1
     AND pg_temp.gi_count('public.get_customer_grn_activity(uuid,date,date)', '''total_grns'', COUNT(*),') = 1
     AND pg_temp.gi_count('public.get_customer_grn_activity(uuid,date,date)', '''total_invoiced_grns'', COUNT(*) FILTER (WHERE (invoice_status->>''is_invoiced'')::boolean = true),') = 1
     AND pg_temp.gi_count('public.get_customer_grn_activity(uuid,date,date)', '''invoice_status'', invoice_status,') = 1

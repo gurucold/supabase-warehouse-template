@@ -383,9 +383,18 @@ SELECT pg_temp.dw_assert(:'e3'::jsonb->>'success'='true','G7 a soft-deleted GRN 
 SELECT pg_temp.dw_save(:'admin_claims'::jsonb,'DUPE4',:'ce'::uuid,'Dup Customer E','2026-04-01T12:00:00Z',jsonb_build_array(pg_temp.dw_line(:'potatoes','Dup Potatoes','Bag',10,50))) AS e4 \gset
 SELECT pg_temp.dw_assert(:'e4'::jsonb->>'existing_number'='DUPE3','G7 the live GRN warns, not the soft-deleted one: '||:'e4');
 
--- G8. A creator without a name gives null. Customer G: staff saves DUPG1, then the staff profile loses both names.
+-- G8. A creator without a name gives null. Customer G: staff saves DUPG1, then the staff profile loses both names (legacy pre-315 fixture;
+-- WH-764 migration 315's check_changed_name trigger refuses empty/null name changes on live updates).
 SELECT pg_temp.dw_save(:'staff_claims'::jsonb,'DUPG1',:'cg'::uuid,'Dup Customer G','2026-04-01T12:00:00Z',jsonb_build_array(pg_temp.dw_line(:'potatoes','Dup Potatoes','Bag',10,50))) AS g1 \gset
+SELECT set_config('test.g8_staff', :'staff_profile', true);
+DO $$ BEGIN
+  UPDATE public.user_profiles SET name=NULL, display_name=NULL WHERE id=current_setting('test.g8_staff')::uuid;
+  RAISE EXCEPTION 'check_changed_name did not refuse clearing name and display_name';
+EXCEPTION WHEN SQLSTATE '22023' THEN NULL;
+END $$;
+SET LOCAL session_replication_role = replica;
 UPDATE public.user_profiles SET name=NULL, display_name=NULL WHERE id=:'staff_profile'::uuid;
+SET LOCAL session_replication_role = origin;
 SELECT pg_temp.dw_save(:'admin_claims'::jsonb,'DUPG2',:'cg'::uuid,'Dup Customer G','2026-04-01T12:00:00Z',jsonb_build_array(pg_temp.dw_line(:'potatoes','Dup Potatoes','Bag',10,50))) AS g2n \gset
 SELECT pg_temp.dw_assert(:'g2n'::jsonb->>'reason'='POSSIBLE_DUPLICATE' AND :'g2n'::jsonb ? 'existing_created_by' AND jsonb_typeof(:'g2n'::jsonb->'existing_created_by')='null',
   'G8 a creator without a name gives existing_created_by null: '||:'g2n');

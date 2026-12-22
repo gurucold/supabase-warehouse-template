@@ -236,16 +236,16 @@ SELECT set_config('request.jwt.claims',:'reader_a_claims',true);
 SET LOCAL ROLE authenticated;
 SELECT pg_temp.img_assert((SELECT count(*)=1 AND bool_and(name=:'path_a') FROM storage.objects WHERE bucket_id='grn-images'),'customer A reads only receipt A''s file');
 SELECT pg_temp.img_assert((SELECT count(*)=1 AND bool_and(name=:'path_da') FROM storage.objects WHERE bucket_id='dispatch-images'),'customer A reads only dispatch A''s file');
-SELECT pg_temp.img_assert((SELECT count(*)=1 AND bool_and(grn_id=:'grn_a'::uuid) FROM public.grn_images),'customer A reads only receipt A''s image row');
-SELECT pg_temp.img_assert((SELECT count(*)=1 AND bool_and(dispatch_id=:'dispatch_a'::uuid) FROM public.dispatch_images),'customer A reads only dispatch A''s image row');
+SELECT pg_temp.img_assert((SELECT count(*)=0 FROM public.grn_images),'customer A reads no receipt image row directly (WH-764 mig 315)');
+SELECT pg_temp.img_assert((SELECT count(*)=0 FROM public.dispatch_images),'customer A reads no dispatch image row directly (WH-764 mig 315)');
 RESET ROLE;
 SELECT set_config('request.jwt.claims',:'reader_b_claims',true);
 SET LOCAL ROLE authenticated;
 SELECT pg_temp.img_assert((SELECT count(*)=3 AND bool_and(starts_with(name,'headers/'||:'grn_b'||'/') OR starts_with(name,'items/'||:'grn_b'||'/'))
  FROM storage.objects WHERE bucket_id='grn-images'),'customer B reads the three confirmed files of receipt B, not A''s and not the pending one');
 SELECT pg_temp.img_assert((SELECT count(*)=1 AND bool_and(name=:'dispatch_b'||'/direct.webp') FROM storage.objects WHERE bucket_id='dispatch-images'),'customer B reads only dispatch B''s file');
-SELECT pg_temp.img_assert((SELECT count(*)=3 AND bool_and(status='confirmed' AND upload_token IS NULL) FROM public.grn_images),
- 'customer B reads the confirmed image rows only: no pending row, no upload token');
+SELECT pg_temp.img_assert((SELECT count(*)=0 FROM public.grn_images),
+ 'customer B reads no receipt image row directly (WH-764 mig 315)');
 SELECT pg_temp.img_assert(pg_temp.img_refused(format('SELECT public.confirm_grn_image_upload(%L::uuid,%L::uuid)',
  :'reg_b_pending'::jsonb->>'image_id',:'reg_b_pending'::jsonb->>'upload_token'),'%Staff access required%'),'a customer cannot confirm an upload');
 -- A customer account writes to neither image bucket, not even into its own document's folder.

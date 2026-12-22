@@ -135,7 +135,10 @@ SELECT pg_temp.fac_assert(
   'skips older service account admin, picks oldest eligible admin, prefers name over display_name: ' || :'c_primary');
 
 -- 2b. Blank/whitespace name falls back to btrim(display_name); both blank resolves name = '' with valid phone.
+-- Legacy pre-315 rows: WH-764 migration 315's check_changed_name trigger blocks setting blank/null names via normal UPDATE.
+SET LOCAL session_replication_role = replica;
 UPDATE public.user_profiles SET name = '   ', display_name = '  Fallback Name  ' WHERE mobile = '919876543210';
+SET LOCAL session_replication_role = origin;
 SET LOCAL ROLE service_role;
 SELECT public.get_facility_admin_contact() AS c_disp \gset
 RESET ROLE;
@@ -143,7 +146,9 @@ SELECT pg_temp.fac_assert(
   :'c_disp'::jsonb = '{"name":"Fallback Name","phone":"+919876543210"}'::jsonb,
   'blank/whitespace name falls back to trimmed display_name: ' || :'c_disp');
 
+SET LOCAL session_replication_role = replica;
 UPDATE public.user_profiles SET name = NULL, display_name = '   ' WHERE mobile = '919876543210';
+SET LOCAL session_replication_role = origin;
 SET LOCAL ROLE service_role;
 SELECT public.get_facility_admin_contact() AS c_blank \gset
 RESET ROLE;
@@ -195,8 +200,9 @@ SELECT pg_temp.fac_assert(
   'returns empty name and phone when no eligible admin or supervisor exists: ' || :'c_empty');
 
 -- ===== 3. OTP-verified operator_enrollment_status(p_token text) =====
+-- WH-764 migration 315's check_changed_name trigger validates updated display_name; use a valid clean name here.
 UPDATE public.user_profiles
-SET active = true, name = 'Abhinav Guru', display_name = 'User_2919'
+SET active = true, name = 'Abhinav Guru', display_name = 'Abhinav Disp'
 WHERE mobile = '919876543210';
 
 SELECT gen_random_uuid() AS enrollee_uid \gset

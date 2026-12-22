@@ -114,7 +114,8 @@ test('every place that mounts the data directory also sets PGDATA to it (the off
   for (const file of ['tests/migrations.sh', 'scripts/baseline/lib.sh']) assert.match(read(file), /--tmpfs \/var\/lib\/postgresql\/data:rw,size=768m -e PGDATA=\/var\/lib\/postgresql\/data/, file);
   const verify = read('scripts/verify-restore.sh');
   assert.equal(verify.match(/-e PGDATA=\/var\/lib\/postgresql\/data/g)?.length, 2, 'tmpfs and disk runs');
-  assert.match(read('scripts/compose.sh'), /destination='\/var\/lib\/postgresql\/data'/);
+  assert.match(read('scripts/compose.sh'), /for destination in \/var\/lib\/postgresql\/data \/var\/lib\/storage;/);
+  assert.match(read('scripts/compose.sh'), /PGDATA=\/var\/lib\/postgresql\/data/);
 });
 
 test('a running PostgreSQL 19 server is refused, naming a newer release', () => {

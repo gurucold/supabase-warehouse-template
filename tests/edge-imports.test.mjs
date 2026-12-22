@@ -15,7 +15,9 @@ function specifiers() {
   for (const entry of readdirSync(functions, { recursive: true })) {
     const file = String(entry);
     if (!file.endsWith('.ts')) continue;
-    const source = readFileSync(join(functions, file), 'utf8');
+    const source = readFileSync(join(functions, file), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, ' ')
+      .replace(/^\s*\/\/.*$/gm, '');
     for (const match of source.matchAll(/(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+)(['"])([^'"\n]+)\1/g)) found.push({ file, specifier: match[2] });
   }
   return found;

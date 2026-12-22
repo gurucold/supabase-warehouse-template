@@ -271,7 +271,10 @@ SET LOCAL ROLE authenticated;
 SELECT pg_temp.bl_call(format('SELECT public.update_dispatch_smart(%L::uuid,%L::jsonb,ARRAY(SELECT jsonb_array_elements(%L::jsonb)))',
   :'disp_id',jsonb_build_object('supervisor_id',:'sync_id')::text,:'d_lines')) AS upd_sa \gset
 -- Read straight after the refused call: the next call (upd_person) changes the supervisor on purpose.
+-- WH-764 migration 315 revoked direct SELECT on public.dispatch.supervisor_id from authenticated; read as superuser.
+RESET ROLE;
 SELECT COALESCE(supervisor_id::text,'') AS sup_after_sa FROM public.dispatch WHERE id=:'disp_id'::uuid \gset
+SET LOCAL ROLE authenticated;
 SELECT pg_temp.bl_call(format('SELECT public.update_dispatch_smart(%L::uuid,%L::jsonb,ARRAY(SELECT jsonb_array_elements(%L::jsonb)))',
   :'disp_id',jsonb_build_object('supervisor_id',:'person_id','supervisor_name','Backlog Person Supervisor')::text,:'d_lines')) AS upd_person \gset
 RESET ROLE;
@@ -285,7 +288,9 @@ SELECT set_config('request.jwt.claims',:'sync_claims',true);
 SET LOCAL ROLE authenticated;
 SELECT pg_temp.bl_call(format('SELECT public.update_dispatch_smart(%L::uuid,%L::jsonb,ARRAY(SELECT jsonb_array_elements(%L::jsonb)))',
   :'disp_id',jsonb_build_object('supervisor_id',:'sync_id')::text,:'d_lines')) AS upd_self \gset
+RESET ROLE;
 SELECT COALESCE(supervisor_id::text,'') AS sup_before_other FROM public.dispatch WHERE id=:'disp_id'::uuid \gset
+SET LOCAL ROLE authenticated;
 SELECT pg_temp.bl_call(format('SELECT public.update_dispatch_smart(%L::uuid,%L::jsonb,ARRAY(SELECT jsonb_array_elements(%L::jsonb)))',
   :'disp_id',jsonb_build_object('supervisor_id',:'other_sync_id')::text,:'d_lines')) AS upd_other \gset
 RESET ROLE;

@@ -49,9 +49,9 @@ const oversized = await fetch(`${httpBase}/functions/v1/get-public-config`, {
 if (oversized.status !== 413) throw new Error(`Oversized request was not rejected: HTTP ${oversized.status}`);
 
 // The limits are a leaky bucket per client address, and the address is CF-Connecting-IP (this request comes from the loopback
-// hop, which the gateway trusts). Each check uses an address of its own, drawn at random from the documentation range
-// 2001:db8::/32, so a rerun a moment later meets an empty bucket and no real client's budget is touched.
-const address = () => `2001:db8:5eed::${randomBytes(2).toString('hex')}`;
+// hop, which the gateway trusts). Each check draws a distinct /64 from the documentation range
+// 2001:db8::/32 (WH-767: one /64 shares a bucket), so a rerun a moment later meets an empty bucket and no real client's budget is touched.
+const address = () => `2001:db8:5eed:${randomBytes(2).toString('hex')}::1`;
 const status = async (path, ip, init = {}) => {
   const response = await fetch(`${httpBase}${path}`, { redirect: 'error', signal: AbortSignal.timeout(30000), ...init, headers: { 'CF-Connecting-IP': ip, ...init.headers } });
   const text = await response.text();

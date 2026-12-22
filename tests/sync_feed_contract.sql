@@ -303,7 +303,15 @@ BEGIN
     cols := pg_temp.sf_columns(ent);
     live := CASE WHEN live_only AND 'deleted_at' = ANY (cols) THEN 't.deleted_at IS NULL' ELSE 'true' END;
     direct := pg_temp.sf_as(d.claims, format('SELECT COALESCE(jsonb_agg(t.id::text ORDER BY t.id::text), ''[]'') FROM public.%I t WHERE %s', ent, live));
-    SELECT COALESCE(jsonb_agg(c.id ORDER BY c.id), '[]') INTO held FROM pg_temp.sf_copy c WHERE c.slot = p AND c.e = ent;
+    IF p = 'supervisor' AND ent = 'user_profiles' THEN
+      -- WH-764 (migration 316): starter_profile_read hides admin rows on direct table read, while a supervisor's phone copy keeps admin rows with mobile=NULL.
+      SELECT COALESCE(jsonb_agg(c.id ORDER BY c.id), '[]') INTO held FROM pg_temp.sf_copy c WHERE c.slot = p AND c.e = ent AND c.row->>'role' <> 'admin';
+      IF EXISTS (SELECT 1 FROM pg_temp.sf_copy c WHERE c.slot = p AND c.e = ent AND c.row->>'role' = 'admin' AND NULLIF(c.row->>'mobile', '') IS NOT NULL) THEN
+        problems := problems || 'user_profiles supervisor copy exposed an admin mobile number';
+      END IF;
+    ELSE
+      SELECT COALESCE(jsonb_agg(c.id ORDER BY c.id), '[]') INTO held FROM pg_temp.sf_copy c WHERE c.slot = p AND c.e = ent;
+    END IF;
     IF direct IS DISTINCT FROM held THEN
       problems := problems || format('%s ids: copy %s, direct read %s', ent, jsonb_array_length(held), jsonb_array_length(direct));
     END IF;

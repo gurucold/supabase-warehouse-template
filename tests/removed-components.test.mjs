@@ -261,7 +261,7 @@ const components = [
   },
   {
     name: 'BIND_ADDRESS, PGRST_DB_USE_LEGACY_GUCS and the Storage POSTGREST_URL (settings nothing reads any more)',
-    scan: { pattern: /BIND_ADDRESS|PGRST_DB_USE_LEGACY_GUCS|POSTGREST_URL/, allowed: new Map([['CHANGELOG.md', 'history'], [SELF, 'this test']]) },
+    scan: { pattern: /BIND_ADDRESS|PGRST_DB_USE_LEGACY_GUCS|POSTGREST_URL/, allowed: new Map([['CHANGELOG.md', 'history'], ['scripts/check-program-versions.mjs', 'GitHub security-advisories URL constant for PostgREST, not Storage env'], [SELF, 'this test']]) },
   },
 ];
 

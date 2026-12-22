@@ -134,9 +134,10 @@ test('gateway takes the client address from the tunnel hop only, in the public s
     assert.doesNotMatch(CODE[name], /set_real_ip_from|real_ip_header|real_ip_recursive/, `${name} must not trust a client address`);
     assert.doesNotMatch(CODE[name], /^\s*(?:server\s*\{|listen\b)/m, `${name} defines no server`);
   }
-  // Requests are limited per client address (the one realip settled on), nothing else.
-  assert.match(CODE.http, /^limit_req_zone \$binary_remote_addr zone=rest:10m rate=30r\/s;$/m);
-  assert.match(CODE.http, /^limit_req_zone \$binary_remote_addr zone=functions:10m rate=100r\/m;$/m);
+  // Requests are limited per client address (IPv4 as-is, IPv6 collapsed to /64 line via $limit_address, WH-767), nothing else.
+  assert.match(CODE.http, /^map \$binary_remote_addr \$limit_address \{$/m);
+  assert.match(CODE.http, /^limit_req_zone \$limit_address zone=rest:10m rate=30r\/s;$/m);
+  assert.match(CODE.http, /^limit_req_zone \$limit_address zone=functions:10m rate=100r\/m;$/m);
   assert.deepEqual(CODE.http.match(/^limit_req_zone .*$/gm).length, 2, 'storage has no zone');
   assert.match(CODE.http, /^limit_req_status 429;$/m);
   assert.match(route('/rest/v1/'), /^\s*limit_req zone=rest burst=1800 nodelay;$/m);
@@ -458,7 +459,7 @@ test('the limits are described as a leaky bucket (a burst, then a steady rate), 
   const docs = read('docs/CONTAINER_SECURITY.md');
   const section = (from, to) => { const start = docs.indexOf(from); assert.ok(start > 0, from); return docs.slice(start, docs.indexOf(to, start + from.length)); };
   const texts = {
-    'docker/nginx/api-http.conf': FILES.http.slice(0, FILES.http.indexOf('limit_req_zone $binary_remote_addr zone=rest')),
+    'docker/nginx/api-http.conf': FILES.http.slice(0, FILES.http.indexOf('limit_req_zone $limit_address zone=rest')),
     'docs/CONTAINER_SECURITY.md, REST request limit': section('### REST request limit', '\n## '),
   };
   for (const [where, text] of Object.entries(texts)) {

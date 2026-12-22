@@ -230,8 +230,12 @@ SELECT pg_temp.assert_true((public.operator_verify_otp('9888888808',:'cap_second
 SELECT pg_temp.assert_true((SELECT value='300' FROM warehouse_security.auth_config WHERE key='otp_global_hourly_cap'),'global cap defaults to 300');
 UPDATE warehouse_security.auth_config SET value='2' WHERE key='otp_global_hourly_cap';
 UPDATE warehouse_security.operator_otp_global_limit SET hourly_count=0,unknown_count=0,window_started=now() WHERE id;
-SELECT pg_temp.assert_true((public.operator_prepare_otp('9888888811')->>'success')='true','configurable cap: first request');
-SELECT pg_temp.assert_true((public.operator_prepare_otp('9888888812')->>'success')='true','configurable cap: second request');
+-- WH-728: with global cap 2 (and unknown cap 60 >= 2), unknown phones get half rounded up = 1; the second slot is kept for known phones.
+SELECT pg_temp.assert_true((public.operator_prepare_otp('9888888811')->>'success')='true','configurable cap: first unknown request');
+SELECT pg_temp.assert_true((public.operator_prepare_otp('9888888812')->>'code')='rate_limited','configurable cap: unknown share stops second unknown request');
+INSERT INTO public.user_profiles(auth_user_id,mobile,name,role,active,enrollment_status)
+  VALUES (gen_random_uuid(),'919888888814','Cap Known Customer','customer',true,'approved');
+SELECT pg_temp.assert_true((public.operator_prepare_otp('9888888814')->>'success')='true','configurable cap: known phone uses second slot');
 SELECT pg_temp.assert_true((public.operator_prepare_otp('9888888813')->>'code')='rate_limited','configurable cap enforced');
 -- TW-CFG-005: text 0 is the documented no-send switch (docs/OPERATOR_INSTALL.md): every request is refused
 -- before a code exists, so nothing can reach the provider.

@@ -256,9 +256,11 @@ SELECT pg_temp.ohl_assert(
 -- ===========================================================================
 -- Case 4 (S20): Two imported GRNs of different customers X and Y with SAME gr_no, item_name, package_mark
 -- ===========================================================================
-INSERT INTO public.goodsreceived(gr_no, customer_id, customer_name, date, registration, sender_name, supervisor_name, pricing_mode) VALUES
-  ('SHARED-IMP', :'cust_x'::uuid, 'OHL Customer X', now() - interval '10 days', 'GJ01XX1111', 'Sender X', 'Sup X', 'MONTHLY'),
-  ('SHARED-IMP', :'cust_y'::uuid, 'OHL Customer Y', now() - interval '10 days', 'GJ01YY2222', 'Sender Y', 'Sup Y', 'MONTHLY');
+INSERT INTO warehouse_security.import_batches(applied_at) VALUES (now()) RETURNING id AS ohl_imp_batch \gset
+SELECT set_config('warehouse.import', 'on', true);
+INSERT INTO public.goodsreceived(gr_no, customer_id, customer_name, date, registration, sender_name, supervisor_name, pricing_mode, import_batch_id) VALUES
+  ('SHARED-IMP', :'cust_x'::uuid, 'OHL Customer X', now() - interval '11 days', 'GJ01XX1111', 'Sender X', 'Sup X', 'MONTHLY', :'ohl_imp_batch'::uuid),
+  ('SHARED-IMP', :'cust_y'::uuid, 'OHL Customer Y', now() - interval '10 days', 'GJ01YY2222', 'Sender Y', 'Sup Y', 'MONTHLY', :'ohl_imp_batch'::uuid);
 INSERT INTO public.goodsreceived_trl(gr_id, item_id, item_name, packaging, qty, stock, weight, rack, package_mark)
   SELECT g.id, :'item_a'::uuid, 'OHL Apples', 'Box', v.qty, v.qty, v.weight, v.rack, 'IMP-MARK'
   FROM public.goodsreceived g
@@ -267,6 +269,7 @@ INSERT INTO public.goodsreceived_trl(gr_id, item_id, item_name, packaging, qty, 
     (:'cust_y'::uuid, 50,  40, 'Y-OWN-RACK')
   ) AS v(cid, qty, weight, rack) ON v.cid = g.customer_id
   WHERE g.gr_no = 'SHARED-IMP';
+SELECT set_config('warehouse.import', 'off', true);
 
 SELECT t.id AS s20_lot_y FROM public.goodsreceived_trl t JOIN public.goodsreceived g ON g.id = t.gr_id
   WHERE g.gr_no = 'SHARED-IMP' AND g.customer_id = :'cust_y'::uuid \gset
