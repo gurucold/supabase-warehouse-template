@@ -67,21 +67,13 @@ BEGIN
           END IF;
 
           -- ❌ STRICT DEPENDENCY CHECKS - Block deletion if dispatches or invoices exist
+          -- WH-742: each list is counted by itself, through its index (they were joined to each other and to the stock movements, photos
+          -- and order lines, so 600 dispatch lines made millions of rows while every other save waited for the lock above).
           SELECT
-              COUNT(DISTINCT dt.id) as dispatches,
-              COUNT(DISTINCT it.id) as invoiced_dispatches,
-              COUNT(DISTINCT sm.id) as stock_movements,
-              COUNT(DISTINCT gi.id) as images,
-              COUNT(DISTINCT oi.id) as order_items
-          INTO v_dependency_check
-          FROM goodsreceived gr
-          LEFT JOIN goodsreceived_trl grt ON grt.gr_id = gr.id
-          LEFT JOIN dispatch_trl dt ON dt.gr_id = gr.id
-          LEFT JOIN invoice_trl it ON it.disp_trl_id = dt.id
-          LEFT JOIN stock_movements sm ON sm.gr_trl_id = grt.id
-          LEFT JOIN grn_images gi ON gi.grn_id = gr.id
-          LEFT JOIN order_items oi ON (oi.grns_id = gr.id OR oi.grn_items_id = grt.id)
-          WHERE gr.id = p_grn_id;
+              (SELECT count(*) FROM dispatch_trl dt WHERE dt.gr_id = p_grn_id) AS dispatches,
+              (SELECT count(*) FROM dispatch_trl dt JOIN invoice_trl it ON it.disp_trl_id = dt.id
+                WHERE dt.gr_id = p_grn_id) AS invoiced_dispatches
+          INTO v_dependency_check;
 
           -- ❌ Block if ANY invoices exist
           IF v_dependency_check.invoiced_dispatches > 0 THEN
