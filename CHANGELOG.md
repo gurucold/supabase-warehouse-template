@@ -186,6 +186,8 @@ file used to carry for earlier installations are in git: `git show b45ae0b:CHANG
 
 ### Security
 
+- **Node.js, Python and Chrome with their published security repairs (WH-794, no migration). Every installation should update.** The PDF renderer moves from Node.js 24.22.2 to 24.24.0 and from chrome-headless-shell 155.0.8059.84 to 159.0.8154.112, with puppeteer-core 26.1.0, the version its makers name for Chrome 159; the sensor bridge from Python 3.15.0 to 3.15.3. All are pinned by the digest or checksum of the maker. Deno, inside the edge runtime, stays at 2.1.4: no published version of the edge runtime holds a newer one. **Operator action:** none beyond the upgrade.
+
 - **The unused print route `print-via-ipp` is removed (WH-734, no migration).** It sent any bytes a signed-in member of staff gave it to the printer, without a record of who sent them. It answers 404 like any unknown function; the app never needed it. The three form prints, the printer status and cancel are unchanged. [API_CONTRACT.md](docs/API_CONTRACT.md).
 
 - **Node.js 26.15.1 in the storage image: CVE-2026-143945 (WH-708, no migration). Every installation should update.** Node.js 26 before 26.15.1 has a critical fault: a malformed JSON body damages the memory of the process, which can crash the service and may run foreign code. The Storage service reads JSON bodies before it checks the sign-in, so the fault can be reached without signing in. The image's final stage moves from node 26.13.1 to 26.15.1, which also brings the Node security release of 2026-12-09 (http2, tls, crypto and fs fixes). Storage itself stays on v1.98.5. **Operator action:** run the upgrade; it rebuilds the storage image and restarts the service. [CONTAINER_SECURITY.md](docs/CONTAINER_SECURITY.md).

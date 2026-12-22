@@ -5,13 +5,14 @@
 # To use another Chrome for Testing build, pass both CHS_VERSION and CHS_SHA256 (see README.md).
 
 # One literal FROM, so Dependabot sees the digest; the other stages start from it.
-FROM node:24-trixie-slim@sha256:0820eaa85e07d0490446dd01d14707e17e6108a36988cf374899cd057eb3812d AS base
+# node:24-trixie-slim (Node.js 24.24.0), multi-architecture index digest, resolved 2026-12-22.
+FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS base
 
 # ---- chrome-headless-shell, downloaded and checked against a pinned SHA-256 -------------------------------
 FROM base AS chs
 ARG TARGETARCH
-ARG CHS_VERSION=155.0.8059.84
-ARG CHS_SHA256=a5d71b91aa996fef00517cd212b2dfb816b43055edefbe727e6fd562d4ae1f9c
+ARG CHS_VERSION=159.0.8154.112
+ARG CHS_SHA256=698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802
 RUN test "${TARGETARCH}" = "amd64" || { echo "pdf-renderer supports linux/amd64 only (TARGETARCH='${TARGETARCH}'); build with BuildKit on an amd64 host" >&2; exit 1; }
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip \
     && rm -rf /var/lib/apt/lists/*
@@ -24,7 +25,7 @@ RUN curl -fsSL --retry 3 --connect-timeout 20 -o /tmp/chs.zip \
 
 # ---- production node_modules (no scripts run) ------------------------------------------------------------------
 FROM base AS deps
-ARG PUPPETEER_CORE_VERSION=25.14.0
+ARG PUPPETEER_CORE_VERSION=26.1.0
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts \
@@ -100,8 +101,8 @@ ENV NODE_ENV=production \
 
 # Last, so a new commit (GIT_SHA) changes only these metadata lines and never invalidates the cached apt-get, font and
 # node_modules layers above.
-ARG CHS_VERSION=155.0.8059.84
-ARG PUPPETEER_CORE_VERSION=25.14.0
+ARG CHS_VERSION=159.0.8154.112
+ARG PUPPETEER_CORE_VERSION=26.1.0
 ARG GIT_SHA=unknown
 LABEL org.opencontainers.image.title="pdf-renderer" \
       org.opencontainers.image.revision="${GIT_SHA}" \

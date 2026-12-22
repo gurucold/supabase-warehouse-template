@@ -186,14 +186,15 @@ docker build -t pdf-renderer --build-arg GIT_SHA="$(git rev-parse HEAD)" docker/
 3. Change both `ARG CHS_VERSION` and `ARG CHS_SHA256` in the `Dockerfile` (or pass both as `--build-arg`).
 4. If puppeteer-core is bumped too, change `package.json`, `package-lock.json` and `ARG PUPPETEER_CORE_VERSION`; the build checks
    that the installed version equals the ARG. Use the puppeteer-core release whose pinned Chrome is the CHS major version
-   (25.14.0 pins 155.0.8059.79).
+   (26.1.0 pins 159.0.8154.59; https://pptr.dev/supported-browsers).
 5. Run `npm test` and `test/integration.sh`, then the document parity comparison.
 
 Pinned builds (zip SHA-256, linux64 chrome-headless-shell):
 
 | CHS | SHA-256 |
 | --- | --- |
-| 155.0.8059.84 (default, Stable on 2026-10-17) | `a5d71b91aa996fef00517cd212b2dfb816b43055edefbe727e6fd562d4ae1f9c` |
+| 159.0.8154.112 (default, Stable on 2026-12-22) | `698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802` |
+| 155.0.8059.84 | `a5d71b91aa996fef00517cd212b2dfb816b43055edefbe727e6fd562d4ae1f9c` |
 | 147.0.7727.116 | `8b3584f747a3a7155e1f99dc712dfd0576eedafe3da331819ccd52e17bee61a6` |
 
 ## Tests
