@@ -2238,7 +2238,9 @@ the service role only and nothing called them.
 - `get_accountant_pack(p_from date, p_to date)` (administrators and supervisors): every figure of the pack in one read, read by
   `generate-accountant-pack` with the caller's token; each answer is recorded in `warehouse_security.accountant_packs`. A 200
   `{success:false, error, error_code, reason}` for `INVALID_PERIOD`, `PERIOD_ACROSS_YEARS` and `NOTHING_IN_PERIOD`. The answer's shape is in
-  the header of migration 204 and the WH-158 contract.
+  the header of migration 204 and the WH-158 contract. Migration 313 (WH-746): `deleted_earlier` names the invoices dated before the period
+  and deleted in it (`{number, date, customer_name, total, deleted_on, number_used_again}`, from the history log), and `missing_numbers`
+  holds a single number as a text and two or more in a row as `{first, last, count}`.
 
 ### Payments: capability and integrity (migration 139)
 

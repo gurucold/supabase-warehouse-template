@@ -66,9 +66,10 @@ export function xmlText(value: unknown): string {
 
 const element = (tag: string, text: string): string => `<${tag}>${xmlText(text)}</${tag}>`;
 
-function envelope(report: string, objects: string[]): string {
+/** The file in pieces, each with its line end: the objects are taken one by one, never held together (WH-746). */
+function* envelope(report: string, objects: Iterable<string>): Generator<string> {
   const t = TALLY.tag;
-  return [
+  yield [
     TALLY.declaration,
     `<${t.envelope}>`,
     ` <${t.header}>`,
@@ -81,7 +82,10 @@ function envelope(report: string, objects: string[]): string {
     `   </${t.requestDesc}>`,
     `   <${t.requestData}>`,
     `    <${t.tallyMessage} ${TALLY.attr.udf}="${xmlText(TALLY.value.udf)}">`,
-    ...objects,
+    '',
+  ].join('\n');
+  for (const object of objects) yield `${object}\n`;
+  yield [
     `    </${t.tallyMessage}>`,
     `   </${t.requestData}>`,
     `  </${t.importData}>`,
@@ -89,6 +93,10 @@ function envelope(report: string, objects: string[]): string {
     `</${t.envelope}>`,
     '',
   ].join('\n');
+}
+
+function* each<T>(items: Iterable<T>, xml: (item: T) => string): Generator<string> {
+  for (const item of items) yield xml(item);
 }
 
 function ledgerXml(ledger: TallyLedger): string {
@@ -130,12 +138,12 @@ function voucherXml(voucher: TallyVoucher): string {
   return lines.join('\n');
 }
 
-/** tally-masters.xml: one Sundry Debtors ledger per customer, in the order given. */
-export function tallyMastersXml(ledgers: TallyLedger[]): string {
-  return envelope(TALLY.value.mastersReport, ledgers.map(ledgerXml));
+/** tally-masters.xml in pieces: one Sundry Debtors ledger per customer, in the order given. */
+export function tallyMastersXml(ledgers: Iterable<TallyLedger>): Iterable<string> {
+  return envelope(TALLY.value.mastersReport, each(ledgers, ledgerXml));
 }
 
-/** tally-vouchers.xml: the vouchers in the order given. */
-export function tallyVouchersXml(vouchers: TallyVoucher[]): string {
-  return envelope(TALLY.value.vouchersReport, vouchers.map(voucherXml));
+/** tally-vouchers.xml in pieces: the vouchers in the order given. */
+export function tallyVouchersXml(vouchers: Iterable<TallyVoucher>): Iterable<string> {
+  return envelope(TALLY.value.vouchersReport, each(vouchers, voucherXml));
 }

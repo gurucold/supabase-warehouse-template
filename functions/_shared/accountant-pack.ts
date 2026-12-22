@@ -2,21 +2,25 @@
 //
 // The figures are get_accountant_pack's, called with the caller's own token, so warehouse_security.authorize_rpc and the function's own
 // check decide access (administrators and supervisors) and the database records the pack made. Nothing is worked out here: the pure
-// builders (accountant-pack-files.ts, tally-xml.ts) only format, and zip.ts stores the files. The zip is the response body; no copy is kept.
+// builders (accountant-pack-files.ts, tally-xml.ts) only format, and zip.ts compresses the files. The zip is the response body; no copy is
+// kept. The memory a pack needs is bounded (WH-746): the read is cut off at MAX_READ_BYTES, the files are made and compressed row by row,
+// one file after the other, and one worker makes one pack at a time. What does not fit is answered as too large, before the worker's own
+// limit (functions/main/worker-limits.ts) stops it.
 // No server-key call: the server key is used only by validateUserAccess for the profile lookup, as in every signed-in function.
 // Nothing of the payload (names, GSTINs, amounts) is ever logged: a log line carries a code and the request id only.
 import { validateUserAccess, createAuthErrorResponse, requestId } from './auth-helpers.ts';
 import { securityHeaders } from './security-headers.ts';
 import { documentRequestBody } from './request-body.ts';
 import { restBaseUrl } from './rest-url.ts';
-import { accountantPackFiles, packFileName } from './accountant-pack-files.ts';
+import { accountantPackParts, packFileName } from './accountant-pack-files.ts';
 import type { AccountantPackData } from './accountant-pack-files.ts';
-import { zipStored } from './zip.ts';
+import { ZipTooLarge, zipDeflated } from './zip.ts';
 
 export interface AccountantPackDeps {
   /** Throws { status, message } (401, 403, 503) when the caller may not go on. */
   authorize(req: Request): Promise<unknown>;
-  /** get_accountant_pack(p_from, p_to) as the caller: the RPC's answer, or a PostgREST error with its SQLSTATE code. */
+  /** get_accountant_pack(p_from, p_to) as the caller: the RPC's answer, or a PostgREST error with its SQLSTATE code (READ_TOO_LARGE for an
+   * answer that is larger than a pack may be). */
   read(req: Request, from: string, to: string): Promise<{ data: unknown; error: { code?: string } | null }>;
   /** Most CSV data rows a pack may hold (documents' rows, payments and stock added up). */
   maxRows: number;
@@ -34,6 +38,11 @@ function refusal(status: number, code: string, error: string, req: Request): Res
   if (status >= 500) console.error(`generate-accountant-pack status=${status} code=${code} request_id=${requestId(req)}`);
   return new Response(JSON.stringify({ success: false, error, code }), { status, headers: JSON_HEADERS });
 }
+
+/** The largest answer of the read that is taken: 50,000 rows are 15 to 27 MB of JSON. In memory it needs up to twice as much as text (a name
+ * in Gujarati anywhere makes every character two bytes) and about as much again as data. */
+const MAX_READ_BYTES = 32 * 1024 * 1024;
+const READ_TOO_LARGE = 'READ_TOO_LARGE';
 
 const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 /** A real calendar day written YYYY-MM-DD. */
@@ -54,6 +63,16 @@ function rowCount(data: AccountantPackData): number {
 }
 
 export function makeAccountantPackHandler(deps: AccountantPackDeps): (req: Request) => Promise<Response> {
+  // One pack at a time in this worker: the next one waits until the one before it is made or refused (a read ends after 8 seconds at most).
+  let busy: Promise<void> = Promise.resolve();
+  const inTurn = async (work: () => Promise<Response>): Promise<Response> => {
+    const before = busy;
+    let done = () => {};
+    busy = new Promise<void>(resolve => { done = resolve; });
+    await before;
+    try { return await work(); } finally { done(); }
+  };
+
   return async (req: Request): Promise<Response> => {
     if (req.method !== 'POST') return createAuthErrorResponse({ status: 405, message: 'POST required' }, securityHeaders, req);
     try {
@@ -73,7 +92,10 @@ export function makeAccountantPackHandler(deps: AccountantPackDeps): (req: Reque
     }
     const { from_date: from, to_date: to } = body as Record<string, unknown>;
     if (!isDay(from) || !isDay(to)) return refusal(400, 'INVALID_REQUEST', 'Send from_date and to_date as YYYY-MM-DD.', req);
+    return inTurn(() => pack(req, from, to));
+  };
 
+  async function pack(req: Request, from: string, to: string): Promise<Response> {
     let answer: { data: unknown; error: { code?: string } | null };
     try {
       answer = await deps.read(req, from, to);
@@ -82,6 +104,7 @@ export function makeAccountantPackHandler(deps: AccountantPackDeps): (req: Reque
     }
     if (answer.error) {
       if (answer.error.code === '42501') return refusal(403, 'PACK_FORBIDDEN', 'Only administrators and supervisors can make the accountant pack.', req);
+      if (answer.error.code === READ_TOO_LARGE) return refusal(400, 'PACK_TOO_LONG', TOO_LONG, req);
       if (answer.error.code === '57014') return refusal(503, 'PACK_TOO_SLOW', TOO_SLOW, req);
       return refusal(503, 'PACK_UNAVAILABLE', UNAVAILABLE, req);
     }
@@ -97,17 +120,16 @@ export function makeAccountantPackHandler(deps: AccountantPackDeps): (req: Reque
     if (!data || typeof data !== 'object' || !Array.isArray(data.documents)) return refusal(503, 'PACK_UNAVAILABLE', UNAVAILABLE, req);
     if (rowCount(data) > deps.maxRows) return refusal(400, 'PACK_TOO_LONG', TOO_LONG, req);
 
-    let zip: Uint8Array;
+    let zip: Uint8Array<ArrayBuffer>;
     let name: string;
     try {
-      const encoder = new TextEncoder();
-      const files = accountantPackFiles(data);
       // The entry times are the read's made_at: the same read gives the same bytes.
       const made = new Date(data.made_at);
       if (Number.isNaN(made.getTime())) throw new Error('made_at is not a time');
-      zip = zipStored(files.map(f => ({ name: f.name, bytes: encoder.encode(f.text) })), made);
       name = packFileName(data);
-    } catch {
+      zip = await zipDeflated(accountantPackParts(data), made, deps.maxZipBytes);
+    } catch (error) {
+      if (error instanceof ZipTooLarge) return refusal(400, 'PACK_TOO_LONG', TOO_LONG, req);
       // A bad amount, date or ledger name in the read: never answered with the builder's text, which can quote a value.
       return refusal(503, 'PACK_UNAVAILABLE', UNAVAILABLE, req);
     }
@@ -122,7 +144,26 @@ export function makeAccountantPackHandler(deps: AccountantPackDeps): (req: Reque
         'Cache-Control': 'no-store',
       },
     });
-  };
+  }
+}
+
+/** The body as text, or null when it is larger than `most` bytes (the rest is not read). */
+async function textUpTo(response: Response, most: number): Promise<string | null> {
+  if (!response.body) return '';
+  const decoder = new TextDecoder();
+  const reader = response.body.getReader();
+  let bytes = 0;
+  let text = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    bytes += value.byteLength;
+    if (bytes > most) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
 }
 
 /** get_accountant_pack with the caller's own token, straight to PostgREST (as validateUserAccess reads the profile). */
@@ -138,7 +179,8 @@ async function readPack(req: Request, from: string, to: string): Promise<{ data:
     // The read's own limit is the authenticated role's 8 s statement timeout; this only bounds a stalled connection.
     signal: AbortSignal.timeout(30000),
   });
-  const text = await response.text();
+  const text = await textUpTo(response, MAX_READ_BYTES);
+  if (text === null) return { data: null, error: { code: READ_TOO_LARGE } };
   let parsed: unknown = null;
   try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
   if (!response.ok) {

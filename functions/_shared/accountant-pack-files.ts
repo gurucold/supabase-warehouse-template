@@ -1,7 +1,8 @@
 // The files of the accountant pack (WH-158; contract product/tech/accountant-pack.md sections 5 and 6). `data` is the inner `data`
 // object get_accountant_pack answers: every row is already split and every amount is as stored (D2), so nothing here works out a
 // rate, a tax or a charge again. Amounts are read into whole paise and only added up as integers; they are written with two
-// decimals. Output depends only on `data`: the same read gives the same files.
+// decimals. Output depends only on `data`: the same read gives the same files. The large files are written row by row (generators), so that
+// the caller can compress one after the other without holding any of them whole (WH-746).
 import { tallyMastersXml, tallyVouchersXml } from './tally-xml.ts';
 import type { TallyEntry, TallyLedger, TallyVoucher } from './tally-xml.ts';
 
@@ -53,12 +54,17 @@ export interface AccountantPackData {
   changed_earlier: { number: string; date: string; changed_on: string }[];
   payments: PackPayment[] | null;
   stock: PackStock[];
+  /** Invoices dated before the period and deleted in it (WH-746); absent in the answer of a database before migration 313. */
+  deleted_earlier?: { number: string; date: string; customer_name: string | null; total: Amount; deleted_on: string; number_used_again: boolean }[];
   issued: { doc_type: string; first_number: string; last_number: string; count: number; cancelled: number }[];
-  missing_numbers: string[];
+  /** A single missing number as it is, two or more in a row as a range. */
+  missing_numbers: (string | { first: string; last: string; count: number })[];
   customers: { id: string; name: string; gstin: string | null; state_name: string | null }[];
   renamed_customers: { old_name: string; new_name: string; changed_on: string }[];
 }
 export interface PackFile { name: string; text: string }
+/** A file in pieces, in order: whole rows or lines, made when they are asked for. */
+export interface PackFileParts { name: string; parts: () => Iterable<string> }
 
 // ---------- amounts, in paise ----------
 
@@ -142,7 +148,10 @@ function text(value: unknown): string {
 }
 const field = (s: string): string => (/[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
 /** UTF-8 text with a byte-order mark, CRLF after every line, comma separated. */
-const csv = (rows: string[][]): string => '﻿' + rows.map(r => `${r.map(field).join(',')}\r\n`).join('');
+function* csv(rows: Iterable<string[]>): Generator<string> {
+  yield '\ufeff';
+  for (const r of rows) yield `${r.map(field).join(',')}\r\n`;
+}
 
 const DOC_TYPES: Record<string, string> = {
   tax_invoice: 'Tax invoice', bill_of_supply: 'Bill of supply', invoice_cum_bos: 'Invoice-cum-bill of supply', bill: 'Bill',
@@ -163,10 +172,10 @@ const rowTax = (row: PackRow): number =>
 /** A row's value: taxable + exempt. */
 const rowValue = (row: PackRow): number => toPaise(row.taxable_value) + toPaise(row.exempt_value);
 
-function salesRegister(data: AccountantPackData): string {
-  const lines: string[][] = [['Document type', 'Number', 'Date', 'Customer', 'Customer GSTIN', 'Customer state', 'Place of supply', 'SAC',
+function* salesRegister(data: AccountantPackData): Generator<string[]> {
+  yield ['Document type', 'Number', 'Date', 'Customer', 'Customer GSTIN', 'Customer state', 'Place of supply', 'SAC',
     'Storage or labour', 'Taxable value', 'Exempt value', 'Tax rate', 'CGST', 'SGST', 'IGST', 'Tax', 'Discount', 'Round-off',
-    'Document total', 'Status', 'Cancelled on', 'Linked document', 'GRN', 'Imported']];
+    'Document total', 'Status', 'Cancelled on', 'Linked document', 'GRN', 'Imported'];
   const sum = { taxable: 0, exempt: 0, cgst: 0, sgst: 0, igst: 0, tax: 0, discount: 0, roundOff: 0, total: 0 };
   for (const doc of data.documents) {
     const live = isLive(doc);
@@ -176,35 +185,33 @@ function salesRegister(data: AccountantPackData): string {
     const docFigures = [money(doc.discount), money(doc.round_off), money(doc.total)];
     const rows = rowsOf(doc);
     // A document whose rows all had no value still gets its line, so its total is listed and counted.
-    if (rows.length === 0) lines.push([...head, '', '', '', '', '', '', '', '', '', ...docFigures, ...tail]);
-    rows.forEach((row, i) => {
-      lines.push([...head, text(sacOf(doc, row)), kindText(row.kind), money(row.taxable_value), money(row.exempt_value), money(row.rate),
+    if (rows.length === 0) yield [...head, '', '', '', '', '', '', '', '', '', ...docFigures, ...tail];
+    for (const [i, row] of rows.entries()) {
+      yield [...head, text(sacOf(doc, row)), kindText(row.kind), money(row.taxable_value), money(row.exempt_value), money(row.rate),
         nullableMoney(row.cgst), nullableMoney(row.sgst), nullableMoney(row.igst), formatPaise(rowTax(row)),
-        ...(i === 0 ? docFigures : ['', '', '']), ...tail]);
+        ...(i === 0 ? docFigures : ['', '', '']), ...tail];
       if (live) {
         sum.taxable += toPaise(row.taxable_value); sum.exempt += toPaise(row.exempt_value);
         sum.cgst += toPaise(row.cgst); sum.sgst += toPaise(row.sgst); sum.igst += toPaise(row.igst); sum.tax += rowTax(row);
       }
-    });
+    }
     if (live) { sum.discount += toPaise(doc.discount); sum.roundOff += toPaise(doc.round_off); sum.total += toPaise(doc.total); }
   }
-  lines.push(['Total (live documents)', '', '', '', '', '', '', '', '', formatPaise(sum.taxable), formatPaise(sum.exempt), '',
+  yield ['Total (live documents)', '', '', '', '', '', '', '', '', formatPaise(sum.taxable), formatPaise(sum.exempt), '',
     formatPaise(sum.cgst), formatPaise(sum.sgst), formatPaise(sum.igst), formatPaise(sum.tax), formatPaise(sum.discount),
-    formatPaise(sum.roundOff), formatPaise(sum.total), '', '', '', '', '']);
-  return csv(lines);
+    formatPaise(sum.roundOff), formatPaise(sum.total), '', '', '', '', ''];
 }
 
-function receiptsRegister(payments: PackPayment[]): string {
-  const lines: string[][] = [['Date paid', 'Receipt number', 'Customer', 'Invoice number', 'Amount', 'Mode', 'Bank',
-    'Cheque or reference number', 'Note', 'Cash of ₹2,00,000 or more', 'Imported']];
+function* receiptsRegister(payments: PackPayment[]): Generator<string[]> {
+  yield ['Date paid', 'Receipt number', 'Customer', 'Invoice number', 'Amount', 'Mode', 'Bank',
+    'Cheque or reference number', 'Note', 'Cash of ₹2,00,000 or more', 'Imported'];
   let total = 0;
   for (const p of payments) {
-    lines.push([dmy(p.paid_on), text(p.payment_no), text(p.customer_name), text(p.invoice_number), money(p.amount), modeText(p.mode),
-      text(p.bank), text(p.reference), text(p.note), yes(p.cash_large), yes(p.imported)]);
+    yield [dmy(p.paid_on), text(p.payment_no), text(p.customer_name), text(p.invoice_number), money(p.amount), modeText(p.mode),
+      text(p.bank), text(p.reference), text(p.note), yes(p.cash_large), yes(p.imported)];
     total += toPaise(p.amount);
   }
-  lines.push(['Total', '', '', '', formatPaise(total), '', '', '', '', '', '']);
-  return csv(lines);
+  yield ['Total', '', '', '', formatPaise(total), '', '', '', '', '', ''];
 }
 
 interface Group { taxable: number; exempt: number; cgst: Head; sgst: Head; igst: Head; tax: number }
@@ -223,7 +230,7 @@ function stateCode(value: string | null | undefined): string | null {
 }
 const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-function gstr1Working(data: AccountantPackData): string {
+function gstr1Working(data: AccountantPackData): string[][] {
   const live = data.documents.filter(isLive);
   const facilityCode = data.facility.state_code ? String(data.facility.state_code).padStart(2, '0') : null;
   const b2b = new Map<string, { doc: PackDocument; rate: number; g: Group }>();
@@ -304,23 +311,27 @@ function gstr1Working(data: AccountantPackData): string {
     lines.push([docType(i.doc_type), text(i.first_number), text(i.last_number), String(whole(i.count)), String(whole(i.cancelled))]);
   }
   const missing = data.missing_numbers ?? [];
-  lines.push(['Missing numbers', missing.length ? text(missing.join(' ')) : 'None'], ['']);
-  return csv(lines);
+  if (missing.length === 0) lines.push(['Missing numbers', 'None']);
+  else {
+    lines.push(['Missing numbers', 'First number', 'Last number', 'How many']);
+    for (const m of missing) lines.push(typeof m === 'string' ? ['', text(m), '', '1'] : ['', text(m.first), text(m.last), String(whole(m.count))]);
+  }
+  lines.push(['']);
+  return lines;
 }
 
-function stockStatement(stock: PackStock[]): string {
-  const lines: string[][] = [['Customer', 'GRN', 'GRN date', 'Item', 'Packaging', 'Mark', 'Kg per bag', 'Bags at start', 'Kg at start',
-    'Bags received', 'Kg received', 'Bags sent', 'Kg sent', 'Bags at end', 'Kg at end', 'Imported']];
+function* stockStatement(stock: PackStock[]): Generator<string[]> {
+  yield ['Customer', 'GRN', 'GRN date', 'Item', 'Packaging', 'Mark', 'Kg per bag', 'Bags at start', 'Kg at start',
+    'Bags received', 'Kg received', 'Bags sent', 'Kg sent', 'Bags at end', 'Kg at end', 'Imported'];
   const totals = [0, 0, 0, 0, 0, 0, 0, 0];
   for (const s of stock) {
     const kgPerBag = whole(s.kg_per_bag);
     const figures = [s.start_bags, s.received_bags, s.sent_bags, s.end_bags].flatMap(b => { const bags = whole(b); return [bags, bags * kgPerBag]; });
     figures.forEach((n, i) => { totals[i] += n; });
-    lines.push([text(s.customer_name), text(s.gr_no), dmy(s.grn_date), text(s.item_name), text(s.packaging), text(s.mark),
-      s.kg_per_bag === null || s.kg_per_bag === undefined ? '' : String(kgPerBag), ...figures.map(String), yes(s.imported)]);
+    yield [text(s.customer_name), text(s.gr_no), dmy(s.grn_date), text(s.item_name), text(s.packaging), text(s.mark),
+      s.kg_per_bag === null || s.kg_per_bag === undefined ? '' : String(kgPerBag), ...figures.map(String), yes(s.imported)];
   }
-  lines.push(['Total', '', '', '', '', '', '', ...totals.map(String), '']);
-  return csv(lines);
+  yield ['Total', '', '', '', '', '', '', ...totals.map(String), ''];
 }
 
 // ---------- Tally ----------
@@ -399,6 +410,17 @@ const stateName = (value: string | null): string | null => {
 
 /** A value on one README line: control characters (line breaks included) become spaces. */
 const oneLine = (value: unknown): string => String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ');
+/** The invoices the accountant may have booked from an earlier pack and that are gone: all of them, because each needs something done. */
+function deletedLines(deleted: AccountantPackData['deleted_earlier']): string[] {
+  if (!deleted) return []; // a database that does not answer them yet: nothing is claimed
+  if (deleted.length === 0) return ['Invoices of earlier periods deleted in this period: None'];
+  return [
+    `Invoices of earlier periods deleted in this period: ${deleted.length}`,
+    ...deleted.map(d => `  ${oneLine(d.number)} (dated ${[dmy(d.date), oneLine(d.customer_name), money(d.total)].filter(Boolean).join(', ')}), ` +
+      `deleted on ${dmy(d.deleted_on)}${d.number_used_again ? '. The number was used again for another invoice.' : ''}`),
+    'If you have entered any of these, remove them from your books. The Tally files in this pack do not remove them.',
+  ];
+}
 const listOrNone = (items: string[], separator: string): string => (items.length ? items.map(oneLine).join(separator) : 'None');
 
 function readme(data: AccountantPackData, counts: { payments: number | null; sales: number; receipts: number; cancellations: number }): string {
@@ -407,8 +429,10 @@ function readme(data: AccountantPackData, counts: { payments: number | null; sal
   const beforeGst = docs.filter(d => d.before_gst).map(d => d.number);
   const payments = counts.payments === null ? [] : (data.payments ?? []);
   const missing = data.missing_numbers ?? [];
+  const more = missing.length - 50;
   const missingText = missing.length === 0 ? 'None'
-    : missing.slice(0, 50).map(oneLine).join(', ') + (missing.length > 50 ? ` and ${missing.length - 50} more` : '');
+    : missing.slice(0, 50).map(m => (typeof m === 'string' ? oneLine(m) : `${oneLine(m.first)} to ${oneLine(m.last)} (${whole(m.count)} numbers)`)).join(', ')
+      + (more > 0 ? ` and ${more} more ${more === 1 ? 'gap' : 'gaps'}` : '');
   const ledgersUsed = LEDGER_KEYS.map(key => `${LEDGER_LABELS[key]}: ${oneLine(ledgerName(data, key))}`).join('; ');
   const lines = [
     'Accountant pack',
@@ -431,6 +455,7 @@ function readme(data: AccountantPackData, counts: { payments: number | null; sal
     `Missing document numbers: ${missingText}`,
     `Payments that name no invoice: ${payments.filter(p => !p.invoice_id).length}`,
     `Cancelled in Tally by this pack: ${listOrNone(data.cancellations.map(c => `${c.number} (dated ${dmy(c.date)}, cancelled ${dmy(c.cancelled_on)})`), ', ')}`,
+    ...deletedLines(data.deleted_earlier),
     `Documents of earlier months changed in this period: ${listOrNone((data.changed_earlier ?? []).map(c => c.number), ', ')}`,
     `Customers whose name changed since ${dmy(data.period.from_date)}: ${listOrNone((data.renamed_customers ?? []).map(r => `${oneLine(r.old_name)} is now ${oneLine(r.new_name)}`), '; ')}`,
     '',
@@ -445,28 +470,35 @@ function readme(data: AccountantPackData, counts: { payments: number | null; sal
 
 // ---------- the pack ----------
 
-/** The pack's files, in the order of the zip (contract section 5). The receipts register only when Record payments is on. */
-export function accountantPackFiles(data: AccountantPackData): PackFile[] {
+function* tallyVouchers(data: AccountantPackData, sales: PackDocument[], receipts: PackPayment[]): Generator<TallyVoucher> {
+  for (const d of sales) yield salesVoucher(data, d);
+  for (const p of receipts) yield receiptVoucher(data, p);
+  for (const c of data.cancellations ?? []) yield cancellationVoucher(c);
+}
+
+/** The pack's files, in the order of the zip (contract section 5), each in pieces. The receipts register only when Record payments is on. */
+export function accountantPackParts(data: AccountantPackData): PackFileParts[] {
   const paymentsOn = data.record_payments === true;
   const payments = paymentsOn ? (data.payments ?? []) : [];
-  const sales = data.documents.filter(d => isLive(d) && !d.imported).map(d => salesVoucher(data, d));
-  const receipts = payments.filter(p => !p.imported && p.customer_id).map(p => receiptVoucher(data, p));
-  const cancellations = (data.cancellations ?? []).map(cancellationVoucher);
-  const ledgers: TallyLedger[] = data.customers.map(c => ({ name: c.name, gstin: c.gstin || null, state: stateName(c.state_name) }));
-
-  const files: PackFile[] = [
-    { name: 'README.txt', text: readme(data, { payments: paymentsOn ? payments.length : null, sales: sales.length, receipts: receipts.length,
-      cancellations: cancellations.length }) },
-    { name: 'sales-register.csv', text: salesRegister(data) },
+  const sales = data.documents.filter(d => isLive(d) && !d.imported);
+  const receipts = payments.filter(p => !p.imported && p.customer_id);
+  const counts = { payments: paymentsOn ? payments.length : null, sales: sales.length, receipts: receipts.length,
+    cancellations: (data.cancellations ?? []).length };
+  return [
+    { name: 'README.txt', parts: () => [readme(data, counts)] },
+    { name: 'sales-register.csv', parts: () => csv(salesRegister(data)) },
+    ...(paymentsOn ? [{ name: 'receipts-register.csv', parts: () => csv(receiptsRegister(payments)) }] : []),
+    { name: 'gstr1-working.csv', parts: () => csv(gstr1Working(data)) },
+    { name: 'stock-statement.csv', parts: () => csv(stockStatement(data.stock ?? [])) },
+    { name: 'tally-masters.xml', parts: () => tallyMastersXml(data.customers.map(
+      (c): TallyLedger => ({ name: c.name, gstin: c.gstin || null, state: stateName(c.state_name) }))) },
+    { name: 'tally-vouchers.xml', parts: () => tallyVouchersXml(tallyVouchers(data, sales, receipts)) },
   ];
-  if (paymentsOn) files.push({ name: 'receipts-register.csv', text: receiptsRegister(payments) });
-  files.push(
-    { name: 'gstr1-working.csv', text: gstr1Working(data) },
-    { name: 'stock-statement.csv', text: stockStatement(data.stock ?? []) },
-    { name: 'tally-masters.xml', text: tallyMastersXml(ledgers) },
-    { name: 'tally-vouchers.xml', text: tallyVouchersXml([...sales, ...receipts, ...cancellations]) },
-  );
-  return files;
+}
+
+/** The same files as whole texts. */
+export function accountantPackFiles(data: AccountantPackData): PackFile[] {
+  return accountantPackParts(data).map(file => ({ name: file.name, text: [...file.parts()].join('') }));
 }
 
 /** The zip's name: `<slug>-accountant-pack-<YYYY-MM>.zip` for a whole month, else `<slug>-accountant-pack-<from>-to-<to>.zip`. */
