@@ -170,7 +170,8 @@ With the facility's Record payments setting on (`set_record_payments(p_enabled)`
 `PAYMENT_OVER_DUE` {due}, `INVOICE_CANCELLED`, `INVOICE_NOT_FOUND`, `PAYMENT_NOT_FOUND`, `PAYMENT_NOT_EDITABLE` (rows from the old
 accounting link), `STALE_RECORD`; an amount of 0 or less, a bad mode or a long note raise 22023. `cancel_invoice` and `delete_invoice`
 refuse an invoice with payments (`INVOICE_HAS_PAYMENTS` {inv_no}); `update_invoice` refuses a total below the paid sum
-(`TOTAL_BELOW_PAID` {paid, total}). `get_invoices_list` (filter `p_payment_status`), `get_invoice_detail` (with `payments[]`) and
+(`TOTAL_BELOW_PAID` {paid, total}) and moving an invoice with payments to another customer's GRN (`INVOICE_HAS_PAYMENTS`, with other
+fields and no count: "One refusal envelope"; WH-726, migration 290). `get_invoices_list` (filter `p_payment_status`), `get_invoice_detail` (with `payments[]`) and
 `get_invoice_data` answer `paid_amount`, `due_amount` and `payment_status` (`due`, `part_paid`, `paid`) to administrators,
 supervisors and the invoice's customer. The service role and the database owner can still write the table directly.
 
@@ -651,6 +652,8 @@ and `save_invoice_internal` rolls the whole block back and answers it (nothing i
 | `TOTAL_CHANGED` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` | `current_total`, `expected_total`, `lines` (`[{disp_trl_id, duration, no_of_days}]` as the server recomputed them) | The total is now {current}, not {expected}. Review the figures and save again. |
 | `INVOICE_DATE_FUTURE` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` (only when the invoice day changes) | `date`, `today` (India days, `YYYY-MM-DD`) | An invoice can't be dated in the future. Today is {today}. |
 | `INVOICE_PAIR_OTHER_YEAR` | `update_invoice` (a live document of a GST pair whose new date or `inv_fin_year` is in another financial year) | `first`, `second` (the two full numbers, lower first), `invoice_id`, `linked_invoice_id`, `fin_year` (the pair's), `new_fin_year` | This invoice has two documents, {first} and {second}. Their date can't move to another financial year. Delete both and make the invoice again. |
+| `INVOICE_PAIR_OTHER_GRN` | `update_invoice` (a live document of a GST pair and another GRN than its own, paid or not, whoever the customer is; a partner that is cancelled or in another financial year is no pair; WH-726, migration 290) | `first`, `second` (the two full numbers, lower first), `invoice_id`, `linked_invoice_id`, `saved_gr_no` (the GRN it is saved with) | This invoice has two documents, {first} and {second}, so its GRN can't be changed. Choose GRN {saved_gr_no} again. |
+| `INVOICE_HAS_PAYMENTS` | `update_invoice` (a payment refers to the invoice and the new GRN is another customer's; WH-726, migration 290). `cancel_invoice` and `delete_invoice` answer the same reason with their own text and keys. | `invoice_id`, `inv_no`, `inv_fin_year`, `invoice_label`, `saved_gr_no`, `saved_customer_name` (the GRN and customer it is saved with); no number of payments, because staff may edit an invoice and do not read payments | This invoice has payments recorded, so it can't be moved to another customer. Choose GRN {saved_gr_no} again, or another GRN of {saved_customer_name}. |
 | `INVOICE_AFTER_PAYMENT` | `update_invoice` (only when the invoice day changes) | `date` (the earliest payment day on the invoice or on the live other document of its GST pair, `YYYY-MM-DD`), `invoice_date` (the day asked for), `invoice_id`, `payment_invoice_id` | This invoice has a payment dated {date}. The invoice date can't be after it. (Payments without a `paid_on` day, from the old accounting link, are ignored.) |
 | `INVOICE_BEFORE_DISPATCH` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` (only when the invoice day or the set of lines changes) | `invoice_date`, `dispatch_no`, `dispatch_date` (the latest dispatch of the lines; days as `YYYY-MM-DD`) | The invoice date {invoice_date} is before dispatch {no} ({dispatch_date}). |
 | `DISCOUNT_TOTAL_ZERO` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` | `discount`, `total_before_discount` | A discount can't take the total to zero. To charge nothing, set the charge to 0 and give a reason. |
@@ -1951,7 +1954,10 @@ History: migrations 100, 102, 109, 120 and 121.
 - The financial year (`inv_fin_year`) must be the one of the invoice date (`WH422`): checked by both `save_invoice` signatures on
   every save and by `update_invoice` only when the edit changes the invoice date or the year. `save_invoice(jsonb)` without a year
   takes the year of the invoice date (it took today's).
-- `update_invoice` moving an invoice to another GRN clears the old GRN's `invoiced` flag only when no other live invoice holds it.
+- `update_invoice` moving an invoice to another GRN clears the old GRN's `invoiced` flag only when no other live invoice holds it. An
+  invoice with a payment moves only to another GRN of the same customer (`INVOICE_HAS_PAYMENTS`), and one of the two live documents of a GST
+  pair not at all (`INVOICE_PAIR_OTHER_GRN`). Both are checked after `STALE_RECORD` and before `GRN_HAS_STOCK`, the pair first (WH-726,
+  migration 290).
 - The three-argument `save_invoice` no longer refuses on the phone's estimated header `total`, `labour` and `tax_amount` (the
   server recomputes them); the discount keeps its range check. `delete_invoice` locks the live invoice, re-checks payments, and
   clears `goodsreceived.invoiced` only when no other live invoice holds the GRN (also in its trigger).

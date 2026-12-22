@@ -268,6 +268,13 @@ and a line that is on another invoice (`A dispatch line is already on another
 invoice`); `update_invoice` refuses to move an invoice onto an invoiced receipt
 or to take a line from another invoice. Two saves for the same receipt run one
 after the other, so the second is refused even under a new invoice number.
+An edit may move an invoice to another receipt, with two limits (WH-726,
+migration 290): an invoice with a payment stays with its customer, so it goes
+only to another receipt of the same customer (`INVOICE_HAS_PAYMENTS`), and one of
+the two live documents of a GST pair does not change its receipt at all
+(`INVOICE_PAIR_OTHER_GRN`). A paid invoice that belongs to another customer is
+put right by deleting the payment, moving the invoice and recording the payment
+again; that is also the way for one moved by mistake before this rule.
 `cancel_invoice` (migration 134; administrators and supervisors; it replaced the removal of an invoice) keeps the invoice, its number and its lines,
 marks it cancelled with who, when and why, and frees the receipt, after which it can be invoiced again under a new number; it refuses an invoice that
 payments refer to (`INVOICE_HAS_PAYMENTS`). `delete_invoice` (migration 146; administrators and supervisors) removes a live or a cancelled invoice and its lines for good, after the screen's one confirmation: it refuses an invoice that payments refer to ("Cannot delete an invoice that has payments") and, when it is sent the version the screen read, an invoice someone else changed since (`STALE_RECORD`); the audit log keeps the deleted rows. A cancelled invoice can not be edited, is in no total
@@ -333,7 +340,8 @@ rounding `none` a tax of 10.87 splits 5.44 and 5.43.
 **Lost answer**: the kept answer of a two-document save is replayed, and `get_submission_result` finds it, only while both documents
 exist. The two documents are deleted together or not at all: `delete_invoice` refuses one of a pair (`INVOICE_PAIR`) and
 `delete_invoice_pair` deletes both in one transaction (a refusal of either, such as `INVOICE_HAS_PAYMENTS`, deletes neither). Cancelling
-one leaves the other as it is.
+one leaves the other as it is. While both are live and in the same financial year, neither moves to another GRN, paid or not
+(`INVOICE_PAIR_OTHER_GRN`, WH-726), as their date stays in one financial year.
 
 **Printed documents.** The PDF of a GST document prints the title (TAX INVOICE, BILL OF SUPPLY, INVOICE-CUM-BILL OF SUPPLY, BILL), the
 facility's legal name, address, GSTIN and state, the customer's name, address ("Not given" when there is none), GSTIN and state, the place
