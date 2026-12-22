@@ -84,7 +84,7 @@ while IFS= read -r ref; do [[ -z "$ref" ]] || refs+=("$ref"); done < <(node -e '
 ((${#refs[@]})) || refuse "release-images.json of $TO_LABEL lists no image."
 listed=${#refs[@]}
 # Only what the setup will ask for (WH-757). With a bundle nothing is pulled, and all of it is checked. Without a project name all are taken.
-project="$(sed -n 's/^WAREHOUSE_PROJECT_NAME=//p' "$STATE/config/compose.env" 2>/dev/null | head -n 1)"
+project="$(sed -n 's/^WAREHOUSE_PROJECT_NAME=//p' "$STATE/config/compose.env" 2>/dev/null | head -n 1 || true)"
 if [[ -z "$BUNDLE" && "$project" =~ ^warehouse-[a-z0-9-]+$ ]]; then
   needed="$(node "$HERE/image-recipes.mjs" release-needed "$file" "$TREE/docker/docker-compose.yml" "$project" "$STATE/config/image-recipes.sha256" 2> "$err")" \
     || refuse "it cannot be told which images of $TO_LABEL this facility needs: $(tr '\n' ' ' < "$err")."
