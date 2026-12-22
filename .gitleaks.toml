@@ -9,3 +9,35 @@ condition = "AND"
 paths = ['''(^|/)tests/service-diagnostics\.test\.mjs$''']
 regexes = ['''pre-rotate-keys-''']
 targetRules = ["generic-api-key"]
+
+# docker/image-licences.json lists Debian packages. The rule takes the name after "libgssapi-krb5-2" (it reads "api") for that key's value;
+# in the lists that is one of these two packages.
+[[allowlists]]
+description = "the package name libk5crypto3 in the licence list of the images"
+condition = "AND"
+paths = ['''(^|/)docker/image-licences\.json$''']
+regexes = ['''^libk5crypto3$''']
+targetRules = ["generic-api-key"]
+
+[[allowlists]]
+description = "the package name libhogweed6t64 in the licence list of the images"
+condition = "AND"
+paths = ['''(^|/)docker/image-licences\.json$''']
+regexes = ['''^libhogweed6t64$''']
+targetRules = ["generic-api-key"]
+
+# tests/read-grn-page-parts.test.mjs puts an invented place into a photo and checks that it is taken out.
+[[allowlists]]
+description = "the invented GPS text in the photo cleaning test"
+condition = "AND"
+paths = ['''(^|/)tests/read-grn-page-parts\.test\.mjs$''']
+regexes = ['''^GPS-SECRET-23\.0225N-72\.5714E$''']
+targetRules = ["generic-api-key"]
+
+# tests/wh752_765_766_767_sql.sql saves a fictional GRN with a request key of its own.
+[[allowlists]]
+description = "the invented request key of a fictional GRN in an SQL test"
+condition = "AND"
+paths = ['''(^|/)tests/wh752_765_766_767_sql\.sql$''']
+regexes = ['''^wh766-grn-adel$''']
+targetRules = ["generic-api-key"]
