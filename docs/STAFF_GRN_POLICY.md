@@ -510,9 +510,13 @@ five tables takes lock 71040 before it locks any row.** That is `save_grn`,
 wrappers (in the body they share), `update_dispatch_smart`,
 `delete_dispatch_with_order_cleanup`, both `save_invoice` functions,
 `update_invoice`, `delete_invoice`, `create_customer`, `update_customer`,
-`restore_customer` and `safe_delete_customer`. Document writes were already
-serialized by that lock from their first write to their commit; they are now
-serialized from their start. `tests/document_write_consistency.sql` fails for a
+`restore_customer` and `safe_delete_customer`. One exception (migration 299):
+in a trial run of the operator's import, whose rows are all rolled back,
+`create_customer` leaves the lock out. The import says so with the setting
+`warehouse.import_trial`, which counts only for a superuser's login. Document
+writes were already serialized by that lock from their first write to their
+commit; they are now serialized from their start.
+`tests/document_write_consistency.sql` fails for a
 granted function that writes one of the tables without taking the lock, and
 `tests/grn_edit_lock_order.sh` runs three two-session cases on real rows (a
 receipt edit against a lock holder, a dispatch being created against a receipt
