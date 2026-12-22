@@ -97,6 +97,7 @@ function likeness(a: PageWord[], b: string[]): number {
   return whole >= TOGETHER_MIN ? Math.max(byWord, whole) : byWord;
 }
 
+const inOrder = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const rounded = (value: number): number => Math.round(value * 1000) / 1000;
 
 // The words of an entry, worked out once however many names of the page it is compared with.
@@ -124,7 +125,8 @@ const asChoice = (entry: Entry): Choice => (
 export function matchName(name: string, list: readonly Entry[], packing = ''): Match {
   const nameWords = pageWords(name), packingWords = pageWords(packing);
   const ranked = list.map(entry => ({ entry, score: score(nameWords, packingWords, entry) })).filter(row => row.score >= NAME_CHOICE_MIN)
-    .sort((a, b) => b.score - a.score || (a.entry.name < b.entry.name ? -1 : 1));
+    .sort((a, b) => b.score - a.score || inOrder(a.entry.name, b.entry.name) || inOrder(a.entry.packing ?? '', b.entry.packing ?? '')
+      || inOrder(a.entry.id, b.entry.id));
   const [best, next] = ranked;
   if (best && best.score >= NAME_MATCH_MIN && rounded(best.score - (next?.score ?? 0)) >= NAME_MATCH_LEAD) {
     const { entry } = best;

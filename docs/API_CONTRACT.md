@@ -2364,12 +2364,14 @@ Mark  = { reason, readings?: [{ label: "From" | "Name", text }] }
   filled in or when nothing could be filled in.
 - `reason`: `hardToRead`, `cutOff`, `fromNotes` (stands only in the remarks), `struckOut` (a line that may be struck out; one that clearly
   is, is left out), `date` (not a date, or not today or yesterday), `vehicle` (not an Indian registration), `numberUsed`, `noWeight` (a weight on an
-  item without one), `rackParts` (the place cannot be divided into rack, floor and chamber), `notExact`, `severalMatches`, `notInList`,
+  item without one), `wholeKg` (a weight with decimals, such as 52.5: not filled in, `read` has it), `rackParts` (check rack, floor and
+  chamber: they cannot be divided, or one of them is hard to read; once, on `rack`, in place of `hardToRead` on the three), `notExact`, `severalMatches`, `notInList`,
   `twoNames` ("From" and "Name" name different customers; `readings` has both).
 - A name is filled in only when one entry of the list clearly leads: at least 0.80 alike and 0.10 ahead of the next
   (`NAME_MATCH_MIN` and `NAME_MATCH_LEAD`, `functions/read-grn-page/names.ts`). Otherwise `value` is null and `choices` has the nearest.
   An item is compared with its packing. Deactivated customers are left out.
-- The lines of `headingItem` have the item filled in; its marks and choices stand on `headingItem` only.
+- `headingItem` is the item of the first line when lines under it leave their own box blank. It reaches down to the first line that names a
+  different item. Its lines have the item filled in; its marks and choices stand on `headingItem` only.
 
 **The count.** Two functions, for administrators, supervisors and staff; both count for the caller only, by the facility's day.
 - `register_photo_check(p_gr_no text DEFAULT NULL)`: `{success:true, data:{limit, used, reached, number_used}}`. Changes nothing.

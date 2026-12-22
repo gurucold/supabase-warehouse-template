@@ -4,10 +4,11 @@ import { type Choice, type Entry, type Match, matchName, MAX_CHOICES, plainDigit
 // From what the reader answered to what the app fills in: which box of the paper fills which field (product spec 3a), the server's own
 // checks, and the marks. Pure functions: nothing here reads the database or the clock.
 //
-// The reader's own words about a doubt are never passed on. They become one of four reasons: hardToRead, cutOff, fromNotes, struckOut.
+// The reader's own words about a doubt are never passed on. They become one of four reasons: hardToRead, cutOff, fromNotes, struckOut;
+// for rack, floor and chamber rackParts takes the place of hardToRead (placeValues).
 
 export type Reason = 'hardToRead' | 'cutOff' | 'notExact' | 'date' | 'vehicle' | 'numberUsed' | 'noWeight' | 'rackParts' | 'struckOut'
-  | 'severalMatches' | 'notInList' | 'twoNames' | 'fromNotes';
+  | 'severalMatches' | 'notInList' | 'twoNames' | 'fromNotes' | 'wholeKg';
 export type Mark = { reason: Reason; readings?: { label: 'From' | 'Name'; text: string }[] };
 export type Value<T = string> = { value: T | null; read: string | null; marks: Mark[] };
 export type Named = Value & { name: string | null; choices: Choice[] };
@@ -50,17 +51,20 @@ const asWritten = (field: Field, isCut: boolean, lineStruck = false): Value => (
   { value: textOf(field) || null, read: null, marks: marksOf(doubt(field, isCut, lineStruck)) });
 
 // ----- numbers --------------------------------------------------------------------------------------------------------------------------
+// Without thousands commas, spaces, the unit and decimals that are all zero.
+const plainNumber = (text: string): string => plainDigits(text).trim().replace(/\s*(?:kgs?|bags?|nos|pcs|pkgs?)\.?$/i, '').replace(/[,\s]/g, '').replace(/\.0*$/, '');
 /** A whole number above 0, with or without thousands commas and a unit; null for anything else. */
 export function wholeNumber(text: string): number | null {
-  const plain = plainDigits(text).trim().replace(/\s*(?:kgs?|bags?|nos|pcs|pkgs?)\.?$/i, '').replace(/[,\s]/g, '').replace(/\.0*$/, '');
+  const plain = plainNumber(text);
   if (!/^\d{1,9}$/.test(plain)) return null;
   return Number(plain) || null;
 }
-function numberValue(field: Field, isCut: boolean, lineStruck: boolean): Value<number> {
+// `decimals`: the reason for a clear number that is not whole (52.5); anything else that is no whole number is hard to read.
+function numberValue(field: Field, isCut: boolean, lineStruck: boolean, decimals: Reason = 'hardToRead'): Value<number> {
   const text = textOf(field);
   const value = wholeNumber(text);
-  const unclear = text !== '' && value === null;
-  return { value, read: unclear ? text : null, marks: marksOf(doubt(field, isCut, lineStruck), unclear && 'hardToRead') };
+  if (text === '' || value !== null) return { value, read: null, marks: marksOf(doubt(field, isCut, lineStruck)) };
+  return { value, read: text, marks: marksOf(doubt(field, isCut, lineStruck), /^\d{1,9}\.\d+$/.test(plainNumber(text)) ? decimals : 'hardToRead') };
 }
 
 // ----- the header -----------------------------------------------------------------------------------------------------------------------
@@ -130,7 +134,9 @@ function customerValue({ header, page }: Page, customers: Entry[]): Named {
   const from = textOf(header.from), name = textOf(header.name);
   if (name === '' && from === '') return noName(marksOf(doubt(header.from, cut('from')), doubt(header.name, cut('name'))));
   if (name === '') return person(header.from, cut('from'), customers);
-  if (from === '' || sameText(from, name)) return person(header.name, cut('name'), customers);
+  if (from === '') return person(header.name, cut('name'), customers);
+  // Both say the same: a doubt about either is a doubt about the customer.
+  if (sameText(from, name)) return namedValue(matchName(name, customers), name, doubt(header.name, cut('name')), doubt(header.from, cut('from')));
   const byFrom = matchName(from, customers), byName = matchName(name, customers);
   if (byFrom.entry && (!byName.entry || (byName.entry.id === byFrom.entry.id && !byName.exact))) return namedValue(byFrom, from, doubt(header.from, cut('from')));
   if (byName.entry && (!byFrom.entry || byName.entry.id === byFrom.entry.id)) return namedValue(byName, name, doubt(header.name, cut('name')));
@@ -164,12 +170,13 @@ function placeValues({ line, cut, struck }: Row): Pick<ReadLine, 'rack' | 'floor
   };
   const written = [line.rack, line.floor, line.chamber].map(textOf);
   const parts = splitPlace(...written);
-  const none = (): Value => ({ value: null, read: null, marks: [] });
-  if (!parts) {
-    return { rack: { value: null, read: written.filter(text => text !== '').join(' / '), marks: marksOf('rackParts', ...Object.values(doubts)) }, floor: none(), chamber: none() };
-  }
-  const part = (key: 'rack' | 'floor' | 'chamber'): Value => ({ value: parts[key] || null, read: null, marks: marksOf(doubts[key]) });
-  return { rack: part('rack'), floor: part('floor'), chamber: part('chamber') };
+  // The three stand in one box of the paper: a line gets one mark for them, on the rack, whichever of them is doubtful. What is cut off or
+  // stands in the remarks is said where it is.
+  const unsure = !parts || Object.values(doubts).includes('hardToRead');
+  const part = (key: 'rack' | 'floor' | 'chamber', together: Reason | false = false): Value => (
+    { value: parts?.[key] || null, read: null, marks: marksOf(together, doubts[key] !== 'hardToRead' && doubts[key]) });
+  const rack = part('rack', unsure && 'rackParts');
+  return { rack: parts ? rack : { ...rack, read: written.filter(text => text !== '').join(' / ') }, floor: part('floor'), chamber: part('chamber') };
 }
 
 const PLACE_AND_AMOUNT = ['quantity', 'approx_wt_kg', 'rack', 'floor', 'chamber', 'party_mark'] as const;
@@ -200,23 +207,33 @@ function itemValue(rows: Row[], name: string, packing: string, find: FindItem): 
   return { item: namedValue(match, itemText(name, packing), ...doubts), entry: match.entry };
 }
 
-// An item written once at the top of the page holds for the lines under it whose own box is blank, up to the next line that names an
-// item itself: what a blank box after that one means is not certain, so it stays empty. A line with another packing is another item of
-// the list, so it is matched on its own.
+// An item written at the top of the page holds for the lines under it whose own box is blank, down to the first line that names a
+// different item: what a blank box after that one means is not certain, so it stays empty. A line that names the same item again belongs to
+// the group. A packing makes another item of the list, so a line with another packing is matched on its own; when that line also names the
+// item, the blank lines under it go with it. There is no heading item when every line names its item itself.
 function linesAndHeading(all: Row[], items: Entry[]): Pick<Reading, 'lines' | 'headingItem'> {
   const find = itemFinder(items);
-  const name = all.length > 0 ? textOf(all[0].line.particulars) : '';
-  const next = all.findIndex((row, index) => index > 0 && !isBlank(row.line.particulars));
-  const under = name === '' ? 1 : next === -1 ? all.length : next;
-  const top = all[0];
-  // The item alone in its row: a heading, not a line of its own.
-  const alone = under > 1 && PLACE_AND_AMOUNT.every(key => isBlank(top.line[key]));
+  const nameOf = (row: Row) => textOf(row.line.particulars);
+  const name = all.length > 0 ? nameOf(all[0]) : '';
+  const other = all.findIndex(row => nameOf(row) !== '' && !sameText(nameOf(row), name));
+  const group = name === '' ? [] : all.slice(0, other === -1 ? all.length : other);
+  const under = group.some(row => nameOf(row) === '') ? group.length : 0;
+  // The item alone in its row: a heading, not a line of its own. A box the reader could not read is not an empty one.
+  const alone = under > 0 && PLACE_AND_AMOUNT.every(key => isBlank(all[0].line[key]) && !all[0].line[key].doubt);
   const rows = alone ? all.slice(1) : all;
   const reach = alone ? under - 1 : under;
-  const packing = firstText(all.slice(0, under).map(row => textOf(row.line.packing)));
-  const samePacking = (row: Row) => isBlank(row.line.packing) || sameText(textOf(row.line.packing), packing);
-  const covered = under > 1 ? rows.flatMap((row, index) => (index < reach && samePacking(row) ? [index] : [])) : [];
-  const heading = covered.length > (alone ? 0 : 1) ? itemValue([...(alone ? [top] : []), ...covered.map(index => rows[index])], name, packing, find) : null;
+  // The heading's packing is the first one written, before a further line names the item with its own.
+  const again = group.findIndex((row, index) => index > (alone ? 1 : 0) && nameOf(row) !== '');
+  const packing = firstText(group.slice(0, again === -1 ? under : again).map(row => textOf(row.line.packing)));
+  let lastNamed = packing;
+  const packings = rows.map((row, index) => {
+    const own = textOf(row.line.packing);
+    if (index < reach && own !== '' && nameOf(row) !== '') lastNamed = own;
+    return own === '' && index < reach ? lastNamed : own;
+  });
+  const covered = rows.flatMap((_, index) => (index < reach && sameText(packings[index], packing) ? [index] : []));
+  const heading = covered.some(index => nameOf(rows[index]) === '')
+    ? itemValue([...(alone ? [all[0]] : []), ...covered.map(index => rows[index])], name, packing, find) : null;
 
   const lines = rows.map((row, index): ReadLine => {
     const { line, cut, struck } = row;
@@ -226,12 +243,12 @@ function linesAndHeading(all: Row[], items: Entry[]): Pick<Reading, 'lines' | 'h
       entry = heading.entry;
       item = { ...noName(), value: heading.item.value, name: heading.item.name };
     } else {
-      const own = textOf(line.particulars) || (index < reach ? name : '');
-      if (own !== '') ({ item, entry } = itemValue([row], own, textOf(line.packing), find));
+      const own = nameOf(row) || (index < reach ? name : '');
+      if (own !== '') ({ item, entry } = itemValue([row], own, packings[index], find));
     }
-    let weight = numberValue(line.approx_wt_kg, cut('approx_wt_kg'), struck);
+    let weight = numberValue(line.approx_wt_kg, cut('approx_wt_kg'), struck, 'wholeKg');
     if (entry?.weighed === false && !isBlank(line.approx_wt_kg)) {
-      weight = { value: null, read: textOf(line.approx_wt_kg), marks: marksOf('noWeight', ...weight.marks.map(mark => mark.reason)) };
+      weight = { value: null, read: textOf(line.approx_wt_kg), marks: marksOf('noWeight', doubt(line.approx_wt_kg, cut('approx_wt_kg'), struck)) };
     }
     return {
       item, quantity: numberValue(line.quantity, cut('quantity'), struck), weight, ...placeValues(row),

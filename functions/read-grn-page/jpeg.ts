@@ -8,13 +8,17 @@
 // Throws BadPhoto for anything that is not one whole JPEG of at most MAX_SIDE a side.
 
 export const MAX_SIDE = 8000;
+/**
+ * Segments before the end of the picture, kept or not. A phone writes some tens, and a progressive photo two or three for each of its
+ * scans, of which it has about ten; a made-up file could hold millions, each of them work and memory here.
+ */
+export const MAX_SEGMENTS = 1000;
 
 export class BadPhoto extends Error {}
 
 const SOI = 0xd8, EOI = 0xd9, SOS = 0xda, COM = 0xfe, APP0 = 0xe0, APP1 = 0xe1, APP14 = 0xee, APP15 = 0xef;
 const isFrame = (marker: number) => marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
-// Markers with no length: TEM and the restart markers.
-const isAlone = (marker: number) => marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7);
+const isRestart = (marker: number) => marker >= 0xd0 && marker <= 0xd7;
 
 const startsWith = (bytes: Uint8Array, text: string) => [...text].every((letter, index) => bytes[index] === letter.charCodeAt(0));
 
@@ -50,14 +54,14 @@ export function cleanJpeg(photo: Uint8Array): Uint8Array {
   let turned = 1;
   let exifSeen = false, frameSeen = false, scanSeen = false;
   let at = 2;
-  while (true) {
+  for (let segments = 1; ; segments++) {
     if (photo[at] !== 0xff) throw new BadPhoto('damaged');
     while (photo[at + 1] === 0xff) at++; // fill bytes
     const marker = photo[at + 1];
     if (marker === EOI) break;
-    if (marker === undefined || marker === SOI) throw new BadPhoto('damaged');
-    if (isAlone(marker)) { kept.push(photo.subarray(at, at + 2)); at += 2; continue; }
-    if (marker < 0xc0) throw new BadPhoto('damaged');
+    // Restart markers belong to the picture data (below); no camera writes one, or any other marker without a length, between segments.
+    if (marker === undefined || marker < 0xc0 || marker === SOI || isRestart(marker)) throw new BadPhoto('damaged');
+    if (segments > MAX_SEGMENTS) throw new BadPhoto('too many segments');
     const length = photo[at + 2] * 256 + photo[at + 3]; // NaN past the end
     const end = at + 2 + length;
     if (!(length >= 2) || end > photo.length) throw new BadPhoto('damaged');
@@ -77,7 +81,7 @@ export function cleanJpeg(photo: Uint8Array): Uint8Array {
       scanSeen = true;
       // The picture data runs to the next marker; FF 00 is a data byte and the restart markers belong to it.
       let stop = at;
-      while (stop < photo.length && !(photo[stop] === 0xff && photo[stop + 1] !== 0x00 && !(photo[stop + 1] >= 0xd0 && photo[stop + 1] <= 0xd7))) stop++;
+      while (stop < photo.length && !(photo[stop] === 0xff && photo[stop + 1] !== 0x00 && !isRestart(photo[stop + 1]))) stop++;
       kept.push(photo.subarray(at, stop));
       at = stop;
     }
