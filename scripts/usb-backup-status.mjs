@@ -72,16 +72,22 @@ export function offsiteStatus(state, now = Date.now()) {
   return { enabled, fresh, problem };
 }
 
-// The operator's own limit in days, for either case; null when none is set or the value is not a number (the limits above then hold).
-const operatorMaxAgeDays = () => {
-  const text = String(process.env.WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS ?? '').trim();
-  return /^\d+(\.\d+)?$/.test(text) ? Number(text) : null;
+// The operator's own limit in days, for either case: WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS in config/compose.env, which the checker's timer and
+// `npm run doctor` both read; in the environment it overrides that for one command. A value that is not a number is ignored; null when no
+// usable one is set (the limits below then hold).
+const operatorMaxAgeDays = state => {
+  const NAME = 'WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS';
+  for (const value of [process.env[NAME], fields(read(resolve(state, 'config/compose.env')) ?? '')[NAME]]) {
+    const text = String(value ?? '').replace(/\s+#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2');
+    if (/^\d+(\.\d+)?$/.test(text)) return Number(text);
+  }
+  return null;
 };
 export const DAILY_MAX_AGE_DAYS = 2;
 export const ATTACHED_MAX_AGE_DAYS = 7;
 export function usbBackupWarning(state, {
   now = Date.now(),
-  maxAgeDays = operatorMaxAgeDays(),
+  maxAgeDays = operatorMaxAgeDays(state),
   etc = process.env.WAREHOUSE_USB_BACKUP_ETC || '/etc',
   offsiteFresh = false,   // true: a checked off-site upload exists from the last 2 days; it counts as the off-host copy only where USB is not set up here (the key copy rule still applies)
   graceOver = true,   // false: the checker is in its first 7 days, so "no copy yet" is not said (a failed, stale or key-copy fault always is)

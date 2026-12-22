@@ -71,7 +71,7 @@ An alert fires after two failing runs in a row (10 minutes), except the event al
 | `postgres_down` | `pg_isready` fails inside the database container |
 | `db_connections_high` | More than 80 client connections (the ceiling is 100) |
 | `db_long_transaction` | The oldest open transaction is older than 300 s. While it stays open, the phones' copies receive no newer change (the sync feed waits for it, WH-297; nothing is lost), so it is also the alert for a delayed sync feed |
-| `db_cache_hit_low` | The cache hit ratio is below 90%, judged only once at least 10,000 blocks were read since the last restart |
+| `db_cache_hit_low` | The cache hit ratio of about the last hour is below 90%, twice in a row. Each time is judged once at least 10,000 blocks were read in it (a quiet night makes it longer). Not judged: the time in which the database was restarted, and while the backup or another operator command runs. If it stays: the data has outgrown the database's memory (`--db-memory`) |
 | `db_lock_waiters` | 5 or more sessions are waiting for the stock lock (advisory lock 71040, which serializes GRN, dispatch and document-numbering work). Likely cause: one transaction holds the lock for a long time (a stuck request, a manual session left open in a transaction), so saves in the app are slow or time out. First action: look at the oldest transaction, `bash scripts/compose.sh exec -T db psql -X -U supabase_admin -d postgres -c "SELECT pid, now()-xact_start AS age, state, left(query,80) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start LIMIT 5"`, and end the one that is stuck (`pg_terminate_backend(pid)`); `db_long_transaction` usually fires with it. Two failing runs fire it; it repeats every 4 hours |
 | `db_dead_tuples_high` | More than 100,000 dead tuples (consider `VACUUM`) |
 | `service_down:<name>` | A service of the default profile is not running, or is unhealthy, or has been "starting" for more than 4 minutes. The 5-minute checker does not judge a container whose health is "starting" within 4 minutes of its start (so a run right after a host restart does not alert), unless that container restarted in the last hour (a crash loop gets no grace); `health`, `doctor --local` and the daily gate always count "starting" as failing. The optional `supavisor`, `cups` and `sensor-bridge` only while their container exists (`supavisor` only after `pooler.sh on`); `service_down:gateway-lan` only while the LAN fallback is on (`COMPOSE_PROFILES` lists `lan`). A bridge that runs but delivers nothing (hubs moved to new addresses) is `sensors_stale` below, not this alert |
@@ -289,7 +289,11 @@ also when the backup was refused for lack of free space (the very night the disk
 database that is not running or not healthy ends the pass before them (nothing was tried that day). The PDF renderer, a stopped or unhealthy `cups` or `sensor-bridge`, and a pooler that was stopped
 on purpose do not hold the backup back; a pooler that runs but is unhealthy does (the backup restarts it and waits for it).
 A pass that a power cut or a kill cut short is recognised at the next trigger (the operator lock is free while the state still
-says "running") and made again at once. The daily timer
+says "running"). When its backup was made and its verify had passed, the night has its backup: that result is recorded and no second
+backup is made, which would close the app again. Otherwise, and in any doubt, the pass is made again at once. The same holds for a pass that
+reached its own limit of 3 hours 45 minutes: the steps that ended keep their result, only the one that was running is reported as failed
+(`retention_failed` for pruning and retention, `offsite_upload_failed` for the off-site copy) and is tried again the next night. The steps
+before the off-site copy have limits that add up to 170 minutes, and the off-site copy gets what is left of the pass, 2 hours at most. The daily timer
 fires at the chosen time and at each of the 5 hours after it: a trigger with nothing to do (the day is done, or the last
 attempt was under an hour ago) exits at once, and a pass that failed or found the services down is tried again at the next
 one. At most 3 times a day. Pruning keeps the newest 7 backup directories of this installation in `<state>/backups` (backups made
@@ -526,7 +530,7 @@ No report for 15 minutes is "silent" at the service: set its check to a 5 minute
 
 **See it.** `node scripts/watch.mjs status` shows `Support link: on, last sent <time>` or `off`. `node scripts/watch.mjs support-report` prints the exact
 report the next run would send (nothing is sent). `node scripts/watch.mjs support-log [--days N]` lists what was sent; the record is
-`logs/support-link.jsonl`, kept 12 months beside `logs/alerts.jsonl` (one line per send; the full body when it differs from the one before).
+`logs/support-link.jsonl`, kept 12 months (cut back about once a month, so up to 13) beside `logs/alerts.jsonl` (one line per send; the full body when it differs from the one before).
 
 **Switch off.** `--support-link-file off` removes the address from use and records the answer; the next run sends one last report saying "switched off by the
 store" (tried for a day) and from then on nothing is sent. The support desk then pauses that check and removes it after 30 days. A host that

@@ -14,7 +14,10 @@
 #   verify=ok|failed|skipped    verify_message=...
 #   prune=ok|failed|skipped     prune_message=...    pruned=N    verified_kept=NAME (newest verified backup, kept whatever its age)
 #   retention=ok|failed|skipped retention_message=...
+#   offsite=ok|failed|skipped   offsite_message=...   (only when the off-site copy is on)
 #   done=1                      (last line; missing means the pass was cut short)
+# Each line is written when its step has ended, so after a pass that was cut short the first step without a line is the one that was running.
+# watch.mjs keeps the results that are there: backup=ok and verify=ok mean that the night has its backup, and no second one is made.
 # backup_warning is set when the backup succeeded but had something to say: it found a damaged copy of stored files in the
 # earlier backup it links from and re-copied them (the sentence scripts/backup.sh prints as "WARNING: N files re-copied: backup
 # NAME has a damaged copy"), and/or df gave no free space for the free-space check and stat -f stood in ("WARNING: df gave no
@@ -23,7 +26,8 @@
 # The name of the backup goes into STATE/config/backup-nightly the moment its verify passed: the daily copy to the USB drive takes that one
 # (scripts/backup-usb.sh). What fails or is cut short after that (pruning, retention, the off-site copy, a power cut) does not undo the proof.
 # "skipped" for the backup means the database was not running or not healthy yet (a boot, a deliberate stop): not a
-# failure. Each step has its own time limit, below the systemd unit's, enforced with `timeout -k`.
+# failure. Each step has its own time limit, enforced with `timeout -k`. The four steps before the off-site copy add up to 170 minutes, inside
+# the pass's own limit (WAREHOUSE_WATCH_PASS_SECS, set by watch.mjs: 225 minutes); the off-site copy gets what is left of it, 2 hours at most.
 # Exit codes: 0 finished (see the file), 75 another operator command holds the lock, 2 bad usage.
 set -uo pipefail
 umask 077
@@ -39,7 +43,9 @@ BACKUP_SECS="${WAREHOUSE_WATCH_BACKUP_SECS:-5400}"        # 90 min
 VERIFY_SECS="${WAREHOUSE_WATCH_VERIFY_SECS:-3600}"        # 60 min
 RETENTION_SECS="${WAREHOUSE_WATCH_RETENTION_SECS:-900}"   # 15 min
 PRUNE_SECS=300
-OFFSITE_SECS="${WAREHOUSE_WATCH_OFFSITE_SECS:-7200}"       # 120 min
+OFFSITE_SECS="${WAREHOUSE_WATCH_OFFSITE_SECS:-7200}"       # 120 min, or what is left of the pass
+PASS_SECS="${WAREHOUSE_WATCH_PASS_SECS:-13500}"           # 225 min
+PASS_MARGIN_SECS=300                                      # for ending a step that does not stop (KILL_AFTER) and writing the result
 KILL_AFTER="${WAREHOUSE_WATCH_KILL_AFTER:-2m}"
 NODE="${WAREHOUSE_WATCH_NODE:-node}"
 
@@ -120,7 +126,9 @@ if ((RC == 0)); then put retention ok; else put retention failed; put retention_
 # (offsite_upload_failed). Only a backup whose verify passed is sent. A run stopped by its time limit continues next night where it stopped.
 if grep -qx 'ENABLED=yes' "$state/config/offsite.conf" 2>/dev/null; then
   if [[ "$verified" == true ]]; then
-    step "$OFFSITE_SECS" bash "$ROOT/scripts/offsite.sh" run "$dir"
+    left=$((PASS_SECS - PASS_MARGIN_SECS - SECONDS))
+    ((left < OFFSITE_SECS)) || left="$OFFSITE_SECS"
+    if ((left >= 1)); then step "$left" bash "$ROOT/scripts/offsite.sh" run "$dir"; else RC=124; fi
     if ((RC == 0)); then put offsite ok; else
       put offsite failed; put offsite_message "$(why)"
       if ((RC == 124 || RC == 137)); then bash "$ROOT/scripts/offsite.sh" mark-failed "the upload did not finish within its time limit; run bash scripts/offsite.sh run by hand for a large first upload" >/dev/null 2>&1 || true; fi

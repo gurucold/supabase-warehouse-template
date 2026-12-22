@@ -75,7 +75,7 @@ const DAY = 24 * HOUR;
 // Thresholds are those of the Prometheus alert rules this checker replaced (docs/MONITORING.md lists them).
 export const LIMITS = {
   cpuPercent: 80, memoryPercent: 85, diskRootFreePercent: 20, diskOtherFreePercent: 10,
-  dbConnections: 80, txSeconds: 300, lockWaiters: 5, cacheHitRatio: 0.9, cacheMinBlocks: 10000, deadTuples: 100000,
+  dbConnections: 80, txSeconds: 300, lockWaiters: 5, cacheHitRatio: 0.9, cacheMinBlocks: 10000, cacheWindowMs: HOUR - 2 * MIN, deadTuples: 100000,
   containerMemoryRatio: 0.9, restartsPerHour: 3, oomHoldMs: HOUR,
   errorRate: 0.05, latencySeconds: 2, minRequests: 10, backupMaxAgeMs: 26 * HOUR,
   failingRuns: 2, repeatMs: 4 * HOUR, busyGiveUpMs: 2 * HOUR, keepBackups: 7,
@@ -85,7 +85,8 @@ export const LIMITS = {
   // A daily pass in progress older than this is taken as interrupted (the unit stops after 4 h).
   jobStaleMs: 4 * HOUR, dailyWindowMs: 6 * HOUR, dailyAttempts: 3,
   // "An hour" less 2 minutes: the daily timer fires on the hour, and a start a few seconds late must not push a retry
-  // to the trigger after.
+  // to the trigger after. dailyHardMs ends the whole pass: the steps before the off-site copy fit in it (scripts/watch-daily.sh), and that
+  // copy gets only what is left; the daily unit's 4 hours are above it.
   dailyRetryMs: HOUR - 2 * MIN, dailyHardMs: 3 * HOUR + 45 * MIN,
   // A copy to the USB drive that holds the operator lock longer than this is stuck (its unit's TimeoutStartSec).
   usbCopyMs: 6 * HOUR,
@@ -145,7 +146,7 @@ const numOrNull = v => v === null || isNum(v);
 export const statePath = state => join(state, 'config/watch-state.json');
 export const mutesPath = state => join(state, 'config/watch-mutes.json');
 export const freshState = now => ({
-  version: 1, firstRun: now, alerts: {}, containers: {}, cpu: null, lastRunAt: null,
+  version: 1, firstRun: now, alerts: {}, containers: {}, cpu: null, dbCache: null, lastRunAt: null,
   lastDailyRun: {}, releaseCheck: null, dailyAttempt: null, dailyRunning: null, dailySkipped: null, busySince: null, delivery: {},
   memoryNote: null, heal: {}, lastSmsCheck: null, stackRestarts: [], bootId: null, hostRestart: null,
   // The checker's one attempt to reopen the API after a killed backup (reopenAfterBackup): { tag, at, result, message, posted } or null.
@@ -171,6 +172,10 @@ function normalizeAlert(id, raw, log) {
     check: fix('check', text, ''), summary: fix('summary', text, ''), detail: fix('detail', text, ''),
   };
   if (!isObj(raw)) log(`alert "${id}" was not an object and was reset`);
+  // Optional: hours between two repeats, for an alert that repeats less often than the others. Kept, because its check does not run in every
+  // run (the daily pass leaves most of them out), and without it the alert would fall back to the 4 hours of the others.
+  if (isNum(a.repeatHours) && a.repeatHours > 0) out.repeatHours = a.repeatHours;
+  else if ('repeatHours' in a) log(`alert "${id}": field "repeatHours" had the wrong type and was reset`);
   // Optional: which audience the alert's start was sent to ('facility' | 'sensors'; 'sensor' in older state files), so its repeat and clear go to the same place.
   if (audienceOf(a.via)) out.via = audienceOf(a.via);
   else if ('via' in a) log(`alert "${id}": field "via" had the wrong type and was reset`);
@@ -227,6 +232,7 @@ export function normalizeState(raw, now, log = () => {}) {
   take('firstRun', isNum);
   for (const key of ['lastRunAt', 'busySince']) take(key, numOrNull);
   take('cpu', v => v === null || (isObj(v) && isNum(v.total) && isNum(v.idle) && isNum(v.at)));
+  take('dbCache', v => v === null || (isObj(v) && isNum(v.hit) && isNum(v.read) && isNum(v.at)));
   take('dailyRunning', v => v === null || (isObj(v) && isNum(v.startedAt)));
   take('dailySkipped', v => v === null || (isObj(v) && isNum(v.at)));
   take('dailyAttempt', v => v === null || (isObj(v) && typeof v.date === 'string' && isNum(v.count) && numOrNull(v.lastAt) && typeof v.done === 'boolean'));
@@ -558,7 +564,27 @@ const DB_SQL = `SELECT (SELECT count(*) FROM pg_stat_activity WHERE backend_type
   (SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE l.locktype='advisory' AND NOT l.granted AND l.classid=0 AND l.objid=71040 AND l.objsubid=1 AND a.backend_type='client backend')`;
 // The sixth column counts the sessions waiting for advisory lock 71040, the lock that serializes stock-changing work (GRN, dispatch,
 // document numbers): pg_advisory_xact_lock(71040) shows in pg_locks as classid 0, objid 71040, objsubid 1.
-export const databaseReady = ctx => ctx.compose(['exec', '-T', 'db', 'pg_isready', '-U', 'supabase_admin', '-d', 'postgres']).status === 0;
+// Asked once a run: every check that reads the database needs the answer.
+export const databaseReady = ctx => (ctx.memo.databaseReady ??= ctx.compose(['exec', '-T', 'db', 'pg_isready', '-U', 'supabase_admin', '-d', 'postgres']).status === 0);
+// The cache hit ratio of the time since it was last judged: at least an hour, and longer until cacheMinBlocks were read. The counters of
+// PostgreSQL run on over a normal restart, so their total would hide a change for months. Not judged (the alert stays as it is), with a new
+// start of the count: a first run, counters that went back, a database started within that time (its cache was empty), and the time an
+// operator command holds the lock (the backup reads every table from disk once).
+function cacheHit(ctx, hit, read) {
+  const now = ctx.now();
+  const prev = ctx.data.dbCache;
+  const open = result('database', 'db_cache_hit_low', true, 'Cache hit ratio not judged in this run', '', { hold: true });
+  if (lockIsHeld(ctx)) { ctx.data.dbCache = null; return open; }
+  const restarted = prev && Date.parse(ctx.data.containers?.db?.startedAt ?? '') > prev.at;
+  if (!prev || now < prev.at || hit < prev.hit || read < prev.read || restarted) { ctx.data.dbCache = { hit, read, at: now }; return open; }
+  const hits = hit - prev.hit;
+  const blocks = hits + read - prev.read;
+  if (now - prev.at < LIMITS.cacheWindowMs || blocks < LIMITS.cacheMinBlocks) return open;
+  ctx.data.dbCache = { hit, read, at: now };
+  const ratio = hits / blocks;
+  return result('database', 'db_cache_hit_low', !(ratio < LIMITS.cacheHitRatio),
+    `Cache hit ratio ${(ratio * 100).toFixed(1)}% in the last ${ageText((now - prev.at) / 1000)} (limit ${LIMITS.cacheHitRatio * 100}%)`);
+}
 export function checkDatabase(ctx) {
   if (!databaseReady(ctx)) return [result('database', 'postgres_down', false, 'PostgreSQL is not responding', 'pg_isready failed.')];
   const q = ctx.compose(['exec', '-T', '-e', 'PGOPTIONS=-c statement_timeout=10000', 'db', 'psql', '-X', '-qAt', '-F', '|',
@@ -567,16 +593,13 @@ export function checkDatabase(ctx) {
   const v = q.stdout.trim().split('\n').pop().split('|').map(Number);
   if (v.length !== 6 || v.some(Number.isNaN)) throw new Error('unexpected database query output');
   const [conns, txAge, hit, read, dead, waiters] = v;
-  const ratio = hit / (hit + read + 0.001);
-  const cacheBad = hit + read >= LIMITS.cacheMinBlocks && ratio < LIMITS.cacheHitRatio;
   return [
     result('database', 'postgres_down', true, 'PostgreSQL responds'),
     result('database', 'db_connections_high', !(conns > LIMITS.dbConnections), `${conns} client connections (limit ${LIMITS.dbConnections})`),
     // The old stack had a 60 s "slow query" rule and a 300 s "long transaction" rule on the same number. 60 s is
     // normal for a report or a restore tool, so only the 300 s rule is kept: it is the one worth waking someone for.
     result('database', 'db_long_transaction', !(txAge > LIMITS.txSeconds), `Oldest transaction ${txAge} s (limit ${LIMITS.txSeconds} s)`),
-    // Counters start at zero after a restart, so a handful of cold reads would read as a bad ratio: a minimum sample.
-    result('database', 'db_cache_hit_low', !cacheBad, `Cache hit ratio ${(ratio * 100).toFixed(1)}% (limit ${LIMITS.cacheHitRatio * 100}%)`),
+    cacheHit(ctx, hit, read),
     // Stock-changing requests queue behind one transaction that holds the lock for too long: the app then shows slow or timed-out saves.
     result('database', 'db_lock_waiters', !(waiters >= LIMITS.lockWaiters), `${waiters} sessions waiting for the stock lock (limit ${LIMITS.lockWaiters})`, 'Sessions queue behind a transaction that holds advisory lock 71040 (GRN, dispatch and numbering work); see docs/MONITORING.md.'),
     result('database', 'db_dead_tuples_high', !(dead > LIMITS.deadTuples), `${dead} dead tuples (limit ${LIMITS.deadTuples}); consider VACUUM`),
@@ -1972,7 +1995,7 @@ export async function reopenAfterBackup(ctx, gate = DAILY_GATE_CHECKS) {
   const result_ = r.status === 0 ? 'opened' : r.status === 2 ? 'opened-unhealthy' : 'failed';
   const why = (String(r.stderr ?? '').trim().split('\n').filter(Boolean).at(-1) ?? `exit status ${r.status}`).replace(/\.$/, '');
   ctx.data.reopen = { tag: candidate.owner.tag, at: ctx.now(), result: result_, message: result_ === 'failed' ? clip(redact(why, ctx.env_(), ctx.secrets()), 200) : '', posted: result_ === 'failed' };
-  delete ctx.memo.containers; delete ctx.memo.expected;
+  delete ctx.memo.containers; delete ctx.memo.expected; delete ctx.memo.databaseReady;
   if (result_ === 'failed') await saveOrWarn(ctx); else await postReopen(ctx);
 }
 
@@ -2418,21 +2441,29 @@ function writeJobStatus(ctx, job, ok, message, extra = {}) {
 const lastLine = text => String(text).trim().split('\n').filter(Boolean).pop() ?? '';
 export const dailyResultPath = state => join(state, 'config/watch-daily.result');
 
-// Turns watch-daily.sh's result file into { skipped } or { backup, verify, prune, retention } steps.
+// Turns watch-daily.sh's result file into { skipped } or { backup, verify, prune, retention } steps. A pass that was cut short (no done=1) keeps
+// the results that are in the file: the first step that is missing is the one that was running, and only that one failed; the steps after it
+// did not run. `offsite` is there only when it is that step (else scripts/offsite.sh has recorded its own end).
 export function interpretDaily(ctx, run, fields) {
   const step = (key, fallback = 'skipped') => ({ result: fields[key] ?? fallback, message: fields[`${key}_message`] ?? '' });
   if (fields.lock === 'held' || run.status === 75) return { skipped: 'operator lock is held' };
-  if (fields.done !== '1') {
-    const why = run.timedOut ? 'the daily run timed out' : `the daily run did not finish${lastLine(run.stderr) ? `: ${lastLine(run.stderr)}` : ''}`;
-    return { backup: { result: 'failed', message: why }, verify: step('verify'), prune: step('prune'), retention: fields.retention ? step('retention') : { result: 'skipped', message: 'retention not run: the daily run did not finish' } };
-  }
+  const cut = fields.done !== '1';
+  const why = run.interrupted ? 'the daily run was cut short (a power cut or a kill)' : run.timedOut ? 'the daily run timed out'
+    : `the daily run did not finish${lastLine(run.stderr) ? `: ${lastLine(run.stderr)}` : ''}`;
   if (fields.backup === 'skipped') return { skipped: fields.backup_message || 'the database is not running or not healthy' };
   const backup = { ...step('backup', 'failed'), dir: fields.backup_dir ?? null, warning: fields.backup_warning ?? '' };
+  if (cut && !fields.backup) backup.message = why;
   const dir = backup.dir;
   if (backup.result === 'ok' && !(dir && BACKUP_DIR_PATTERN.test(dir.split('/').pop()) && resolve(dir, '..') === resolve(ctx.state, 'backups'))) {
-    backup.result = 'failed'; backup.message = 'backup finished but its location could not be read';
+    backup.result = 'failed'; backup.message = cut ? why : 'backup finished but its location could not be read';
   }
-  return { backup, verify: step('verify'), prune: { ...step('prune'), pruned: Number(fields.pruned) || 0, verifiedKept: fields.verified_kept ?? '' }, retention: step('retention') };
+  const steps = { backup, verify: step('verify'), prune: { ...step('prune'), pruned: Number(fields.pruned) || 0, verifiedKept: fields.verified_kept ?? '' }, retention: step('retention') };
+  if (!cut) return steps;
+  if (!fields.retention) steps.retention.message = 'retention not run: the daily run did not finish';
+  const sends = fields.verify === 'ok' && offsiteStatus(ctx.state).enabled;
+  const running = ['backup', 'verify', 'prune', 'retention', ...(sends ? ['offsite'] : [])].find(key => !fields[key]);
+  if (running) steps[running] = { ...steps[running], result: 'failed', message: why };
+  return steps;
 }
 
 export async function dailyRunner(ctx) {
@@ -2440,6 +2471,7 @@ export async function dailyRunner(ctx) {
   const env = { ...process.env, WAREHOUSE_STATE_DIR: ctx.state };
   delete env.WAREHOUSE_BACKUP_DIR;
   const launch = ctx.runGroup ?? ((command, args, options) => ctx.run(command, args, options));
+  env.WAREHOUSE_WATCH_PASS_SECS = String(LIMITS.dailyHardMs / 1000);   // the off-site copy gets what the other steps left of it
   const r = await launch('bash', [join(ctx.root, 'scripts/watch-daily.sh'), resultFile], { timeoutMs: LIMITS.dailyHardMs, env });
   return interpretDaily(ctx, r, fieldsOf(ctx.readText(resultFile)));
 }
@@ -2488,11 +2520,39 @@ function recordDaily(ctx, data, outcome, attempt, secrets) {
   return backupOk;
 }
 
+// The off-site copy that was running when the pass was cut short: scripts/offsite.sh could not record its own end, so it is recorded here, as
+// failed (offsite_upload_failed). It goes on the next night. An end that it did record in this pass stands.
+function recordOffsiteCut(ctx, outcome, startedAt) {
+  if (outcome.offsite?.result !== 'failed') return;
+  const last = fieldsOf(ctx.readText(join(ctx.state, 'config/offsite.last')));
+  if ((Number(last.finished_epoch) || 0) * 1000 >= startedAt) return;
+  const r = ctx.run('bash', [join(ctx.root, 'scripts/offsite.sh'), 'mark-failed', `the upload was cut short: ${outcome.offsite.message}; it is tried again the next night`]);
+  if (r.status !== 0) (ctx.log ?? stderrLog)(`the off-site copy that was cut short could not be recorded: ${clip(redact(lastLine(r.stderr), ctx.env_()), 200)}`);
+}
+// A pass that ended without its record (a power cut, a killed unit). When its result file proves that this pass made its backup and that the
+// verify passed, tonight's backup is done: it is recorded now and no second one is made, which would close the app again. In any doubt
+// (another night, no verify=ok, a backup from before this pass or one that is gone) nothing is recorded, and the night is tried again.
+function settleCutPass(ctx, data, secrets) {
+  const { startedAt } = data.dailyRunning;
+  data.dailyRunning = null;
+  const attempt = data.dailyAttempt;
+  const win = dailyWindow(ctx.now(), ctx.dailyAt);
+  if (!attempt || attempt.done || !win.open || attempt.date !== win.date) return;
+  const outcome = interpretDaily(ctx, { status: null, stderr: '', interrupted: true }, fieldsOf(ctx.readText(dailyResultPath(ctx.state))));
+  if (outcome.skipped || outcome.backup.result !== 'ok' || outcome.verify.result !== 'ok') return;
+  if (stampMs(outcome.backup.dir.split('/').pop()) < Math.floor(startedAt / 1000) * 1000) return;
+  if (!lstatSync(join(outcome.backup.dir, 'metadata.txt'), { throwIfNoEntry: false })?.isFile()) return;
+  attempt.count += 1; attempt.lastAt = startedAt;
+  attempt.done = recordDaily(ctx, data, outcome, attempt.count, secrets);
+  recordOffsiteCut(ctx, outcome, startedAt);
+  saveState(ctx.state, data, ctx.fsApi, { daily: true });
+}
+
 export async function runDaily(ctx, data, healthy, runner = dailyRunner, secrets = null) {
   const now = ctx.now();
   if (data.dailyRunning) {
     if (now >= data.dailyRunning.startedAt && now - data.dailyRunning.startedAt < LIMITS.jobStaleMs) return;
-    data.dailyRunning = null;   // an interrupted pass (killed unit, power loss): stale
+    settleCutPass(ctx, data, secrets);   // an interrupted pass (killed unit, power loss): stale
   }
   const win = dailyWindow(now, ctx.dailyAt);
   if (!win.open) return;
@@ -2516,6 +2576,7 @@ export async function runDaily(ctx, data, healthy, runner = dailyRunner, secrets
   data.dailySkipped = null;
   attempt.count += 1; attempt.lastAt = now;
   attempt.done = recordDaily(ctx, data, outcome, attempt.count, secrets);
+  recordOffsiteCut(ctx, outcome, now);
   saveState(ctx.state, data, ctx.fsApi, { daily: true });
 }
 
@@ -2729,8 +2790,8 @@ export async function runDailyCommand(deps, { checks = DAILY_GATE_CHECKS, daily 
   const ctx = makeContext(deps, data);
   // This unit never runs twice at once (systemd does not start an active oneshot), so a pass the state calls running while
   // nothing holds the operator lock was cut off (a power cut, a killed unit): clear the mark now instead of after 4 hours,
-  // or the day's backup waits for the next trigger after that.
-  if (data.dailyRunning && !lockIsHeld(ctx)) data.dailyRunning = null;
+  // or the day's backup waits for the next trigger after that. What it had proved counts (settleCutPass).
+  if (data.dailyRunning && !lockIsHeld(ctx)) settleCutPass(ctx, data, ctx.secrets());
   await runDaily(ctx, data, async () => dailyHealthy((await runChecks(ctx, checks)).results), daily, ctx.secrets());
   saveState(deps.state, data, deps.fsApi, { daily: true });
   return { data };

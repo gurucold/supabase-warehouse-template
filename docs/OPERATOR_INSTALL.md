@@ -2088,7 +2088,8 @@ that imitates it receives nothing.
    Until the first run, `journalctl` answers "Failed to add filter for units: No data available"; that only means no run
    has happened yet. The result is also written to `warehouse-backups/<state name>/LAST-RESULT.txt` on the drive, and
    `npm run doctor` warns when the last run failed, the last successful copy is 2 days old or older (7 days with `--no-daily`;
-   `WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS` sets another number for both), or archives are encrypted and the [key copy](#backup-key) is not confirmed.
+   another number for both: the line `WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS=<days>` in `config/compose.env`, which `doctor` and the automatic
+   check both read. Set in a shell it holds for that one command only, and a value that is not a number is ignored), or archives are encrypted and the [key copy](#backup-key) is not confirmed.
 
 **What a run deletes, and what it never does.** The `images` folder is replaced whole when the installation's folder changes (the new
 one is written beside it and read back first) and is never pruned; a run deletes no archive to make room for it. After a run that finished without a failure, the drive keeps the newest
@@ -3597,7 +3598,7 @@ has to reach the distro (run from an elevated PowerShell in the test; the usbipd
 (verified); it is also expected to detach whenever the distro stops (`wsl --shutdown`, a WSL update; not read back in the test), and
 every plug-in on Windows needs an attach too. The "Warehouse USB" task is the answer to that: it was run through a host restart and a
 `wsl --shutdown`. Still check `usbipd list` for "Attached" after every restart and use the manual attach if it says "Shared". If nobody does, the `offhost_copy_missing` alert and `npm run doctor` warn once the last copy is 2 days old
-(7 days with `--no-daily`; `WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS` sets another number). Printing over USB has the same limits
+(7 days with `--no-daily`; `WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS` in `config/compose.env` sets another number). Printing over USB has the same limits
 ([PRINTING.md](PRINTING.md)), and is not verified on this route. Copying files to a Windows drive through `/mnt/<drive>` loses the
 extended attributes and ownership that a restore needs from the stored photos, so it is not a substitute.
 
