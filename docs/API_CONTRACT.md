@@ -772,6 +772,8 @@ The figures are in [INVOICE_RULES.md](INVOICE_RULES.md), "Charging rule".
 - `update_invoice` always works the durations out under the invoice's stored rule; no server check compares an edit with the facility's
   current minimum. The app's own minimum check on an edit uses `get_invoice_detail`'s `invoice.charging.minimum_days` (0 = one step:
   `step_days`).
+- `save_invoice` and `update_invoice` ignore `p_invoice_data.customer_name` and `.gr_no` (migration 306, WH-749): the name and the GRN number
+  are the store's own ([INVOICE_RULES.md](INVOICE_RULES.md#gst-documents-migration-173)). A client may leave both out.
 - `save_invoice(p_invoice_id, p_invoice_data, p_invoice_items)`: `p_invoice_data.charging` is the rule the form showed. When it is
   not the facility's rule now the save is refused with `{success:false, error_code:'WH409', reason:'CHARGING_CHANGED', charging, sent, error, message}`
   and nothing is saved. Without the key there is no check.
