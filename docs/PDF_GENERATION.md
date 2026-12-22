@@ -18,6 +18,12 @@ uploaded. Refusals are `{ success: false, error, code }`: 400 `INVALID_REQUEST`,
 CSV rows, a read over 32 MB, or a zip over 25 MB: a shorter period helps), 503 `PACK_TOO_SLOW` (the database's time limit, SQLSTATE 57014: try again
 later; until WH-745 it was answered as `PACK_TOO_LONG`), 503 `PACK_UNAVAILABLE`.
 
+**The limit of a login (WH-752, migration 314).** One login may make 60 PDFs in 60 minutes when it is a customer account, 300 otherwise; both
+numbers are in `functions/_shared/pdf-limit.ts` (`PDFS_AN_HOUR`). All seven PDF endpoints count together: the five above,
+`generate-report-pdf` and `generate-temperature-report-pdf`. A PDF is counted before the work starts and taken off again when the answer is
+not a PDF. Above the number the answer is 429 `{ success: false, error, code: "PDF_LIMIT_REACHED" }` and nothing is stored; the code tells it
+from the gateway's own 429, which has none. The accountant pack and paper printing are not counted.
+
 Each of the five PDF endpoints requires a valid, active custom user session and returns
 `{ success, pdf_url, expires_in, document }`. Customer access follows assignment
 RLS. A document outside the caller's scope returns 404. The business reads use

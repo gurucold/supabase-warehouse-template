@@ -322,6 +322,14 @@ Test: `tests/packaging_rule_142.sql`.
 - **`get_dispatch_list_with_items`** clamps `p_limit` to 1..200 (a missing value is 10) and `p_page` to at least 1; the answer's `limit` and
   `current_page` are the values used. **`get_invoices_list`** clamps `p_limit` to 1..200 (a missing value is 50) and `p_offset` to at least 0
   (a negative offset used to fail). A client that needs more rows pages through the list.
+- **A list gives at most 5,000 rows, a report covers at most 50 years (migration 314, WH-752).** `get_all_grn_items`,
+  `get_customer_dispatch_items`, `get_customer_items_for_order_selection`, `search_customer_items_for_order`, `get_invoiceable_grns`,
+  `get_items`, `search_items_autocomplete`, `get_item_storage_prices`, `get_item_wise_stock_list`, `get_order_change_log`,
+  `get_recent_dispatched_orders`, `get_vehicle_suggestions` and `search_customers` gave as many rows as were asked for; the answer's `limit`
+  is the value used. `get_customer_activity_detail`, `get_all_customer_activity_summary`, `get_all_grn_activity`,
+  `get_all_dispatch_activity`, `get_customer_grn_activity`, `get_customer_dispatch_activity`, `get_customer_invoice_summary` and
+  `get_operations_dashboard` answer `{success:false, error, error_code:'INVALID_INPUT'}` for a range that is empty, runs backwards or is
+  longer than 50 years. `submit_connection_notes` stores at most 2,000 notes of one login in 24 hours and answers further ones as done.
 - **Customers do not see deleted documents**, in the direct reads and in `get_grn_details`, `get_grn_item_dispatches`, `get_dispatch_details`,
   `get_customer_dispatch_items` and `get_customer_stock_analysis_v2` (a deleted receipt or dispatch is "not found"; its lines are left out):
   see [STAFF_GRN_POLICY.md](STAFF_GRN_POLICY.md).

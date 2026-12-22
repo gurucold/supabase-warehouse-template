@@ -16,6 +16,7 @@ This is a short guide for the facility that runs this server. You decide why and
 | The security log (who did what) | `audit_log` | 8 years (2920 days) |
 | Generated PDFs | the private `documents` bucket | 7 days |
 | How many register pages a person had read on a day (only the number; see below) | `warehouse_security.register_photo_reads` | 7 days |
+| That a person asked for a PDF, and when (not which) | `warehouse_security.pdfs_made` | 7 days |
 | Backups | the USB drive and `<state>/backups` | The newest 7 on the host; the USB drive is not pruned |
 
 Apart from the photos of register pages described below, if you switch that on, nothing else about people leaves the server: there is no central data store. The SMS provider receives a number and a code when someone signs in. Where your copy of the app uses an association's sign-in, the association keeps the mobile number and name. Crash reports go out only if the distributor of the app build switched them on ([TELEMETRY_AND_PRIVACY.md](TELEMETRY_AND_PRIVACY.md)).

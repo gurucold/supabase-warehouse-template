@@ -1,6 +1,7 @@
 import { documentRequestBody } from './request-body.ts';
 import { restClient } from './supabase-rest.ts';
-import { validateUserAccess, createAuthErrorResponse, requestId } from './auth-helpers.ts';
+import { createAuthErrorResponse, requestId } from './auth-helpers.ts';
+import { countedPdf } from './pdf-limit.ts';
 import { securityHeaders } from './security-headers.ts';
 import { renderDocumentPdf } from './pdf-renderer-client.ts';
 import { cancelledNotice, documentDate, documentHtml, importedNotice, kgEach, withNotice } from './document-html.ts';
@@ -51,10 +52,8 @@ async function fillInvoiceDispatches(reader: ReturnType<typeof restClient>, invo
   }
 }
 
-export const documentPdf = (kind: Kind) => async (req: Request): Promise<Response> => {
+export const documentPdf = (kind: Kind) => countedPdf(async (req) => {
   try {
-    if (req.method !== 'POST') throw { status: 405, message: 'POST required' };
-    await validateUserAccess(req);
     const body = await documentRequestBody(req) as Record<string, unknown>;
     if (!body || Array.isArray(body)) throw { status: 400, message: 'Invalid document request' };
     const internal = Deno.env.get('SUPABASE_URL')!;
@@ -202,4 +201,4 @@ export const documentPdf = (kind: Kind) => async (req: Request): Promise<Respons
       headers:{...securityHeaders,'Content-Type':'application/json','Cache-Control':'no-store'},
     });
   } catch(error) { return createAuthErrorResponse(error,securityHeaders,req); }
-};
+});
