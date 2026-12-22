@@ -375,7 +375,7 @@ changes for each role:
   order or dispatch function refuses it. Only a new GRN for it is refused (`save_grn`; `update_grn` when it moves the GRN to a deactivated
   customer), as in migrations 80 to 84.
 - **GRN history (D12).** Edits and deletes of a GRN and of its lines are recorded in `audit_log` for every role (the service key included,
-  with no user).
+  with no user). Since migration 305 also the GRN's own rates (new, changed, removed) and its deleted photos, and a dispatch's deleted photos.
 
 ## Invoices, zero charge and item pricing
 

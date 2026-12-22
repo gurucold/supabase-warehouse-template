@@ -61,6 +61,7 @@ file used to carry for earlier installations are in git: `git show b45ae0b:CHANG
 
 ### Fixed
 
+- **The history log also says who gave or took away a login's customers, changed a GRN's rate or deleted a photo (WH-748, migration 305 `who_changed_what`).** Each writes one small entry with the old and the new value, the person and the time; a rate saved again unchanged writes none, and a deleted photo leaves its file name, not the picture. New entries for GST details, an item's tax mark, the legal details and the ledger names hold the same kind of person number as all others; how to find the name for old ones is in [CONTAINER_SECURITY.md](docs/CONTAINER_SECURITY.md#audit_log-retention). Changes from before the upgrade are not in the log.
 - **The temperature record keeps a silent or too-warm time that lasts longer than 90 days (WH-747, migration 304 `sensor_record_goes_on`).** When the raw readings were
   deleted, a longer gap disappeared from the temperature report (it said 100 % covered) and a longer too-warm or too-cold time started
   later each day. The true start now stays. The upgrade puts gaps that were lost back from the hourly rows, in whole hours; it does not

@@ -715,6 +715,19 @@ golden-PDF job on every change.
 the daily chain (`watch.mjs`, `watch-daily.sh`, `retention.sh apply`, `run_database_retention`); see "Retention" in
 [OPERATOR_INSTALL.md](OPERATOR_INSTALL.md#retention).
 
+Since migration 305 the log also holds: a login's customers (`users_customers_new`: given, taken away, gone with the login), the rates of one
+GRN (`grn_rates`: new, changed, removed) and deleted photos (`grn_images`, `dispatch_images`: file name and document, not the picture).
+
+**Who did it.** `user_id` is the sign-in id (`user_profiles.auth_user_id`), NULL for the server's own work. Entries of `facility_gst`,
+`facility_legal`, `accountant_export` and of `items` with the action `GST_TREATMENT` written before migration 305 hold the profile id
+(`user_profiles.id`) instead. This finds the name for both kinds (run it on the server; a deleted login shows as "Deleted User"):
+
+```sql
+SELECT a.created_at, a.table_name, a.action, p.name, a.old_data, a.new_data
+  FROM public.audit_log a LEFT JOIN public.user_profiles p ON p.auth_user_id = a.user_id OR p.id = a.user_id
+ WHERE a.table_name = 'facility_gst' ORDER BY a.created_at DESC LIMIT 20;
+```
+
 ## Sensor bridge
 
 The optional `sensor-bridge` service (profile `sensors`, [SENSORS.md](SENSORS.md)) is the one container that talks to
