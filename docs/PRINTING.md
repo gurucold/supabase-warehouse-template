@@ -189,6 +189,9 @@ nothing is printed. Before migration 151 a request with an id is recorded after 
   the next page repeats its header there, marked `contd.` (`functions/_shared/invoice-print-layout.ts`).
 - **Server line amounts.** Each invoice line's storage amount is the one `get_invoice_range_for_print` returns (`storage_amount`,
   `pricing_mode`, `labour_amount`); the print never computes an amount (`functions/_shared/invoice-print-amounts.ts`).
+- **Discount and paise on the invoice.** An invoice with a discount or surcharge prints it on its last page above the total; without one the
+  bytes are the same as before. The amount in words comes from `get_invoice_range_for_print` with its paise, at 10, 12 or 17 characters per
+  inch by its length (`functions/_shared/invoice-print-fit.ts`). The GRN and dispatch forms print quantities only, no amounts.
 - **Validated IPP replies.** On the CUPS path a print is submitted only when the reply has a successful status and a positive
   integer job id; otherwise the job is `unknown` and the caller gets 502 `PRINT_UNCONFIRMED`
   (`functions/_shared/ipp-validate.ts`).
@@ -206,6 +209,7 @@ nothing is printed. Before migration 151 a request with an id is recorded after 
 
 Nothing here replaces a paper run (every print needs the owner's permission):
 
+- An invoice with a discount, and one with a long amount in words: the new text beside the printed fields of the form.
 - GRN, dispatch and a multi-page invoice on the LQ-1310 continuous form, the totals and the next form on their printed fields;
 - a USB printer under Linux CUPS, including `usblp`, unplug and replug, paper out, and an unattended reboot;
 - the bridge on a real Windows host: address, firewall, the task after a restart, a printer that is off;

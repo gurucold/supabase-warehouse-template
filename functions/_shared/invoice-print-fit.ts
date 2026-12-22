@@ -2,8 +2,8 @@
 //
 // With GST details saved, nothing is cut: a value longer than its field on the form refuses that invoice, naming the field, and it is
 // printed on plain paper (the PDF) instead. An invoice made before the GST details (doc_type 'invoice', or none before migration 173)
-// prints exactly as before WH-151 (WH-172, Product): an amount over 10 characters, the amount in words over 74 and the address over 81
-// are cut, the GSTIN is cut at the state, and nothing is refused for its length. Text columns of the item table (item name, packaging, GRN reference) are abbreviated by the layout as before.
+// prints exactly as before WH-151 (WH-172, Product): an amount over 10 characters and the address over 81
+// are cut (the amount in words is not any more: a longer one is printed in narrower letters, WH-756), the GSTIN is cut at the state, and nothing is refused for its length. Text columns of the item table (item name, packaging, GRN reference) are abbreviated by the layout as before.
 // The tax fields: an invoice saved before the facility's GST details ('invoice') prints SGST and CGST as half the tax each, exactly as
 // before; a tax invoice or invoice-cum-bill of supply prints the CGST and SGST the database stored; a bill or bill of supply leaves SGST,
 // CGST and the tax total blank. An IGST invoice has no field on the form and is not printed on it.
@@ -76,6 +76,26 @@ export function preprintedTaxFields(invoice: { doc_type?: unknown; tax_amount?: 
     cgst: cut(formatCurrency(tax / 2), width),
     taxTotal: cut(formatCurrency(tax), width),
   };
+}
+
+/**
+ * The line of a discount or a surcharge, in the words of the PDF (gst-document-html.ts): "Discount 500.00", "Surcharge 500.00"; '' without
+ * one. A cut figure is a wrong one, so a line longer than `width` refuses every invoice, also one made before the GST details (WH-756).
+ */
+export function preprintedDiscount(invoice: { discount?: unknown }, formatCurrency: (n: number) => string, width: number): string {
+  const paise = Math.round(amount(invoice.discount) * 100);
+  if (paise === 0) return '';
+  return fitted(`${paise > 0 ? 'Discount' : 'Surcharge'} ${formatCurrency(Math.abs(paise) / 100)}`, width, 'discount');
+}
+
+/**
+ * The letter width of the amount in words: the widest letters with which the line still ends where the form's field ends. 74 characters at
+ * 10 per inch, as always; 88 at 12; 126 condensed (17), enough for every amount an invoice can have (WH-756).
+ */
+export const WORDS_WIDTHS = { pica: 74, elite: 88, condensed: 126 } as const;
+export function wordsLetters(words: string): keyof typeof WORDS_WIDTHS {
+  if (words.length <= WORDS_WIDTHS.pica) return 'pica';
+  return words.length <= WORDS_WIDTHS.elite ? 'elite' : 'condensed';
 }
 
 /**

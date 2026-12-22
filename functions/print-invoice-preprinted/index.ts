@@ -8,7 +8,7 @@ import type { InvoicePrintPage } from '../_shared/invoice-print-layout.ts'
 import { lineStorageAmount, cumulativeStorageAmount, resolveInvoiceFinYear, printedMonths } from '../_shared/invoice-print-amounts.ts'
 import { validatePrintAccess, createAuthErrorResponse, errorName, requestId as gatewayRequestId } from '../_shared/auth-helpers.ts'
 import { sanitizeForPrinter, encodeLatin1 } from '../_shared/printer-text.ts'
-import { headerFit, keepEnd, madeWithGstDetails, preprintedFit, preprintedRefusal, preprintedState, preprintedTaxFields, PrintFitError, IGST_PLAIN_PAPER } from '../_shared/invoice-print-fit.ts'
+import { headerFit, keepEnd, madeWithGstDetails, preprintedFit, preprintedRefusal, preprintedDiscount, preprintedState, preprintedTaxFields, wordsLetters, WORDS_WIDTHS, PrintFitError, IGST_PLAIN_PAPER } from '../_shared/invoice-print-fit.ts'
 
 // ESC/P Control Codes for Epson LQ 1310
 const ESC = '\x1B';
@@ -23,6 +23,7 @@ const ESCP = {
   PICA_10CPI: ESC + 'P',           // 10 characters per inch (default)
   ELITE_12CPI: ESC + 'M',          // 12 characters per inch
   CONDENSED_17CPI: ESC + '\x0F',   // 17 characters per inch
+  CONDENSED_OFF: '\x12',           // DC2: back to the width before
 
   // Line spacing
   LINE_SPACING_1_8: ESC + '0',     // 1/8 inch (8 lines per inch)
@@ -129,6 +130,11 @@ const LAYOUT = {
   GRAND_TOTAL_LINE: 38,     // Grand total line
   GRAND_TOTAL_LABEL_OFFSET: 55,
   GRAND_TOTAL_VALUE_OFFSET: 75,
+
+  // Discount or surcharge (WH-756): half a line above the grand total, left of the amounts, where the form has no text and no line.
+  // 18 characters at 12 per inch take 15 columns, so the text ends one column before the amounts.
+  DISCOUNT_OFFSET: 48,
+  DISCOUNT_WIDTH: 18,
 
   TOTAL_WORDS_LINE: 42,     // Total in words line
   TOTAL_WORDS_OFFSET: 10,   // Left margin for amount in words
@@ -432,7 +438,7 @@ function generateInvoicePage(
     // Tax Total (amount column) stay on the lines. The printer cannot feed backwards, so each
     // line prints in two passes, top to bottom:
     //   Y      : Labour            Y+drop    : SGST
-    //   Y+30   : Tax total         Y+30+drop : CGST
+    //   Y+30   : Tax total         Y+30+drop : CGST, and the discount or surcharge
     //   Y+60   : Grand total (unchanged)
     const labourPos = amountColEnd - 10; // Right align in amount column
     const drop = LAYOUT.TAX_DROP_180;
@@ -442,7 +448,13 @@ function generateInvoicePage(
     output += ESC + 'J' + String.fromCharCode(30 - drop);
     output += ' '.repeat(labourPos) + padLeft(tax.taxTotal, 10) + CR;
     output += ESC + 'J' + String.fromCharCode(drop);
-    output += ' '.repeat(taxLeftOffset) + padLeft(tax.cgst, 10) + CR;
+    output += ' '.repeat(taxLeftOffset) + padLeft(tax.cgst, 10);
+    const discount = preprintedDiscount(invoice, formatCurrency, LAYOUT.DISCOUNT_WIDTH);
+    if (discount) {
+      output += ' '.repeat(LAYOUT.DISCOUNT_OFFSET - taxLeftOffset - 10);
+      output += ESCP.ELITE_12CPI + padLeft(discount, LAYOUT.DISCOUNT_WIDTH) + ESCP.PICA_10CPI;
+    }
+    output += CR;
     output += ESC + 'J' + String.fromCharCode(30 - drop);
 
     // Grand total line - just value, no label or "Rs.", aligned under amount column
@@ -458,10 +470,14 @@ function generateInvoicePage(
     if (!amountInWords.toLowerCase().endsWith('only')) {
       amountInWords = amountInWords + ' only';
     }
-    // WH-151: with GST details saved, words longer than the line refuse the invoice; before them they are cut, as they always were.
-    const truncatedWords = fitted(amountInWords, LAYOUT.PAGE_WIDTH - totalWordsOffset - 5, 'amount in words');
+    // WH-756: words too long for the line at 10 characters per inch print in narrower letters, so that they are neither cut nor a reason
+    // to refuse the invoice. Longer than the narrowest line (no amount is): refused, or cut on an invoice made before the GST details.
+    const letters = wordsLetters(amountInWords);
+    const words = fitted(amountInWords, WORDS_WIDTHS[letters], 'amount in words');
+    const [narrow, wide] = letters === 'pica' ? ['', '']
+      : letters === 'elite' ? [ESCP.ELITE_12CPI, ESCP.PICA_10CPI] : [ESCP.CONDENSED_17CPI, ESCP.CONDENSED_OFF];
     output += '\n';
-    output += createLine(truncatedWords, totalWordsOffset);
+    output += createLine(narrow + words + wide, totalWordsOffset);
   }
 
   // End of page: FF to the next form's top-of-form (the page length is set in the job header)
@@ -626,6 +642,8 @@ Deno.serve(async (req) => {
         .replace(/\x1B2/g, '[6LPI]')
         .replace(/\x1BP/g, '[10CPI]')
         .replace(/\x1BM/g, '[12CPI]')
+        .replace(/\x1B\x0F/g, '[17CPI]')
+        .replace(/\x12/g, '[17CPI_OFF]')
         .replace(/\x0C/g, '[FORM_FEED]\n')
         .replace(/\x1BE/g, '[BOLD_ON]')
         .replace(/\x1BF/g, '[BOLD_OFF]')

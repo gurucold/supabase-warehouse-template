@@ -361,7 +361,12 @@ was not valid when the document was made is not saved with it and stays off the 
 invoice is not printed on the form ("IGST invoices print on plain paper."). On a document made with the GST details saved (any type but
 `invoice`), a value longer than its field on the form (an amount, quantity, the state, weight, rate or months, the address, the amount in
 words, the customer's GSTIN) is never cut: that invoice is not printed and is named in `skipped` with `reason` `does_not_fit` and the field;
-the rest of the range prints. An `invoice` (made before the GST details) prints exactly as before: such values are cut to their fields. When every invoice of the range is skipped (cancelled, IGST
+the rest of the range prints. An `invoice` (made before the GST details) prints exactly as before: such values are cut to their fields. Two
+values are never cut, on any invoice (WH-756). A discount or surcharge prints on the last page, left of the amounts and above the total, in the
+words of the PDF ("Discount 500.00", "Surcharge 500.00"); longer than 18 characters (a discount from 1000000.00, a surcharge from 100000.00) it
+keeps the invoice off the form with the field `discount`. The amount in words names the paise ("Nine Thousand Eight Hundred Eighty Four and
+Fifty Paise only") and is printed in narrower letters when it is longer than 74 characters. The printed amounts add up to the printed total
+except for the rounding of the total, which the form has no line for (the PDF says "Rounded off"). When every invoice of the range is skipped (cancelled, IGST
 or not fitting) the answer is HTTP 422 with `code` `ALL_SKIPPED`, the message and the `skipped` list.
 
 ## Internal columns
