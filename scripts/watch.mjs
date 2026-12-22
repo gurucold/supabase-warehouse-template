@@ -1806,15 +1806,27 @@ export function lanFollow(ctx) {
 // True while another process holds the flock on config/operator.lock. /proc/locks is read instead of trying the
 // lock: taking it, even for an instant, could make a real operator command fail.
 export function lockIsHeld(ctx) {
+  return fileIsLocked(join(ctx.state, 'config/operator.lock'), ctx.readText(join(ctx.proc, 'locks'))) === true;
+}
+// true or false, or null when the kernel's list of locks (the text of /proc/locks) could not be read.
+function fileIsLocked(path, locks) {
   let inode;
-  try { inode = statSync(join(ctx.state, 'config/operator.lock')).ino; } catch { return false; }
-  const locks = ctx.readText(join(ctx.proc, 'locks'));
-  if (locks === null) return false;
+  try { inode = statSync(path).ino; } catch { return false; }
+  if (locks === null) return null;
   return locks.split('\n').some(line => {
     if (line.includes('->') || !/\bFLOCK\b/.test(line)) return false;
     const m = line.match(/\s[0-9a-f]+:[0-9a-f]+:(\d+)\s/);
     return Boolean(m) && Number(m[1]) === inode;
   });
+}
+// The off-site upload that is running, or null: { name, daily }, the backup it sends and whether the daily pass started it. scripts/offsite.sh
+// holds config/offsite.lock for its whole run and names the backup in config/offsite.uploading. It gives the operator lock back once it has
+// chosen the backup, so these two say what the operator lock no longer does. A mark without the lock is left by a run that was killed; when
+// the locks cannot be read the mark counts, because a backup removed under an upload is the worse mistake.
+export function offsiteUpload(state, { readText = readFileOrNull, proc = '/proc' } = {}) {
+  const [name, by] = (readText(join(state, 'config/offsite.uploading')) ?? '').split('\n');
+  if (!BACKUP_DIR_PATTERN.test(name)) return null;
+  return fileIsLocked(join(state, 'config/offsite.lock'), readText(join(proc, 'locks'))) === false ? null : { name, daily: by === 'daily' };
 }
 
 // ---------------------------------------------------------------- upgrades and maintenance mode
@@ -2401,6 +2413,7 @@ export function pruneBackups(state, { keep = LIMITS.keepBackups, protect = null,
   const protectName = protect ? String(protect).split('/').pop() : null;
   const upgradeName = upgradeBackupName(state);
   const kept = new Set([...ours.slice(0, keep), protectName, newestVerified]);
+  const uploading = offsiteUpload(state)?.name ?? null;   // a first upload can outlast the nights that would remove its backup
   const newestOfState = new Map();   // fingerprint -> newest verified backup that has it (ours is newest first)
   for (const name of ours) {
     if (!verified.has(name)) continue;
@@ -2412,6 +2425,7 @@ export function pruneBackups(state, { keep = LIMITS.keepBackups, protect = null,
   const doomed = ours.filter(name => !kept.has(name));
   const notes = [];
   if (ofEarlierState.length) notes.push(`kept ${ofEarlierState.join(', ')}, the newest verified backup of an earlier migration state (60 days)`);
+  if (uploading && doomed.includes(uploading)) { doomed.splice(doomed.indexOf(uploading), 1); notes.push(`kept ${uploading}, which is being sent to the off-site copy`); }
   if (upgradeName && doomed.includes(upgradeName)) { doomed.splice(doomed.indexOf(upgradeName), 1); notes.push(`kept ${upgradeName}, the backup of the interrupted upgrade (config/upgrade-in-progress)`); }
   const neverVerifiedOlder = name => newestVerified !== null && !verified.has(name) && name < newestVerified;
   const removed = [...doomed.filter(neverVerifiedOlder), ...doomed.filter(name => !neverVerifiedOlder(name))];
@@ -2719,7 +2733,8 @@ export async function runOnce(deps, { checks = CHECKS, heal = selfHeal, reopen =
     if (usbHolds) data.busySince = null;
     else if (data.busySince === null || data.busySince > now) data.busySince = now;
     heldSince = usbHolds ? Math.min(usbCopy.startedAt, now) : data.busySince;
-    passHolds = !usbHolds && dailyPassRunning(data, now);
+    // A pass that has come to its off-site copy has given the lock back (scripts/offsite.sh): whatever holds it now is another command.
+    passHolds = !usbHolds && dailyPassRunning(data, now) && !offsiteUpload(deps.state, ctx)?.daily;
     // An upgrade holds the lock for a backup, the proof that it restores and the migrations: its limit follows how long those took last time.
     const limit = usbHolds ? LIMITS.usbCopyMs : passHolds ? LIMITS.jobStaleMs : upgradeRecordExists(deps.state) ? upgradeStuckMs(deps.state) : LIMITS.busyGiveUpMs;
     if (now - heldSince >= limit) { stuck = true; passHolds = false; usbHolds = false; }
@@ -2791,7 +2806,8 @@ export async function runDailyCommand(deps, { checks = DAILY_GATE_CHECKS, daily 
   // This unit never runs twice at once (systemd does not start an active oneshot), so a pass the state calls running while
   // nothing holds the operator lock was cut off (a power cut, a killed unit): clear the mark now instead of after 4 hours,
   // or the day's backup waits for the next trigger after that. What it had proved counts (settleCutPass).
-  if (data.dailyRunning && !lockIsHeld(ctx)) settleCutPass(ctx, data, ctx.secrets());
+  // A pass started by hand beside this unit may be at its off-site copy, which holds a lock of its own: that one is not cut off.
+  if (data.dailyRunning && !lockIsHeld(ctx) && !offsiteUpload(deps.state, ctx)?.daily) settleCutPass(ctx, data, ctx.secrets());
   await runDaily(ctx, data, async () => dailyHealthy((await runChecks(ctx, checks)).results), daily, ctx.secrets());
   saveState(deps.state, data, deps.fsApi, { daily: true });
   return { data };

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The daily pass of scripts/watch.mjs, under ONE operator lock from start to end: backup, verify-restore of that
-# backup, pruning of the older backups, then retention. Pruning and retention run whatever the backup and the verify said
+# The daily pass of scripts/watch.mjs, under ONE operator lock: backup, verify-restore of that
+# backup, pruning of the older backups, then retention. Only the optional off-site copy, the last step, gives the lock back as soon as it has
+# chosen its backup (scripts/offsite.sh), so that nothing waits for a long upload. Pruning and retention run whatever the backup and the verify said
 # (a backup refused for lack of space, or one that fails its verify, is exactly when old backups must still age out); only a
 # database that is not running or not healthy ends the pass before them. A backup is recorded as verified (and so protected
 # from pruning, and preferred as the next night's link base) only when its verify passed. Run by watch.mjs; not meant to be
@@ -124,14 +125,19 @@ if ((RC == 0)); then put retention ok; else put retention failed; put retention_
 # The optional off-site copy (scripts/offsite.sh, off unless the facility turned it on) goes last, so the local backup, its verify, pruning and
 # retention never wait for it, and a failure of it changes nothing above: it is recorded in config/offsite.last, and the checker alerts
 # (offsite_upload_failed). Only a backup whose verify passed is sent. A run stopped by its time limit continues next night where it stopped.
+# It gives the operator lock back once it has chosen the backup: nothing after this step may need the lock. While an earlier upload (a first
+# one, started by hand) still runs, tonight's is left out and is not a failure (exit 75); the next night sends what that one had not.
 if grep -qx 'ENABLED=yes' "$state/config/offsite.conf" 2>/dev/null; then
   if [[ "$verified" == true ]]; then
     left=$((PASS_SECS - PASS_MARGIN_SECS - SECONDS))
     ((left < OFFSITE_SECS)) || left="$OFFSITE_SECS"
+    export WAREHOUSE_OFFSITE_LIMIT_SECS="$left"   # it stops reading old files back before its time is up
     if ((left >= 1)); then step "$left" bash "$ROOT/scripts/offsite.sh" run "$dir"; else RC=124; fi
-    if ((RC == 0)); then put offsite ok; else
+    if ((RC == 0)); then put offsite ok
+    elif ((RC == 75)); then put offsite skipped; put offsite_message 'an earlier upload is still running'
+    else
       put offsite failed; put offsite_message "$(why)"
-      if ((RC == 124 || RC == 137)); then bash "$ROOT/scripts/offsite.sh" mark-failed "the upload did not finish within its time limit; run bash scripts/offsite.sh run by hand for a large first upload" >/dev/null 2>&1 || true; fi
+      if ((RC == 124 || RC == 137)); then bash "$ROOT/scripts/offsite.sh" mark-failed "the upload did not finish within its time limit; what was sent is kept and the next night goes on from there; run bash scripts/offsite.sh run by hand for a large first upload" >/dev/null 2>&1 || true; fi
     fi
   else
     put offsite skipped; put offsite_message 'no verified backup to send'

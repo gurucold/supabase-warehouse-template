@@ -52,7 +52,7 @@ usage() { if [[ "${1:-}" == 0 ]]; then echo "$usage_text"; exit 0; fi; echo "$us
 die() { echo "$*" >&2; exit 1; }
 
 state='' confirm=false source='' keyfile='' allow_unsigned=false images=''
-from_offsite=false offsite_backup='' offsite_endpoint='' offsite_bucket='' offsite_region='' offsite_cred='' offsite_dir=''
+from_offsite=false offsite_backup='' offsite_endpoint='' offsite_bucket='' offsite_region='' offsite_cred='' offsite_dir='' offsite_partial=false
 while (($#)); do
   case "$1" in
     --state-dir) (($# > 1)) || usage; state="$2"; shift 2 ;;
@@ -140,7 +140,14 @@ WAREHOUSE_STATE_DIR="$state" node "$ROOT/scripts/doctor.mjs" --host-preflight
 # 2. The backup: an archive is checked against its .sha256 and unpacked next to
 #    the new state (same filesystem, removed on any failure); a directory is read in place.
 scratch=''
-cleanup() { [[ -z "$scratch" ]] || rm -rf -- "$scratch"; [[ -z "$offsite_dir" ]] || rm -rf -- "$offsite_dir"; }
+# What was fetched from the bucket stays when the run was broken off (the line, a signal, a power cut): the same command then goes on from there.
+cleanup() {
+  [[ -z "$scratch" ]] || rm -rf -- "$scratch"
+  [[ -n "$offsite_dir" ]] || return 0
+  if [[ "$offsite_partial" == true && -d "$offsite_dir" && -n "$(ls -A -- "$offsite_dir")" ]]; then
+    echo "The part of the backup that was fetched is kept in $offsite_dir. Run the same command again to go on; to give up, delete that folder (it holds the facility's data)." >&2
+  else rm -rf -- "$offsite_dir"; fi
+}
 trap cleanup EXIT
 # --from-offsite: the backup is rebuilt from the bucket as an ordinary backup folder next to the new state (scripts/offsite.sh fetch decrypts
 # each object with the backup key and checks it against its name), and everything below treats it as a folder given by hand: the
@@ -150,11 +157,27 @@ trap cleanup EXIT
 if [[ "$from_offsite" == true ]]; then
   free_bytes="$(df -B1 --output=avail -- "$parent" | tail -n 1 | tr -d ' ')"
   echo "Fetching the backup from the bucket into $parent (the space needed is about twice the backup plus 1 GiB, checked before the download; free: $((${free_bytes:-0} / 1048576)) MiB)." >&2
-  offsite_dir="$(mktemp -d -- "$parent/.restore-host-offsite.XXXXXX")"
-  fetch_args=(fetch --endpoint "$offsite_endpoint" --bucket "$offsite_bucket" --credentials-file "$offsite_cred" --backup-key "$keyfile" --dest "$offsite_dir" --reserve-copies 1)
-  [[ -z "$offsite_region" ]] || fetch_args+=(--region "$offsite_region")
-  [[ -z "$offsite_backup" ]] || fetch_args+=(--backup "$offsite_backup")
-  source="$(bash "$ROOT/scripts/offsite.sh" "${fetch_args[@]}")" || die 'Could not rebuild the backup from the bucket (message above). Nothing was created.'
+  # One folder per new state, always the same, so that a fetch that was broken off is found again.
+  offsite_dest="$parent/.restore-host-offsite.$(basename -- "$state")"
+  if [[ -e "$offsite_dest" || -L "$offsite_dest" ]]; then
+    [[ -d "$offsite_dest" && ! -L "$offsite_dest" && "$(stat -c %u -- "$offsite_dest")" == "$(id -u)" ]] || die "$offsite_dest is not a folder of this user. Remove it and run this again."
+  else mkdir -m 700 -- "$offsite_dest"; fi
+  offsite_dir="$offsite_dest"; offsite_partial=true
+  trap 'offsite_partial=true; exit 129' HUP; trap 'offsite_partial=true; exit 130' INT; trap 'offsite_partial=true; exit 143' TERM
+  # A run that was stopped after the fetch left the whole backup: it is used as it is (everything below checks it like any other folder).
+  source=''
+  while IFS= read -r whole; do
+    if [[ -z "$source" && ( -z "$offsite_backup" || "$(basename -- "$whole")" == "$offsite_backup" ) ]]; then source="$whole"; else rm -rf -- "$whole"; fi
+  done < <(find "$offsite_dir" -mindepth 1 -maxdepth 1 -type d -name 'warehouse-????????T??????Z' | LC_ALL=C sort -r)
+  if [[ -n "$source" ]]; then
+    echo "The backup $(basename -- "$source") is here already, fetched whole by an earlier run; it is not fetched again." >&2
+  else
+    fetch_args=(fetch --endpoint "$offsite_endpoint" --bucket "$offsite_bucket" --credentials-file "$offsite_cred" --backup-key "$keyfile" --dest "$offsite_dir" --reserve-copies 1)
+    [[ -z "$offsite_region" ]] || fetch_args+=(--region "$offsite_region")
+    [[ -z "$offsite_backup" ]] || fetch_args+=(--backup "$offsite_backup")
+    source="$(bash "$ROOT/scripts/offsite.sh" "${fetch_args[@]}")" || die 'Could not rebuild the backup from the bucket (message above). Nothing was created.'
+  fi
+  offsite_partial=false   # from here on a refusal removes it (it may be the backup that is at fault), a break keeps it
 fi
 if [[ -f "$source" && ( "$source" == *.tar || "$source" == *.tar.enc ) ]]; then
   archive="$(realpath -e -- "$source")"
@@ -335,6 +358,7 @@ node "$ROOT/scripts/db-roles.mjs" add-missing "$stage/config/compose.env"
 [[ ! -d "$state" ]] || rmdir -- "$state"
 mv -T -- "$stage" "$state"
 trap cleanup EXIT
+trap - HUP INT TERM
 echo "Created $state from $name (instance $(sed -n 's/.*"instanceId": *"\([^"]*\)".*/\1/p' "$state/public/instance.json"), originally at $original)."
 if [[ "$central_key" == true ]]; then echo 'Restored the central sign-in key file public/central-jwks.json from the backup.'; fi
 if [[ -n "$letterhead_restored" ]]; then echo "Restored the letterhead image public/$letterhead_restored from the backup."; fi

@@ -2322,7 +2322,8 @@ provider cannot read it. It sits beside the USB drive and follows the same rule 
 ([Backup key](#backup-key)) the setting is refused and uploads stop**, because the copy cannot be opened without it.
 
 **What you need.** A bucket on any S3-compatible service (AWS S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO), kept **private**, and an access key
-that may write, read, list and delete in that bucket only. **`rclone` (1.60 or newer) on the host** (`sudo apt install rclone`): it only moves
+that may write, read, list and delete in that bucket only. **Choose a service that keeps deleted files for about 30 days, and a key that cannot
+change that**: see [If somebody takes over the server](#if-somebody-takes-over-the-server), before you make the bucket. **`rclone` (1.60 or newer) on the host** (`sudo apt install rclone`): it only moves
 bytes, and is the one extra program this needs. Put the key in a file of two lines, mode 0600, anywhere outside the repository:
 
 ```
@@ -2352,17 +2353,31 @@ is removed by the next run.
 
 **Each night**, after the backup, its verify, the pruning and the retention (so none of them waits for it), `watch-daily.sh` sends the backup
 that was just verified. A file the earlier night already sent is not sent again, so only new photos and the database dump travel. `--max-rate`
-caps the speed. The upload has 2 hours (`WAREHOUSE_WATCH_OFFSITE_SECS`); one that does not finish continues the next night. After an upload the
-script checks it: every object the backup needs is listed with its size, and each object sent that night, the backup's list, and a seventh of
-all objects (a different seventh each weekday, so each object is read back once a week) are downloaded, decrypted and compared with their own
-name. `bash scripts/offsite.sh verify --deep` reads back everything.
+caps the speed. The upload has 2 hours (`WAREHOUSE_WATCH_OFFSITE_SECS`); one that does not finish goes on the next night where it stopped.
+
+A photo that has not changed is not even packed again: the installation keeps a signed record of what it sent (`config/offsite.index`), and the
+signed list of the backup says that the photo is the same. In any doubt the file is packed and compared as before; without the record (deleted, or
+a new backup key) that is done once for every file, and nothing that is already in the bucket is sent again. A copy made before this record
+existed stays as it is and needs no new upload: the first night packs every file once to make the record.
+
+**A long upload is in nobody's way.** It holds the lock of the operator commands only for the moment in which it chooses its backup. The nightly
+backup, an upgrade and the checker's repairs run beside a first upload of many hours, and the backup being sent is not pruned until the upload has
+ended. The night's own upload is left out while an earlier one still runs. `offsite.sh status` says when one is running.
+
+**After an upload the script checks it.** Every object the backup needs is listed with its size; the backup's list and each object that was sent are
+downloaded, decrypted and compared with their own name. Then old objects are read back the same way, those read longest ago first: a seventh of all
+each night, for at most 30 minutes; the next night goes on after them. **Within 30 days every file of the newest backup has been read back once**; when one
+has not, `offsite_upload_failed` says how many. More time a night: `WAREHOUSE_OFFSITE_READ_SECS=3600` (seconds) as a line in `config/compose.env`;
+all that is late at once: `WAREHOUSE_OFFSITE_READ_SECS=36000 bash scripts/offsite.sh run`. A damaged object fails the run and is sent again by the
+next one. `bash scripts/offsite.sh verify --deep` reads back everything (it changes nothing, the record included).
 
 **What the provider sees.** Encrypted objects with random-looking names, a list per backup, and the dates of the backups. Not file names, photos or
 the database. The files sit under `warehouse-offsite/k-<fingerprint of the backup key>/` in the bucket.
 
 **Retention in the bucket.** The last 14 backups and the first backup of each of the last 12 months. The script removes the others, then the stored
-files that no kept backup uses (and are older than 2 days). It removes nothing unless it could read every backup it keeps. Do not set your own
-lifecycle rules on this folder.
+files that no kept backup uses (and are older than 2 days). It removes nothing unless it could read every backup it keeps. Do not set a
+lifecycle rule that removes or moves the *current* files of this folder: a photo sent years ago is still needed. The one rule to set removes what was
+already deleted or replaced, after 30 days ([If somebody takes over the server](#if-somebody-takes-over-the-server)).
 
 **If the key is replaced** (rotation of the backup key), new uploads go to a new folder named for the new key and send everything once; the old
 folder stays, is not touched and needs the **old** key (keep its copy as the rotation steps say); delete it yourself when you no longer need it.
@@ -2378,6 +2393,31 @@ drive is set up, a checked upload from the last 2 days also satisfies `offhost_c
 USB drive is set up, its own checks (a failed, old or missing copy, saved images not copied) are said as before, whatever the bucket holds, because
 the saved images are on the drive only. `doctor` agrees.
 
+#### If somebody takes over the server
+
+Whoever takes over the server (a break-in, blackmail software) has the backups on it and the bucket's access key as well, and that key may delete,
+because the retention needs it. **On a bucket that does not keep deleted files, the off-site copy can be deleted for good together with
+the server, and nothing brings it back**; then only a USB drive that was unplugged is left. Two things together prevent that:
+
+1. **The bucket keeps deleted and replaced files for 30 days.** At most services: switch on *versioning*, and add one lifecycle rule that removes
+   *noncurrent* (earlier) versions after 30 days. A delete then only hides the file. You pay for the hidden files during those days.
+2. **The server's key cannot undo that:** it may list, read, write and delete, but not delete a *version* and not change the bucket's versioning or
+   lifecycle settings. Make the bucket and its settings with your own account, never keep that account's password or key on the server, and protect it
+   with a second factor.
+
+It helps only when the break-in is noticed within those 30 days. Then make a new key, delete the old one, and bring the files back in the provider's own console
+(remove the delete markers, or make the earlier version current again) before you restore.
+
+What the makers' own pages say, read on 2026-12-22 (nothing was tried on a real bucket; `offsite.sh on` tells you at once when a key may too little):
+
+| Service | Keeps deleted files | A key that cannot change that |
+|---|---|---|
+| **AWS S3** | Yes: versioning; a delete without a version adds a delete marker. Lifecycle rule: `NoncurrentVersionExpiration`, `NoncurrentDays` 30, with removal of expired delete markers ([delete](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeletingObjectVersions.html), [lifecycle](https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-rules.html)) | Yes: an IAM user allowed only `s3:ListBucket` on the bucket and `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` on its objects. Removing a version needs `s3:DeleteObjectVersion` ([permissions](https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html)): leave it out, and every permission on the bucket's versioning, lifecycle and policy |
+| **Backblaze B2** | Yes, and by default for ever. Set the bucket's lifecycle to keep prior versions for 30 days (`daysFromHidingToDeleting` 30) ([lifecycle](https://www.backblaze.com/docs/cloud-storage-lifecycle-rules)) | Yes by its page: deleting by name needs `writeFiles`, deleting a version needs `deleteFiles` ([keys](https://www.backblaze.com/docs/cloud-storage-s3-compatible-app-keys)). Give the key `listFiles`, `readFiles` and `writeFiles` (and `listAllBucketNames`, which the page asks for on a key restricted to one bucket), and neither `deleteFiles` nor `writeBucketLifecycleRules`. The same page advises both `writeFiles` and `deleteFiles` as a general rule, and does not say what the console's "Read and Write" key holds: check the key's capabilities |
+| **Wasabi** | Yes: versioning with delete markers; a lifecycle rule removes noncurrent versions after a number of days ([lifecycle](https://docs.wasabi.com/docs/life-cycle-delete-markers)) | Probably: its policies know `s3:DeleteObject` and `s3:DeleteObjectVersion` as two actions ([examples](https://docs.wasabi.com/docs/examples-of-using-the-policy-generator)), so a policy as for AWS. No page was found that states what a key without the second one can still do: ask Wasabi, or try it on a test file |
+| **MinIO** | Yes: versioning with delete markers, and a rule with `--noncurrent-expire-days 30` ([delete](https://docs.min.io/aistor/administration/objects-and-versioning/object-delete/)) | Yes by the pages of its present product (AIStor): deleting a version needs `s3:DeleteObjectVersion`. Older releases were not checked. A MinIO on this server, or one the same person can reach, protects nothing |
+| **Cloudflare R2** | **No.** Versioning is not offered ([API](https://developers.cloudflare.com/r2/api/s3/api/)), and its pages name no way to get a deleted file back. Its [bucket locks](https://developers.cloudflare.com/r2/buckets/bucket-locks/) forbid deleting for a time, which would also stop this script's own clean-up | A token with "Object Read & Write" cannot change the bucket's settings, but what it deletes is gone. **Take another service if you want this protection**, or keep a USB drive away from the building |
+
 #### Recover a lost host from the off-site copy
 
 As [Recover a lost host from the USB drive](#recover-a-lost-host-from-the-usb-drive), with the bucket instead of the drive: you need the new host
@@ -2391,7 +2431,9 @@ npm run db:restore-host -- --state-dir /srv/warehouse/<name> --backup-key ~/back
 ```
 
 Without `--backup` the newest backup is used; a wrong name lists what the bucket holds. The backup is rebuilt next to the new state and then moved
-into it (about twice its size plus 1 GiB free is needed, checked before anything is downloaded), every object is checked against its name, and then the restore is exactly the USB one: the signed file list and the
+into it (about twice its size plus 1 GiB free is needed, checked before anything is downloaded). Many files are fetched at the same time. **If the line
+breaks or the window is closed, run the same command again: only what is missing is fetched** (what is done waits in
+`.restore-host-offsite.<name>` next to the new state; delete that folder if you give up, it holds the facility's data). Every object is checked against its name, and then the restore is exactly the USB one: the signed file list and the
 storage tree are checked against the backup key before anything is restored, so a changed or swapped object in the bucket is refused. The saved
 images are not in the bucket (`--images` as in the USB recovery; otherwise they are pulled or built). Everything after step 2 is unchanged.
 

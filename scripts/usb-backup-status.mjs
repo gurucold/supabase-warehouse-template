@@ -56,7 +56,9 @@ export function usbRotationNote(state, now = Date.now()) {
 
 // The optional off-site copy (scripts/offsite.sh): { enabled, fresh, problem }. fresh: an upload was checked in the last 2 days (this
 // satisfies the off-host copy rule, as a recent USB copy does). problem: what the alert offsite_upload_failed says, or null: the last
-// run failed, or it is on and no checked upload exists after 2 days. Reads two files of the state; the credentials are never read here.
+// run failed, or it is on and no checked upload exists after 2 days, or the reading back of old files is behind (read_behind: files of the
+// newest backup not read back within 30 days; the copy itself was sent and checked, so it stays fresh). Reads two files of the state; the
+// credentials are never read here.
 export const OFFSITE_FRESH_MS = 2 * 86400000;
 export function offsiteStatus(state, now = Date.now()) {
   const conf = fields(read(resolve(state, 'config/offsite.conf')) ?? '');
@@ -69,6 +71,7 @@ export function offsiteStatus(state, now = Date.now()) {
   let problem = null;
   if (last.result === 'failed') problem = `The off-site copy of the backups failed at ${last.finished_utc || 'an unknown time'}: ${last.message || 'no detail'}. Run bash scripts/offsite.sh status.`;
   else if (!fresh && (success > 0 || now - since > OFFSITE_FRESH_MS)) problem = 'No off-site upload has been checked in the last 2 days (the nightly upload did not run or did not finish). Run bash scripts/offsite.sh status.';
+  else if (Number(last.read_behind) > 0) problem = `The off-site copy is sent every night, but ${Number(last.read_behind)} of its files have not been read back and checked in the last 30 days: the nightly time for it is too short. Read them now with WAREHOUSE_OFFSITE_READ_SECS=36000 bash scripts/offsite.sh run, and give the nights more time (docs/OPERATOR_INSTALL.md, "Off-site copy").`;
   return { enabled, fresh, problem };
 }
 
