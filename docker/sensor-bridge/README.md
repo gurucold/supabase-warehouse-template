@@ -22,7 +22,7 @@ GPL-3.0-or-later ([LICENSE](LICENSE)). The rest of the repository stays MIT.
    samples are about 5 minutes apart, not on the clock's 5-minute marks.
    What was last sent is kept on disk, so a restart sends nothing new until a value
    changes or a heartbeat falls due.
-3. The queue (SQLite in `/data`) is posted every `SENSOR_BRIDGE_POST_SECONDS` (60), at
+3. The queue (SQLite in `/data`) is posted as soon as something is in it, at
    most `SENSOR_BRIDGE_MAX_BATCH` (200) readings per request, oldest first. A reading
    leaves the queue only when the backend answered 200. Readings are identified by
    (sensor, `measured_at`), as in the backend, so a resend is stored once.
@@ -128,10 +128,9 @@ than 29 days are dropped from the queue, and it never holds more than 200,000. E
 | `SENSOR_INGEST_KEY` | (required) | 64 lowercase hex characters, minted with `scripts/sensor-ingest-key.sql` |
 | `SENSOR_BRIDGE_ID` | `sensor-bridge` | names this bridge in the backend's hub table |
 | `SENSOR_BRIDGE_POLL_SECONDS` | `300` | 5 to 3600 |
-| `SENSOR_BRIDGE_POST_SECONDS` | `60` | 5 to 3600 |
 | `SENSOR_BRIDGE_HEARTBEAT_SECONDS` | `300` | 60 to 86400 |
 | `SENSOR_BRIDGE_MAX_BATCH` | `200` | readings per request, 1 to 500 |
-| `SENSOR_BRIDGE_REBOOT_CRON` | (off) | reboot every hub on this schedule, five cron fields **in UTC**, minute and hour as single numbers; `30 21 * * 6` is Sunday 03:00 in India |
+| `SENSOR_BRIDGE_REBOOT_CRON` | (off) | reboot every hub on this schedule, five cron fields **in UTC**, minute and hour as single numbers; `30 21 * * 6` is Sunday 03:00 in India. It is done once, with the first poll after the planned minute; when the hub cannot be reached then, as soon as it can, up to 6 hours later |
 | `SENSOR_BRIDGE_SCAN` | the /24 of each hub address | where to look for a hub that moved to another address: comma-separated private (RFC 1918) CIDR networks of /22 or smaller, or `off`; at most 1024 addresses in all; hubs given by name or at a non-private address add nothing |
 | `SENSOR_BRIDGE_RELOCATE_SECONDS` | `600` | an OFFLINE hub asks for a sweep at most this often, 60 to 86400 |
 | `SENSOR_BRIDGE_QUEUE_PATH` | `/data/bridge.sqlite3` | queue and sent-state |

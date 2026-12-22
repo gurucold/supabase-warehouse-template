@@ -257,9 +257,9 @@ configuration changed, and `stop.sh` stops it with everything else.
    | `TAPO_USERNAME`, `TAPO_PASSWORD` | the Tapo account the hubs were set up with |
    | `SENSOR_INGEST_KEY` | the key from step 1 |
    | `SENSOR_BRIDGE_ID` | optional name shown in `sensor_hubs.bridge_id` (default `sensor-bridge`) |
-   | `SENSOR_BRIDGE_POLL_SECONDS`, `_POST_SECONDS`, `_HEARTBEAT_SECONDS`, `_MAX_BATCH`, `_LOG_LEVEL` | optional: 300, 60, 300, 200, INFO (poll and heartbeat 300: sampled every 5 minutes) |
+   | `SENSOR_BRIDGE_POLL_SECONDS`, `_HEARTBEAT_SECONDS`, `_MAX_BATCH`, `_LOG_LEVEL` | optional: 300, 300, 200, INFO (poll and heartbeat 300: sampled every 5 minutes) |
    | `SENSOR_BRIDGE_SCAN`, `SENSOR_BRIDGE_RELOCATE_SECONDS` | optional: where to look for a hub that moved to another address (private CIDR networks of /22 or smaller, or `off`; default the /24 of each hub address) and how often at most (600 seconds); see "Keep the hub addresses fixed" below |
-   | `SENSOR_BRIDGE_REBOOT_CRON` | optional five-field cron in UTC for a hub reboot, e.g. `30 21 * * 6` (Saturday 21:30 UTC, Sunday 03:00 IST); empty = never |
+   | `SENSOR_BRIDGE_REBOOT_CRON` | optional five-field cron in UTC for a hub reboot, e.g. `30 21 * * 6` (Saturday 21:30 UTC, Sunday 03:00 IST); empty = never. Done once, with the first poll after the planned minute, or up to 6 hours later when the hub cannot be reached then |
 
    Compose reads this file with variable substitution: a password that
    contains `$`, a quote, or a space followed by `#` goes in single quotes
@@ -320,7 +320,7 @@ configuration changed, and `stop.sh` stops it with everything else.
    `Sensors: hub 192.0.2.10 offline for 5 days; newest reading 5 days ago (limit 16 minutes)`, when
    no hub has reported, a hub is offline (the warning says for how long) or silent (online, but the bridge has not posted for it),
    or no reading is newer than the limit. The limit is three times the larger of `SENSOR_BRIDGE_HEARTBEAT_SECONDS` and
-   `SENSOR_BRIDGE_POLL_SECONDS` plus `SENSOR_BRIDGE_POST_SECONDS`: 16 minutes with the defaults (300, 300, 60). When
+   `SENSOR_BRIDGE_POLL_SECONDS` plus one minute: 16 minutes with the defaults (300 and 300). When
    `SENSOR_BRIDGE_HUBS` is set in `compose.env` it also warns that no `sensor-bridge` container exists (an existing container that
    is stopped or unhealthy is reported by the health check). It is a warning only and never stops a setup or upgrade. The 5-minute
    checker judges the same things and sends the alert `sensors_stale` to Slack (after two failing runs in a row, not in the first
@@ -407,7 +407,7 @@ two bridges would each send their own observation times.
 
    The doctor judges this bridge by the data alone: keep `SENSOR_BRIDGE_HUBS` empty in the installation's `compose.env` (the
    container is checked only for the profile way above, where a missing one would otherwise be a false alarm). The doctor reads
-   the limit from `compose.env`: copy a raised `SENSOR_BRIDGE_HEARTBEAT_SECONDS`, `_POLL_SECONDS` or `_POST_SECONDS` there too, or
+   the limit from `compose.env`: copy a raised `SENSOR_BRIDGE_HEARTBEAT_SECONDS` or `_POLL_SECONDS` there too, or
    accept the 16 minute limit.
 
 ## What is in a backup

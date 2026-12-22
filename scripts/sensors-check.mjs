@@ -4,14 +4,15 @@
 // start, upgrade or restore (they end with `doctor --local`). docs/SENSORS.md ("Verify that readings arrive (required)") describes it.
 
 // With the default SENSOR_BRIDGE_HEARTBEAT_SECONDS=300 every sensor gets a stored row (change or heartbeat) about every 5 minutes, and
-// each hub row is refreshed by every post. The limit is three of those intervals plus one post interval (the queue is sent every
-// SENSOR_BRIDGE_POST_SECONDS, default 60): 3 x 300 + 60 = 16 minutes with the defaults. A restart or a failed poll or two stays quiet.
-// A larger heartbeat, poll or post setting in compose.env scales it: 3 x the larger of heartbeat and poll, plus the post interval.
-const DEFAULTS = { SENSOR_BRIDGE_HEARTBEAT_SECONDS: 300, SENSOR_BRIDGE_POLL_SECONDS: 300, SENSOR_BRIDGE_POST_SECONDS: 60 };
-export const DEFAULT_SENSOR_LIMIT_S = 3 * 300 + 60;
+// each hub row is refreshed by every post. The limit is three of those intervals plus a minute for the sending:
+// 3 x 300 + 60 = 16 minutes with the defaults. A restart or a failed poll or two stays quiet.
+// A larger heartbeat or poll setting in compose.env scales it: 3 x the larger of the two, plus the minute.
+const DEFAULTS = { SENSOR_BRIDGE_HEARTBEAT_SECONDS: 300, SENSOR_BRIDGE_POLL_SECONDS: 300 };
+const SENDING_S = 60;
+export const DEFAULT_SENSOR_LIMIT_S = 3 * 300 + SENDING_S;
 export function sensorLimitSeconds(env = {}) {
   const seconds = name => { const n = Number(env[name]); return Number.isFinite(n) && n > 0 ? n : DEFAULTS[name]; };
-  return Math.max(DEFAULT_SENSOR_LIMIT_S, 3 * Math.max(seconds('SENSOR_BRIDGE_HEARTBEAT_SECONDS'), seconds('SENSOR_BRIDGE_POLL_SECONDS')) + seconds('SENSOR_BRIDGE_POST_SECONDS'));
+  return Math.max(DEFAULT_SENSOR_LIMIT_S, 3 * Math.max(seconds('SENSOR_BRIDGE_HEARTBEAT_SECONDS'), seconds('SENSOR_BRIDGE_POLL_SECONDS')) + SENDING_S);
 }
 
 // One answer from the database: each hub's online flag, the age of last_seen_at (its newest post) and of last_change_at (when the online
