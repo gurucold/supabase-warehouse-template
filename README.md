@@ -187,4 +187,5 @@ The source-demo release `v0.2.2-demo` and the 2026 pilot are summarized in
 MIT covers project code, except the optional sensor bridge in
 `docker/sensor-bridge/`, which is GPL-3.0-or-later because it uses python-kasa
 (GPL-3.0). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
-and [LICENSES](LICENSES/) for bundled upstream material.
+and [LICENSES](LICENSES/) for bundled upstream material and for what the
+published images hold.

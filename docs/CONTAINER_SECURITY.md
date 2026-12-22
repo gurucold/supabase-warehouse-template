@@ -2,8 +2,9 @@
 
 What is in force today for the images, networks, gateway, logs and database logins of an installation. It states the
 current rules and recipes only; dated history is in [CHANGELOG.md](../CHANGELOG.md). The source and licence inventory is
-in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). No image binaries are published: each operator builds the recipes
-on the installation's host.
+in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). Each release since `v0.7.0-rc.1` publishes the images built from the recipes
+below on `ghcr.io/gurucold/supabase-warehouse-template` (see "Release images"); an installation that does not use them builds the recipes on
+its own host.
 
 ## Images
 
@@ -569,8 +570,8 @@ Remove the throwaway project's `<project>-*` images afterwards.
 workflow, the ledger above; a row no valid entry covers, an expired entry or a failed scan fails the job) and only then logs in to the
 registry and pushes the images it just scanned, as `ghcr.io/gurucold/supabase-warehouse-template/<service>:<tag>`
 (`scripts/publish-images.sh`; the services that are pulled, such as `rest`, are not republished). Each image carries the labels
-`org.opencontainers.image.revision` (the commit) and `org.opencontainers.image.version` (the tag), added to the scanned image without
-changing its layers (the script checks that). A final release on the commit of its newest release candidate builds and scans nothing: it
+`org.opencontainers.image.revision` (the commit), `.version` (the tag), `.source`, `.documentation` and `.licenses` (this repository, its
+notices at the tag, and the licences in the image), added to the scanned image without changing its layers (the script checks that). A final release on the commit of its newest release candidate builds and scans nothing: it
 re-tags the candidate's images by digest, so the bytes released are the bytes that were scanned and rehearsed for the candidate
 ([RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md#image-publication)). `release-images.json`, attached to the GitHub Release, lists each image by
 digest next to the fingerprint of its recipe. A facility at that tag pulls an image by that digest when its checkout's recipe has that
@@ -618,6 +619,29 @@ and bumped by Dependabot within major 18 (a new major needs a planned dump and r
 [Major PostgreSQL upgrade](OPERATOR_INSTALL.md#major-postgresql-upgrade)). The data directory is set explicitly (`PGDATA=/var/lib/postgresql/data`, the mount of the `db` service): the official 18 image defaults elsewhere. The cluster uses the `en_US.UTF-8` collation of the image's
 glibc, so a base-image bump that changes glibc or its locale data can change index order. Check the base image's changes
 before moving the digest, and plan a reindex if the collation changed.
+
+### Licences of the published images
+
+A published image hands on other people's software, so its licences are part of the scan. `scripts/scan-images.sh` ends with
+`node scripts/image-licences.mjs check`, which reads every built image (in a throwaway container without a network) and compares it with
+the reviewed list, `docker/image-licences.json`. The release stops, before anything is pushed, when an image has no entry, when it holds a
+licence that is not on its list, a package outside the operating system whose licence asks for its source and that the list does not name,
+a package without a readable licence or without its text, or a program that no package manager installed and nobody listed.
+
+What to do then:
+
+1. Read the new licence and what it asks for. If the image may not be published with it, take the package out.
+2. Add what it asks for. A text the package does not bring goes into `licences/` of the recipe and is named in `textsOf` of the image's entry; the
+   place of its source goes into `licences/NOTICE.txt`; a program that no package manager installed goes into `parts`.
+3. Build again, then `WAREHOUSE_STATE_DIR=<the throwaway state> node scripts/image-licences.mjs renew`. It writes the list and the tables
+   in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md#published-images) with the day's date and prints what is new. Commit both.
+
+With a new version of these, one more step, which `node scripts/image-licences.mjs recipes` (no Docker) asks for:
+
+- **python-kasa:** put its source archive (`python_kasa-<version>.tar.gz`, the sdist on PyPI) into `docker/sensor-bridge/licences/source/`
+  in place of the old one, its checksum into `SHA256SUMS`, its name into `licences/NOTICE.txt`, and keep its hash in `requirements.txt`.
+- **The edge runtime or Supavisor:** `node scripts/gather-licence-texts.mjs functions` or `supavisor` (needs the internet) gathers the licences of
+  the packages linked into the program anew; the publisher's image does not name them.
 
 ### Exceptions in detail
 

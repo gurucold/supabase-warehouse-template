@@ -1,0 +1,23 @@
+The db image of supabase-warehouse-template: what is in it, under which licence, and where its source is
+
+THIS IMAGE
+  Made by https://github.com/gurucold/supabase-warehouse-template
+  from the folder docker/postgres. A published image names the commit and the release it was made from in its labels
+  org.opencontainers.image.revision and org.opencontainers.image.version:
+      docker image inspect --format '{{json .Config.Labels}}' IMAGE
+  The recipe, and all source of this project that is in the image, at that commit:
+      https://github.com/gurucold/supabase-warehouse-template/tree/COMMIT/docker/postgres
+  The page of each release has the whole repository as "Source code" as well. This project's own code is under the MIT licence.
+  The licences of everything in the image, package by package: docker/image-licences.json there.
+
+POSTGRESQL
+  PostgreSQL License: /usr/share/doc/postgresql-18/copyright. Source: https://www.postgresql.org/ftp/source/ and
+  https://github.com/postgres/postgres. The packages whose version holds "pgdg" are those of the PostgreSQL project, not Debian's; their
+  source packages are at https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/
+  Scripts that no package installed: OTHER.txt beside this file.
+
+THE DEBIAN PACKAGES
+  Licence and copyright of each: /usr/share/doc/PACKAGE/copyright, with the full texts in /usr/share/common-licenses.
+  Their list, with the source package and version of each:
+      dpkg-query -W -f '${Package} ${Version} ${source:Package} ${source:Version}\n'
+  Their complete source, in every version Debian has published: https://snapshot.debian.org/package/SOURCE-PACKAGE/SOURCE-VERSION/

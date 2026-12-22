@@ -8,6 +8,8 @@ local network; nothing goes through the Tapo cloud.
 
 **Licence.** python-kasa is GPL-3.0, so everything in this folder is
 GPL-3.0-or-later ([LICENSE](LICENSE)). The rest of the repository stays MIT.
+The published image goes with its source: this folder at the release's tag, and python-kasa's own archive in
+[licences/source](licences/source) (what is in the image, and where its source is: [licences/NOTICE.txt](licences/NOTICE.txt)).
 
 ## What it does
 

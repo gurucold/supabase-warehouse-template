@@ -1,0 +1,31 @@
+The pdf-renderer image of supabase-warehouse-template: what is in it, under which licence, and where its source is
+
+THIS IMAGE
+  Made by https://github.com/gurucold/supabase-warehouse-template
+  from the folder docker/pdf-renderer. A published image names the commit and the release it was made from in its labels
+  org.opencontainers.image.revision and org.opencontainers.image.version:
+      docker image inspect --format '{{json .Config.Labels}}' IMAGE
+  The recipe, and all source of this project that is in the image, at that commit:
+      https://github.com/gurucold/supabase-warehouse-template/tree/COMMIT/docker/pdf-renderer
+  The page of each release has the whole repository as "Source code" as well. This project's own code is under the MIT licence.
+  The licences of everything in the image, package by package: docker/image-licences.json there.
+
+CHROME HEADLESS SHELL (/opt/chs)
+  The build of Google's "Chrome for Testing", not changed. Its licence and those of the libraries in it (FFmpeg, under the LGPL-2.1,
+  among them): /opt/chs/LICENSE.headless_shell; what its makers say about it: /opt/chs/ABOUT.
+  Source: https://chromium.googlesource.com/chromium/src/+/refs/tags/VERSION, with the libraries at the commits its file DEPS names.
+  VERSION is the label pdf-renderer.chs-version of the image.
+
+NODE.JS
+  /usr/local/LICENSE. Source: https://github.com/nodejs/node, at the version `node --version` prints.
+
+THE NPM PACKAGES (/app/node_modules)
+  Each has its licence text in its folder; the ones without are in NPM.txt beside this file.
+  Their source: https://www.npmjs.com/package/NAME/v/VERSION
+  Scripts that no package installed: OTHER.txt beside this file.
+
+THE DEBIAN PACKAGES
+  Licence and copyright of each: /usr/share/doc/PACKAGE/copyright, with the full texts in /usr/share/common-licenses.
+  Their list, with the source package and version of each:
+      dpkg-query -W -f '${Package} ${Version} ${source:Package} ${source:Version}\n'
+  Their complete source, in every version Debian has published: https://snapshot.debian.org/package/SOURCE-PACKAGE/SOURCE-VERSION/

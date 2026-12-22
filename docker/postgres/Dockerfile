@@ -38,3 +38,5 @@ RUN set -eu; \
     [ "$actual" = "$expected" ] || { echo "Refused: the base image's glibc or locales differ from the recorded versions (docker/postgres/Dockerfile). Expected '$expected', found '$actual'. Collations may have changed: see the comment above this line." >&2; exit 1; }; \
     locale -a | grep -qiE '^en_US\.utf-?8$' || { echo "Refused: en_US.UTF-8 locale is missing after upgrading locales (docker/postgres/Dockerfile)." >&2; exit 1; }; \
     LC_ALL=en_US.UTF-8 locale charmap | grep -qx 'UTF-8' || { echo "Refused: en_US.UTF-8 does not resolve to UTF-8 charmap after upgrading locales (docker/postgres/Dockerfile)." >&2; exit 1; }
+# The licence texts the packages do not bring themselves, and where the source of everything is (scripts/image-licences.mjs).
+COPY licences/ /usr/share/licenses/warehouse/

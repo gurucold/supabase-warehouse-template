@@ -2,6 +2,7 @@
 # --require-hashes (Dockerfile and CI). Python 3.15 only: the hashes cover CPython 3.15 and abi3 wheels, so an install on another Python fails;
 # Dependabot's pip entry proposes updates. python-kasa is GPL-3.0, hence LICENSE here.
 # Hashes cover the CPython 3.15 and abi3 wheels of each pinned version (all platforms), as listed by PyPI.
+# A new python-kasa also needs its source archive in licences/source (docs/CONTAINER_SECURITY.md, "Licences of the published images").
 # To change a version: take its wheel hashes from https://pypi.org/pypi/<name>/<version>/json (urls[].digests.sha256).
 python-kasa==0.12.0 \
     --hash=sha256:92b0cd9eafc89a07a31e5652dd494a2eed0477fc1b0e517ba1b1a045d2cf3643 \

@@ -471,6 +471,12 @@ warning of `node scripts/doctor.mjs --local` have the same causes; the doctor na
 `docker/sensor-bridge/` is licensed **GPL-3.0-or-later**
 (`docker/sensor-bridge/LICENSE`) because it uses python-kasa (GPL-3.0). The
 rest of this repository stays MIT: the bridge is a separate program that talks
-to the backend over HTTP only. Distributing a built bridge image means offering
-its complete source under the GPL; running it on your own premises does not.
+to the backend over HTTP only. The built image is published with each release
+since `v0.7.0-rc.1`, as `ghcr.io/gurucold/supabase-warehouse-template/sensor-bridge`.
+Its complete source is in this repository at the release's tag: the bridge in
+`docker/sensor-bridge/`, python-kasa as its makers' archive of the installed
+version in `docker/sensor-bridge/licences/source/` (from the first release after
+2026-12-22; the image then holds both too, with the licences of its other
+packages: `/usr/share/licenses/warehouse/NOTICE.txt`). Whoever hands the image on
+passes that source on with it; running it on your own premises asks for nothing.
 See [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).

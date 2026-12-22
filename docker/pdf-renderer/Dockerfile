@@ -87,6 +87,9 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY package.json ./
 COPY src ./src
 
+# The licence texts the packages do not bring themselves, and where the source of everything is (scripts/image-licences.mjs).
+COPY licences/ /usr/share/licenses/warehouse/
+
 ENV NODE_ENV=production \
     HOME=/tmp/home \
     XDG_CONFIG_HOME=/tmp/xdg-config \

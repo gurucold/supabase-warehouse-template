@@ -26,6 +26,8 @@ RUN apk upgrade --no-cache \
       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-*
 WORKDIR /app
 COPY --from=patched /app /app
+# The licence texts the packages do not bring themselves, and where the source of everything is (scripts/image-licences.mjs).
+COPY licences/ /usr/share/licenses/warehouse/
 # The publisher sets VERSION (the Storage version it reports); keep it equal to stage 1's tag.
 ENV VERSION=1.98.5
 EXPOSE 5000

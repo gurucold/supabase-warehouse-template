@@ -1,0 +1,24 @@
+The supavisor image of supabase-warehouse-template: what is in it, under which licence, and where its source is
+
+THIS IMAGE
+  Made by https://github.com/gurucold/supabase-warehouse-template
+  from the folder docker/supavisor. A published image names the commit and the release it was made from in its labels
+  org.opencontainers.image.revision and org.opencontainers.image.version:
+      docker image inspect --format '{{json .Config.Labels}}' IMAGE
+  The recipe, and all source of this project that is in the image, at that commit:
+      https://github.com/gurucold/supabase-warehouse-template/tree/COMMIT/docker/supavisor
+  The page of each release has the whole repository as "Source code" as well. This project's own code is under the MIT licence.
+  The licences of everything in the image, package by package: docker/image-licences.json there.
+
+SUPAVISOR (/app)
+  Apache-2.0. The program of the image supabase/supavisor, not changed; its version is in the first line of PACKAGES.tsv beside this file.
+  Source: https://github.com/supabase/supavisor, at that version.
+  It has Erlang/OTP, Elixir and their packages in it: PACKAGES.tsv has the licence of each, PACKAGES.txt the texts. The source of a
+  package: https://hex.pm/packages/NAME/VERSION (kind hex), https://crates.io/crates/NAME/VERSION (kind crate), or the repository and
+  commit in its version.
+
+THE DEBIAN PACKAGES
+  Licence and copyright of each: /usr/share/doc/PACKAGE/copyright, with the full texts in /usr/share/common-licenses.
+  Their list, with the source package and version of each:
+      dpkg-query -W -f '${Package} ${Version} ${source:Package} ${source:Version}\n'
+  Their complete source, in every version Debian has published: https://snapshot.debian.org/package/SOURCE-PACKAGE/SOURCE-VERSION/

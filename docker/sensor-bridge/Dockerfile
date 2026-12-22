@@ -36,6 +36,12 @@ COPY tests /app/tests
 RUN chmod 0755 /usr/local/bin/sensor-bridge-entrypoint \
     && chmod -R a+rX,go-w /app
 
+# The licence texts the packages do not bring themselves, and where the source of everything is (scripts/image-licences.mjs).
+COPY licences/ /usr/share/licenses/warehouse/
+# The source of python-kasa that goes with the image is the one of the version that runs.
+RUN cd /usr/share/licenses/warehouse/source && sha256sum -c SHA256SUMS \
+    && test -f "python_kasa-$(python -c 'from importlib.metadata import version; print(version("python-kasa"))').tar.gz"
+
 WORKDIR /app
 USER 10001:10001
 VOLUME /data
