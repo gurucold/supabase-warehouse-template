@@ -1,5 +1,5 @@
 -- Migration 302 (topic "print_range_numbers_and_index", WH-744): a GRN print range compares numbers as numbers, one dispatch is found through
--- an index, and the old cancel function goes. Faults W4, L19 and S34 of the backend review.
+-- an index, and the old cancel function only refuses. Faults W4, L19 and S34 of the backend review.
 --
 --  1. get_grn_range_for_print compared gr_no as text: 9998 to 10002 found nothing, and 1200 to 1210 also printed 12000 to 12099. It now reads a
 --     number as migration 151 reads a dispatch number: <what stands in front><digits><letters>. When both ends have the same front, a GRN is in
@@ -12,8 +12,10 @@
 --     and letters the rows and their order are the same as before.
 --  3. The two indexes hold only what can be printed: not deleted, not imported.
 --  4. cancel_print_job(uuid) marked a job as cancelled while the paper came out, and nothing corrected the row. The app stops a job with the
---     function cancel-print-job since migration 151, so the old one is dropped (its entry in authorize_rpc goes in
---     migrations/definitions/00_authorize_rpc.sql).
+--     function cancel-print-job since migration 151, but the oldest app still allowed calls the old one. So it stays, reads and changes
+--     nothing and refuses everybody, with an error: that app looks at the HTTP status only and would show an answer {success: false} as
+--     "cancelled". It asks no guard, so its entry in authorize_rpc goes (migrations/definitions/00_authorize_rpc.sql). A later migration
+--     drops it when the minimum app version (app-compat.json) has passed the builds that call it.
 --
 -- Signatures, grants, limit and the shape of the answers do not change. get_invoice_range_for_print compares integers already.
 -- Run twice, the patch fails on its count check. The pg_temp helper is dropped at the end.
@@ -184,6 +186,18 @@ $m$
 
 DROP FUNCTION pg_temp.patch_function(regprocedure, text[], text[]);
 
-DROP FUNCTION IF EXISTS public.cancel_print_job(uuid);
+-- SECURITY DEFINER like every function a signed-in session may run (tests/direct_write_guard.sql).
+CREATE OR REPLACE FUNCTION public.cancel_print_job(p_print_job_id uuid) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+BEGIN
+    RAISE EXCEPTION 'This version of the app cannot cancel a print job' USING ERRCODE = '42501';
+END;
+$$;
+
+ALTER FUNCTION public.cancel_print_job(uuid) OWNER TO supabase_admin;
+REVOKE ALL ON FUNCTION public.cancel_print_job(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.cancel_print_job(uuid) TO authenticated, service_role;
 
 NOTIFY pgrst, 'reload schema';
