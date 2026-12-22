@@ -77,7 +77,10 @@ Two limits apply, both answered 400 before the render:
   pages; the limit is 120)". The renderer's memory grows with the pages of one document, not the lines, and a row whose cell wraps takes
   half as much room again. The estimate counts, for every row, the lines its longest cell needs (about 55 characters per line in the item
   column, 24 in the others; Gujarati text sets a little taller) at about 31 one-line rows to a page. It agrees with the measurements
-  below within a page or two, and is a little high for Gujarati.
+  below within a page or two, and is a little high for Gujarati. A GST invoice has narrower columns, so its lines wrap more: with CGST
+  and SGST 16 characters in the first column and 12 in the others (1,000 lines: estimated 81 pages, measured 78), with fewer tax columns
+  more. A report counts 34 in every column (2,000 rows that wrap once: estimated 95, measured 92). Reports have both limits too
+  (`functions/_shared/report-pdf.ts`), besides their own of 2,000 rows.
 
 The table's header row is repeated on every page and a row is never split across two pages (the browser's table defaults plus
 `tr{break-inside:avoid}`); `tests/golden-pdf/golden/invoice-paged`, a four-page invoice with wrapped rows, pins it.

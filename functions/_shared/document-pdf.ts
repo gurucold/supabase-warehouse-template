@@ -9,7 +9,7 @@ import { gstColumns, gstDocumentHtml, gstRows, isGstDocType } from './gst-docume
 import type { GstInvoice } from './gst-document-html.ts';
 import { publicBaseUrl } from './public-url.ts';
 import { readDocumentLines } from './document-lines.ts';
-import { estimatePages, MAX_PDF_PAGES, SOLO_PDF_PAGES } from './document-pages.ts';
+import { estimatePages, gstWidths, MAX_PDF_PAGES, SOLO_PDF_PAGES } from './document-pages.ts';
 
 type Kind = 'grn' | 'dispatch' | 'invoice' | 'stock';
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -170,7 +170,7 @@ export const documentPdf = (kind: Kind) => async (req: Request): Promise<Respons
     }
     if (details.error || !rows) throw { status: 503, message: 'Document items unavailable' };
     // The renderer's memory, not the number of lines, is the limit: a document of many wrapped rows is as heavy as a longer one of short rows.
-    const pages = estimatePages(rows);
+    const pages = gstInvoice ? estimatePages(rows, gstWidths(columns.length)) : estimatePages(rows);
     if (pages > MAX_PDF_PAGES) throw { status: 400, message: `Document is too long to print (about ${pages} pages; the limit is ${MAX_PDF_PAGES})` };
     const metadata: Record<string,unknown> = { Number: number, Date: documentDate(date), Customer: header.customer_name };
     if (kind === 'invoice') Object.assign(metadata, { 'Financial year': header.inv_fin_year, Labour: header.labour, Tax: header.tax_amount, Discount: header.discount, Total: header.total });
