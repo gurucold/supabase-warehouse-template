@@ -2291,6 +2291,20 @@ saved to `catalog.tsv`, and list the files read-only with `(cd STORAGE_DIR && fi
 `bash scripts/storage-file-check.sh --catalog catalog.tsv --files files.txt`. Run it on the source before a copy and on the target
 after. A layout that has no `public.goodsreceived` or `dispatch` tables needs the query's last two columns trimmed.
 
+### Count the photo files that nothing uses (`npm run storage:unused`)
+
+When a GRN is deleted, the phone removes its photo files. If the phone is offline at that moment, the files stay in the store and in every backup.
+This command counts such files and their size. It only reads: nothing is deleted, moved or changed, and it prints numbers only.
+
+```bash
+export WAREHOUSE_STATE_DIR=/absolute/path/to/this/warehouse
+npm run storage:unused
+```
+
+It counts the photo files that no GRN, no dispatch and no held item names, and says how many of them belonged to a deleted paper, how many were
+taken off a paper that is still there, and how many were sent more than 30 days ago. Files sent in the last 24 hours and files that only a stored
+link names are shown apart. The size is the one in the catalog. Exit status 2 means it could not read (never a count of none).
+
 ### Content types of stored files (`npm run storage:retag`)
 
 The Storage service reads each stored file's content type and cache control from extended attributes of the file. A file
