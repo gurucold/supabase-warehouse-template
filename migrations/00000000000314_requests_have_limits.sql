@@ -11,11 +11,12 @@
 --     wider range is no more work for them than none.)
 --  2. S7, rows: fourteen lists gave as many rows as they were asked for. They give at most 5,000 now; NULL, which meant "all", is the same
 --     5,000 (the largest number the app or a report asks for is 2,001). get_all_dispatch_items answers a number over its own 1,000 with
---     20 rows, as before; there only NULL was open.
+--     20 rows, as before; there only NULL was open. Two more had a limit of their own that NULL passed: get_customer_dispatch_list gives NULL
+--     its own most, 100, and get_dispatch_autocomplete its usual 10, as for every other number it does not take.
 --  3. S25: submit_connection_notes stores at most 2,000 notes of one login in 24 hours. Further ones are answered as done, so the phone drops
---     them, and are not stored.
---  4. S8: warehouse_security.pdfs_made holds one row per PDF a login asked for, for the limit over the last 60 minutes. The numbers, 60 for a
---     customer account and 300 for everybody else, stand in functions/_shared/pdf-limit.ts and nowhere else.
+--     them, and are not stored. The calls of one login are counted one after the other, so several at the same moment cannot pass it together.
+--  4. S8: warehouse_security.pdfs_made holds one row per PDF a login asked for, for the limit over the last 60 minutes. The numbers, 300 for
+--     an administrator, supervisor or staff member and 60 for everybody else, stand in functions/_shared/pdf-limit.ts and nowhere else.
 --     public.operator_pdf_take(user, limit) writes the row before the work starts and answers its id, or null when the limit is reached;
 --     public.operator_pdf_give_back(id) removes it again when no PDF came of it. Both are for the server's own functions (service_role): a
 --     login that could call them could clear its own count.
@@ -107,7 +108,29 @@ $t$, r.parameter)) FROM (VALUES
   ('get_item_storage_prices', 'p_limit'), ('get_item_wise_stock_list', 'p_limit'), ('get_order_change_log', 'p_limit'),
   ('get_recent_dispatched_orders', 'p_limit'), ('get_vehicle_suggestions', 'p_limit'), ('search_customers', 'p_limit')) r(name, parameter);
 
+-- These two check the number themselves, but NULL passed the check (a comparison with NULL is not true).
+SELECT pg_temp.patch_function('public.get_customer_dispatch_list(uuid,integer,integer,boolean)'::regprocedure, ARRAY[
+$m$  IF p_limit < 1 OR p_limit > 100 OR p_offset < 0 THEN
+$m$
+], ARRAY[
+$m$  -- WH-752 (migration 314): no number is the most this list gives, never all of it.
+  p_limit := COALESCE(p_limit, 100);
+  p_offset := COALESCE(p_offset, 0);
+  IF p_limit < 1 OR p_limit > 100 OR p_offset < 0 THEN
+$m$
+]);
+SELECT pg_temp.patch_function('public.get_dispatch_autocomplete(text,integer)'::regprocedure, ARRAY[
+$m$      IF p_limit < 1 OR p_limit > 50 THEN
+$m$
+], ARRAY[
+$m$      IF p_limit IS NULL OR p_limit < 1 OR p_limit > 50 THEN  -- NULL: WH-752 (migration 314)
+$m$
+]);
+
 -- ===== 3. the connection notes =====
+-- The count below reads one login's notes of a day; the primary key would read all 90 days of them.
+CREATE INDEX connection_gap_notes_user_idx ON warehouse_security.connection_gap_notes (user_id, received_at);
+
 SELECT pg_temp.patch_function('public.submit_connection_notes(jsonb)'::regprocedure, ARRAY[
 $m$  v_done jsonb := '[]'::jsonb;
 $m$,
@@ -121,6 +144,8 @@ $m$  v_done jsonb := '[]'::jsonb;
   v_left bigint;
 $m$,
 $m$  -- WH-752 (migration 314): 2,000 notes of one login in 24 hours. Past that a note is answered as done, so the phone drops it, and not stored.
+  -- One call of a login after the other, so that several at the same moment cannot pass the limit together.
+  PERFORM pg_advisory_xact_lock(hashtextextended('connection_gap_notes:' || v_user::text, 0));
   SELECT 2000 - count(*) INTO v_left
     FROM warehouse_security.connection_gap_notes c
    WHERE c.user_id = v_user AND c.received_at > v_now - interval '24 hours';

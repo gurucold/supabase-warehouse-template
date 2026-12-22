@@ -326,7 +326,8 @@ Test: `tests/packaging_rule_142.sql`.
   `get_customer_dispatch_items`, `get_customer_items_for_order_selection`, `search_customer_items_for_order`, `get_invoiceable_grns`,
   `get_items`, `search_items_autocomplete`, `get_item_storage_prices`, `get_item_wise_stock_list`, `get_order_change_log`,
   `get_recent_dispatched_orders`, `get_vehicle_suggestions` and `search_customers` gave as many rows as were asked for; the answer's `limit`
-  is the value used. `get_customer_activity_detail`, `get_all_customer_activity_summary`, `get_all_grn_activity`,
+  is the value used. `get_customer_dispatch_list` (100) and `get_dispatch_autocomplete` (50) keep their own lower limits; an empty `p_limit`
+  is 100 in the first and 10 in the second. `get_customer_activity_detail`, `get_all_customer_activity_summary`, `get_all_grn_activity`,
   `get_all_dispatch_activity`, `get_customer_grn_activity`, `get_customer_dispatch_activity`, `get_customer_invoice_summary` and
   `get_operations_dashboard` answer `{success:false, error, error_code:'INVALID_INPUT'}` for a range that is empty, runs backwards or is
   longer than 50 years. `submit_connection_notes` stores at most 2,000 notes of one login in 24 hours and answers further ones as done.

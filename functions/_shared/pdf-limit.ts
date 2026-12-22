@@ -7,7 +7,10 @@ import type { UserProfile } from './auth-helpers.ts';
 import { securityHeaders } from './security-headers.ts';
 
 /** PDFs of one login in the last 60 minutes. The two numbers stand here and nowhere else: the database is told the one that applies. */
-export const PDFS_AN_HOUR = { customer: 60, everybodyElse: 300 };
+export const PDFS_AN_HOUR = { warehouse: 300, everybodyElse: 60 };
+
+// Who gets the higher number. Any other role, one this server does not know included, gets the lower.
+const WAREHOUSE_ROLES = ['admin', 'supervisor', 'staff'];
 
 type Handler = (req: Request) => Promise<Response>;
 
@@ -15,7 +18,7 @@ type Handler = (req: Request) => Promise<Response>;
 async function takePdf(profile: UserProfile): Promise<() => Promise<void>> {
   // The server key: a login that could call the two functions itself could clear its own count.
   const counter = restClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { timeoutMs: 15000 });
-  const limit = profile.role === 'customer' ? PDFS_AN_HOUR.customer : PDFS_AN_HOUR.everybodyElse;
+  const limit = WAREHOUSE_ROLES.includes(profile.role) ? PDFS_AN_HOUR.warehouse : PDFS_AN_HOUR.everybodyElse;
   const taken = await counter.rpc('operator_pdf_take', { p_user_id: profile.auth_user_id, p_limit: limit });
   if (taken.error || taken.data?.success !== true) throw { status: 503, message: 'PDF count unavailable' };
   const id = taken.data.data?.id;
