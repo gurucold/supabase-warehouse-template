@@ -325,10 +325,12 @@ The server logs every change a phone's copy needs (`warehouse_sync.change_log`, 
 ENABLE ALWAYS: they also fire under `session_replication_role = replica`). Nothing may switch the user triggers of those tables off or
 on wholesale. The app uses these RPCs only when `capabilities.sync` is true in `get-public-config` (off by default; `scripts/set-capability.mjs
 sync on`) and it knows the answer's `format`; otherwise, or against a server without them (PGRST202), it works as before. The format
-is 4 since migration "replaced entries list and feed" (WH-303); it was 3 from migrations "sync orders" to "sync GST details" (WH-328, WH-348; the last of them sets it); a copy of an earlier format answers `reload_all` `FORMAT_CHANGED`. Format 2 was set by "sync GRN invoice state and lot emptied time" (WH-299).
+is 8 since migration 243 "sync scope GRN and stock only" (WH-381); a copy of an earlier format answers `reload_all` `FORMAT_CHANGED`. Before: 2 by "sync GRN invoice state and lot emptied time" (WH-299), 3 by "sync GST details" (WH-328, WH-348), 4 by "replaced entries list and feed" (WH-303), 5 by "sync held items" (WH-304), 6 by "sync money marks" (migration 238), 7 by "customer account copy" (migration 239).
 
-- **Positions** are decimal strings of 64-bit transaction ids; the phone stores and returns them, never computes with them. The copy key
-  (`copy`) is opaque: `<format>.<log id>.<access>`.
+- **Positions** are decimal strings of 64-bit transaction ids; the phone stores and returns them, never computes with them. A position may
+  also lie inside one transaction (migration 300, WH-737): 19 digits, 10^18 + transaction id × 1000 + the next part, always with
+  `more: true`. Both kinds are at most 20 digits, and every RPC that takes a position takes both. The copy key (`copy`) is opaque:
+  `<format>.<log id>.<access>`.
 - **`get_sync_start()`** → `{success, format, copy, position, as_of, page_limit: 2000, entities[]}`. The position is fixed before page one.
   Entities by role: administrators and supervisors `customers, items, settings, goodsreceived, goodsreceived_trl, grn_images, dispatch,
   dispatch_trl, dispatch_images, invoice, invoice_trl, orders, order_items, payments, grn_rates, item_storage_prices, standard_rate_tiers,
@@ -367,7 +369,11 @@ is 4 since migration "replaced entries list and feed" (WH-303); it was 3 from mi
   photos; an invoice its lines. **Atomic GRN closure (WH-418):** whenever a page includes any change for a GRN (including via `grn_images`, `grn_rates`, `grn_replacements`, `grn_lock`, or `lot_rate`), the server closes over all committed GRN-family changes (`goodsreceived`, `goodsreceived_trl`, `grn_images`, `grn_rates`, `grn_lock`, `grn_replacements`, filtered by role) visible in the call's snapshot at or after the page's end position without advancing `position` or `as_of` past the safe mark and without emitting premature `money` marks. When `p_after_reload` is `true` (used immediately after a first load or entity reload) and the page reaches the safe mark (`more: false`, empty `reload`), the server closes over all committed GRN-family changes visible at or after `position` in the same way so a GRN modified mid-load is reconciled before the copy opens. A row the caller may no longer read arrives as a delete (a GRN moved to another customer, a customer
   account's soft-deleted document). The phone applies a `delete` of `goodsreceived` to its lots, photos and `grn_lock`, of `dispatch` to
   its lines and photos, of `invoice` to its lines. A transaction larger than a page answers `reload: [entities]` (reload them with
-  `get_sync_page`, then carry on from `position`; a reload of `invoice` also means every money figure is out of date). A change of the
+  `get_sync_page`, then carry on from `position`; a reload of `invoice` also means every money figure is out of date). **A changed item rate**
+  (migration 300, WH-737) brings only the lots whose rate it can still move (on no live invoice, no rate of their own GRN that applies), and
+  never orders a reload of `goodsreceived_trl`: when they are more than a page, what else the transaction changed goes first, then the lots in
+  parts, each answer with a `position` inside the transaction. A rate changed again before the safe mark brings its lots once, with the last
+  change. A change of the
   charging rule's `invoice_as_goods_leave` answers `reload: ["grn_lock"]` to administrators, supervisors and staff. `reload_all:
   {reason}` means erase the copy and load again; `position` is then not stored. Reasons: `FORMAT_CHANGED`, `RESTORED`, `BULK_IMPORT`,
   `TRUNCATED`, `RESET`, `LOG_PURGED` (the log is kept 120 days, retention key `sync_change_log`), `ACCESS_CHANGED` (role, profile or a
@@ -1673,7 +1679,9 @@ equal to the stored value is applied and writes nothing. The checks and the writ
 top), plus `GRN_NOT_FOUND`, `IMPORTED_READ_ONLY`, `LOT_NOT_FOUND` (also a change to a line deleted meanwhile), `GRN_CUSTOMER_LOCKED` and
 `GRN_PRICING_MODE_LOCKED`. All or nothing: a refusal is the first refused change's (order header, lots, linesAdded, linesRemoved) with
 `refused: [{path, code}]` for every refused change (`path` `header.<field>`, `lots.<lotId>.<field>`, `linesAdded.<clientLineId>`,
-`linesRemoved.<lotId>`). Answer: `{success, grn_id, gr_no, updated_at, applied: {header: [field], lots: {id: [field]}}, lines_added:
+`linesRemoved.<lotId>`). Only the first 10 changes are tried alone (migration 301, WH-737): every change after the tenth is listed with the
+whole edit's code, or left out when the edit was refused before the write (for example a locked customer); the trial behind
+`get_held_item` tries none. Answer: `{success, grn_id, gr_no, updated_at, applied: {header: [field], lots: {id: [field]}}, lines_added:
 [{client_line_id, id}], lines_removed: [id], replaced: [entry], order_effects}`; a write moves the GRN's `updated_at`/`updated_by`. A
 stored value that differs from both `from` and `to` is recorded as a replaced entry (`kind` `field`; none when the caller set it
 themselves); when the send adds a line and someone else added one after `loadedAt`, one `line_added` entry per such line and per line of
