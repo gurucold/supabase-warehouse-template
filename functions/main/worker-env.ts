@@ -17,9 +17,9 @@ const documentLetterhead = [...documentPdf, 'LETTERHEAD_DATA_URI'];
 export const workerEnvNames: Record<string, readonly string[]> = {
   'hello': [],
   // INSTANCE_MANIFEST_JSON, RELEASE_JSON and APP_COMPAT_JSON are not in the container environment: the router
-  // reads the files and passes their text.
+  // reads the files and passes their text. REGISTER_PHOTO_READY is the router's yes or no (never the key).
   'get-public-config': ['APP_ENV', 'AUTH_MODE', 'SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_PUBLIC_URL', 'INSTANCE_MANIFEST_JSON',
-    'RELEASE_JSON', 'APP_COMPAT_JSON',
+    'RELEASE_JSON', 'APP_COMPAT_JSON', 'REGISTER_PHOTO_READY',
     'CENTRAL_ISSUER', 'CENTRAL_JWKS_URL', 'CENTRAL_JWKS_FILE', 'CENTRAL_LOCAL_CODE', 'SUPABASE_REST_URL', ...storageApi],
   'operator-otp': ['APP_ENV', 'AUTH_MODE', 'INGRESS', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_REST_URL'],
   // WH-146: a local-only facility signs in with pairing codes; only these two functions know INGRESS. app-download reads the APK from the public directory.
@@ -51,6 +51,8 @@ export const workerEnvNames: Record<string, readonly string[]> = {
   // The accountant pack (WH-158, migration 204): the caller's token and the anon key for get_accountant_pack; the zip is the answer,
   // so no storage, renderer or letterhead.
   'generate-accountant-pack': [...signedIn, 'SUPABASE_ANON_KEY'],
+  // Reading a register page (WH-706): the only worker that receives the facility's Anthropic key. The database is read with the caller's token.
+  'read-grn-page': [...signedIn, 'ANTHROPIC_API_KEY'],
   // The print functions: the signed-in set, and where the bytes go (functions/_shared/print-config.ts). PRINTBRIDGE_TOKEN is the
   // bridge's shared secret; it reaches only these workers. The three preprinted functions also use the REST client (storageApi).
   'get-printer-status': [...signedIn, ...printing],

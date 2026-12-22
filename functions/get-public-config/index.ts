@@ -28,8 +28,8 @@ async function readInstanceManifest(origin: string): Promise<InstanceManifest> {
     throw new Error('Invalid instance manifest');
   }
   // An instance.json written before the payments or the sync capability (WH-297) has no such key: it is off, the default of a new
-  // installation.
-  manifest.capabilities = { payments: false, sync: false, ...manifest.capabilities };
+  // installation. Reading a register page (WH-706) is offered only when the server also has its key: the router says so.
+  manifest.capabilities = { payments: false, sync: false, ...manifest.capabilities, registerPhoto: Deno.env.get('REGISTER_PHOTO_READY') === 'true' };
   return manifest;
 }
 

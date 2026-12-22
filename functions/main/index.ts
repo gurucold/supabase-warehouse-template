@@ -17,7 +17,9 @@ const allowed = new Set([...publicFunctions, ...serviceFunctions, 'get-config', 
   'generate-grn-pdf', 'generate-dispatch-pdf', 'generate-invoice-pdf', 'generate-customer-stock-pdf', 'generate-report-pdf',
   'generate-statement-pdf', 'generate-temperature-report-pdf',
   // The accountant pack (WH-158): a zip answered in the body, nothing uploaded.
-  'generate-accountant-pack']);
+  'generate-accountant-pack',
+  // A photographed page of the GRN register, read by Claude (WH-706). Off unless the capability is on and the server has a key.
+  'read-grn-page']);
 
 // The four document PDFs print the optional letterhead image (setup.sh --letterhead-file); the report PDFs do not.
 // The temperature report (WH-157) prints it too.
@@ -58,6 +60,27 @@ async function printingEnabled(): Promise<boolean> {
   }
 }
 
+// The limits of read-grn-page's worker. They hold for the worker, not for one request: the runtime gives new requests to the same worker
+// for the first half of its life, and stops it at the end with whatever is still running. A page is read for up to 55 seconds
+// (read-grn-page, TIME_LIMIT_MS), so that worker lives more than twice as long; and names are compared with the whole customer and item
+// lists, which for a few pages in a row needs more computing time than the runtime's own default.
+const pageReader = { workerTimeoutMs: 120000, cpuTimeSoftLimitMs: 10000, cpuTimeHardLimitMs: 20000 };
+
+// Reading a register page needs both: capabilities.registerPhoto of the instance manifest and the facility's own Anthropic key. The app
+// is told only that both are there (get-public-config), the key itself goes to read-grn-page's worker alone.
+async function registerPhotoReady(): Promise<boolean> {
+  if (!Deno.env.get('ANTHROPIC_API_KEY')?.trim()) return false;
+  try {
+    const path = Deno.env.get('INSTANCE_MANIFEST_PATH');
+    if (!path) return false;
+    const manifest = JSON.parse(await Deno.readTextFile(path));
+    return manifest?.capabilities?.registerPhoto === true;
+  } catch {
+    console.error('main: the instance manifest could not be read for the register photo check');
+    return false;
+  }
+}
+
 Deno.serve(async (req: Request) => {
   const name = new URL(req.url).pathname.split('/')[1];
   if (!allowed.has(name)) return new Response('Function not found', { status: 404, headers: securityHeaders });
@@ -75,12 +98,17 @@ Deno.serve(async (req: Request) => {
       return new Response(JSON.stringify({ success: false, code: 'SENSORS_OFF', error: 'Sensors are not set up for this facility' }),
         { status: 503, headers: { ...securityHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
     }
+    if (name === 'read-grn-page' && !(await registerPhotoReady())) {
+      return new Response(JSON.stringify({ success: false, code: 'REGISTER_PHOTO_OFF', error: 'Reading a register page is not set up for this facility' }),
+        { status: 503, headers: { ...securityHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+    }
     // A worker receives only the variables listed for it in worker-env.ts.
     const extra: Record<string, string> = {};
     if (name === 'get-public-config') {
       const path = Deno.env.get('INSTANCE_MANIFEST_PATH');
       if (!path) throw new Error('Instance manifest path missing');
       extra.INSTANCE_MANIFEST_JSON = await Deno.readTextFile(path);
+      extra.REGISTER_PHOTO_READY = String(await registerPhotoReady());
     }
     // release.json and app-compat.json (setup.sh, scripts/release-info.mjs) from the public directory. A file that cannot be read is
     // left out: get-public-config then answers a null release, and 503 without app-compat.json (functions/_shared/release-info.ts).
@@ -117,6 +145,7 @@ Deno.serve(async (req: Request) => {
       workerTimeoutMs: 60000,
       noModuleCache: false,
       envVars: workerEnv(name, Deno.env.toObject(), extra),
+      ...(name === 'read-grn-page' ? pageReader : {}),
     });
     return await worker.fetch(req);
   } catch (error) {

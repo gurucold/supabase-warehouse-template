@@ -390,6 +390,9 @@ services:
       PRINTER_NAME: ${PRINTER_NAME:-LQ1310_RAW}
       PRINTBRIDGE_URL: ${PRINTBRIDGE_URL:-}
       PRINTBRIDGE_TOKEN: ${PRINTBRIDGE_TOKEN:-}
+      # The facility's own key for the Claude API (docs/OPERATOR_INSTALL.md, "Reading GRN register pages from a photo"); empty = off. Only
+      # read-grn-page's worker receives it (functions/main/worker-env.ts). ":-" so a state from before this line still renders.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       # release.json and app-compat.json, which setup.sh writes there (get-public-config, get-config).
       PUBLIC_DIR: /etc/warehouse/public
       # WH-146: local-only (no SMS or association sign-in; pairing codes; the app download page). ":-" so a state from before this line still renders.
