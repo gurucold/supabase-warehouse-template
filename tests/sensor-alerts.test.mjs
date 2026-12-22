@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, statSync, openSync, writeSync, fsyncSync, closeSync, renameSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as W from '../scripts/watch.mjs';
@@ -599,4 +598,306 @@ test('WH-713: docs/MONITORING.md documents sensor checks during the nightly run 
   assert.match(doc, /An excursion nobody was told of\./);
   assert.match(doc, /At most 20 go into one message/);
   assert.match(doc, /more than 31 days ago/);
+});
+
+// ---- WH-713 rework 1 + WH-724 + WH-770 regression tests ----
+
+test('WH-713r1: readingsFeed returns held=false when owner file missing, marker missing, PID dead, wrong boot_id, or service crashes post-backup', () => {
+  const bootId = '11111111-2222-3333-4444-555555555555';
+  const otherBootId = '99999999-8888-7777-6666-555555555555';
+  const tOld = new Date(NOW - 3600000).toISOString();
+  const makeCase = ({ hasMarker = true, hasOwner = true, ownerBoot = bootId, pidAlive = true, passHolds = true, containers = [] } = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), 'warehouse-feed-r1-'));
+    const state = join(dir, 'state');
+    const proc = join(dir, 'proc');
+    mkdirSync(join(state, 'config'), { recursive: true });
+    mkdirSync(join(proc, 'sys/kernel/random'), { recursive: true });
+    writeFileSync(join(proc, 'sys/kernel/random/boot_id'), `${bootId}\n`);
+    if (hasMarker) writeFileSync(join(state, 'config/maintenance'), 'backup\n');
+    if (hasOwner) writeFileSync(join(state, 'config/maintenance-owner'), `backup 4242 2026-11-07T09:50:00Z ${ownerBoot}\n`);
+    if (pidAlive) {
+      mkdirSync(join(proc, '4242'), { recursive: true });
+      writeFileSync(join(proc, '4242/cmdline'), 'bash\0/opt/warehouse/scripts/backup.sh\0');
+    }
+    const deps = {
+      state, root: dir, proc, env: {}, now: () => NOW,
+      readText: path => { try { return readFileSync(path, 'utf8'); } catch { return null; } },
+      run: () => ({ status: 0, stdout: '', stderr: '' }),
+    };
+    const ctx = W.makeContext(deps, W.freshState(NOW));
+    ctx.passHolds = passHolds;
+    ctx.containers = () => containers;
+    return { ctx, clean: () => rmSync(dir, { recursive: true, force: true }) };
+  };
+  const stoppedGateway = [{ service: 'gateway', status: 'exited', restartCount: 0, startedAt: tOld }, { service: 'db', status: 'running', restartCount: 0, startedAt: tOld }];
+
+  // (a) absent config/maintenance-owner
+  const noOwner = makeCase({ hasMarker: true, hasOwner: false, pidAlive: true, containers: stoppedGateway });
+  try { assert.equal(W.readingsFeed(noOwner.ctx).held, false, 'absent maintenance-owner must not hold'); } finally { noOwner.clean(); }
+
+  // (b) absent config/maintenance marker
+  const noMarker = makeCase({ hasMarker: false, hasOwner: true, pidAlive: true, containers: stoppedGateway });
+  try { assert.equal(W.readingsFeed(noMarker.ctx).held, false, 'absent maintenance marker must not hold'); } finally { noMarker.clean(); }
+
+  // (c) dead backup PID
+  const deadPid = makeCase({ hasMarker: true, hasOwner: true, pidAlive: false, containers: stoppedGateway });
+  try { assert.equal(W.readingsFeed(deadPid.ctx).held, false, 'dead backup PID must not hold'); } finally { deadPid.clean(); }
+
+  // (d) owner from another boot_id
+  const wrongBoot = makeCase({ hasMarker: true, hasOwner: true, ownerBoot: otherBootId, pidAlive: true, containers: stoppedGateway });
+  try { assert.equal(W.readingsFeed(wrongBoot.ctx).held, false, 'foreign boot_id must not hold'); } finally { wrongBoot.clean(); }
+
+  // (e) service crashing later during verify-restore / post-backup (passHolds=true, no maintenance/owner, gateway down)
+  const postBackupCrash = makeCase({ hasMarker: false, hasOwner: false, pidAlive: false, passHolds: true, containers: stoppedGateway });
+  try { assert.equal(W.readingsFeed(postBackupCrash.ctx).held, false, 'post-backup service crash must not hold'); } finally { postBackupCrash.clean(); }
+});
+
+test('WH-713r1: pins exact Design wording for warm and cold ended excursions under [CLEARED]', () => {
+  const fromIso = '2026-12-22T21:10:00Z';
+  const toIso = '2026-12-22T21:50:00Z';
+  const nowMs = Date.parse('2026-12-22T22:15:00Z');
+  const sensor = (kind, worst, limit, beyond) => ({
+    id: 's1', name: 'X', location: 'Room', active: true,
+    stretches: [{
+      kind, from: fromIso, to: toIso, worst, limit, beyond, alert: null,
+      last_out: '2026-12-22T21:49:00Z', inside_to: '2026-12-22T22:10:00Z',
+    }],
+  });
+
+  const [warm] = endedExcursions({ sensors: [sensor('too_warm', 9.5, 8, 1.5)], nowMs, since: Date.parse('2026-12-22T20:00:00Z'), outMinutes: 15 });
+  assert.equal(warm.ended[0].summary, 'Past temperature alarm: X (Room) reached 9.5 C, above its highest limit 8 C');
+  assert.equal(warm.ended[0].detail, 'Outside its limits from 2026-12-22 21:10 UTC to 2026-12-22 21:50 UTC. No alert could be sent at the time.');
+
+  const [cold] = endedExcursions({ sensors: [sensor('too_cold', 0.5, 2, 1.5)], nowMs, since: Date.parse('2026-12-22T20:00:00Z'), outMinutes: 15 });
+  assert.equal(cold.ended[0].summary, 'Past temperature alarm: X (Room) reached 0.5 C, below its lowest limit 2 C');
+  assert.equal(cold.ended[0].detail, 'Outside its limits from 2026-12-22 21:10 UTC to 2026-12-22 21:50 UTC. No alert could be sent at the time.');
+
+  const msg = W.formatAlerts({ start: [], repeat: [], clear: [], ended: [...warm.ended, ...cold.ended] }, 'Test Cold Store', {}, [], 'sensors');
+  assert.equal(msg.sections.length, 1);
+  assert.equal(msg.sections[0].heading, 'CLEARED');
+  assert.equal(
+    msg.sections[0].lines[0],
+    '- Past temperature alarm: X (Room) reached 9.5 C, above its highest limit 8 C: Outside its limits from 2026-12-22 21:10 UTC to 2026-12-22 21:50 UTC. No alert could be sent at the time.',
+  );
+  assert.equal(
+    msg.sections[0].lines[1],
+    '- Past temperature alarm: X (Room) reached 0.5 C, below its lowest limit 2 C: Outside its limits from 2026-12-22 21:10 UTC to 2026-12-22 21:50 UTC. No alert could be sent at the time.',
+  );
+});
+
+test('WH-713r1: normalizeState validates sensorsEnded.posting', () => {
+  const valid = { since: NOW - 3600000, through: { s1: NOW - 1800000 }, named: {}, posting: { s1: { by: 'run-1', at: NOW - 1000 } } };
+  assert.deepEqual(W.normalizeState({ sensorsEnded: valid }, NOW, () => {}).sensorsEnded, valid);
+
+  // posting omitted is also valid (older state file)
+  const noPosting = { since: NOW - 3600000, through: { s1: NOW - 1800000 }, named: {} };
+  assert.deepEqual(W.normalizeState({ sensorsEnded: noPosting }, NOW, () => {}).sensorsEnded, noPosting);
+
+  for (const badPosting of [
+    'nope',
+    [],
+    { s1: 'not-an-object' },
+    { s1: { by: 123, at: NOW } },
+    { s1: { by: 'run-1', at: 'not-a-number' } },
+    { s1: { by: 'run-1', at: NaN } },
+  ]) {
+    const logs = [];
+    const out = W.normalizeState({ sensorsEnded: { ...noPosting, posting: badPosting } }, NOW, msg => logs.push(msg));
+    assert.equal(out.sensorsEnded, null, JSON.stringify(badPosting));
+    assert.ok(logs.some(m => m.includes('sensorsEnded')), JSON.stringify(badPosting));
+  }
+});
+
+test('WH-770 + WH-713r1 + WH-724: operator-lock early exit, normal end, overlap in both orders, stale posting hold, and failing pre-send save', async () => {
+  const sensorId = '11111111-1111-4111-8111-111111111111';
+  const iso = min => new Date(NOW + min * 60000).toISOString();
+  const makeWorld = ({ stretches = [], initialState = null, slackFn = async () => 200, fsApi = undefined, lockHeld = false, onLockRead = null } = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), 'warehouse-wh770-'));
+    const state = join(dir, 'state');
+    const proc = join(dir, 'proc');
+    mkdirSync(join(state, 'public'), { recursive: true });
+    mkdirSync(join(state, 'config'), { recursive: true });
+    mkdirSync(proc, { recursive: true });
+    writeFileSync(join(state, 'public/instance.json'), JSON.stringify({ capabilities: { sensors: true, printing: false, payments: false } }));
+    writeFileSync(join(state, 'config/compose.env'), 'GATEWAY_HTTP_PORT=18000\nSENSOR_BRIDGE_HUBS=h1\n');
+    writeFileSync(join(state, 'config/slack-webhook-url'), 'https://hooks.slack.com/services/T00000000/B00000000/TESTTOKEN\n', { mode: 0o600 });
+    if (lockHeld) {
+      const lockFile = join(state, 'config/operator.lock');
+      writeFileSync(lockFile, '');
+      const ino = statSync(lockFile).ino;
+      writeFileSync(join(proc, 'locks'), `1: FLOCK ADVISORY WRITE 1234 fd:01:${ino} 0 EOF\n`);
+    }
+    if (initialState) writeFileSync(join(state, 'config/watch-state.json'), JSON.stringify(initialState));
+    const posted = [];
+    const readState = () => JSON.parse(readFileSync(join(state, 'config/watch-state.json'), 'utf8'));
+    const writeState = data => writeFileSync(join(state, 'config/watch-state.json'), JSON.stringify(data));
+    let lockReadFired = false;
+    const deps = {
+      state, root: dir, proc, env: {}, now: () => NOW, fsApi,
+      readText: path => {
+        if (onLockRead && !lockReadFired && path === join(proc, 'locks')) {
+          lockReadFired = true;
+          onLockRead({ readState, writeState });
+        }
+        try { return readFileSync(path, 'utf8'); } catch { return null; }
+      },
+      post: async (_url, text) => {
+        const status = await slackFn(text);
+        if (status >= 200 && status < 300) posted.push(text);
+        return status;
+      },
+      run: (cmd, args, opts) => {
+        const line = `${cmd} ${args.join(' ')}`;
+        if (line.includes('pg_isready')) return { status: 0, stdout: '', stderr: '' };
+        if (line.includes('refresh_sensor_stretches')) return { status: 0, stdout: '', stderr: '' };
+        if (line.includes('recorded_through')) return { status: 0, stdout: `${NOW - 3600000}\n`, stderr: '' };
+        if ((opts?.input ?? '').includes('sensor_stretches')) {
+          return { status: 0, stdout: JSON.stringify({ now: iso(0), sensors: [{ id: sensorId, name: 'Chamber 2', location: 'Room 2', active: true, stretches }] }), stderr: '' };
+        }
+        return { status: 0, stdout: '[]', stderr: '' };
+      },
+    };
+    return { deps, posted, readState, writeState, state, clean: () => rmSync(dir, { recursive: true, force: true }) };
+  };
+
+  const one = [{ kind: 'too_warm', from: iso(-60), to: iso(-40), worst: 12, limit: 8, beyond: 4, alert: null, last_out: iso(-41), inside_to: iso(-10) }];
+  const base = { ...W.freshState(NOW), lastHeartbeat: NOW, sensorsEnded: { since: NOW - 3000 * 60000, through: { [sensorId]: 1000 }, named: {}, posting: {} } };
+  const newerDisk = { since: NOW - 3000 * 60000, through: { [sensorId]: 9999 }, named: {}, posting: { [sensorId]: { by: 'other-run', at: NOW - 1000 } } };
+
+  // 1a. WH-770: non-passHolds operator-lock early exit preserves disk sensorsEnded (newer through + active posting)
+  const wEarlyNewer = makeWorld({
+    initialState: base,
+    lockHeld: true,
+    onLockRead: ({ readState, writeState }) => {
+      // Simulate another run advancing disk state after this run loaded `base`
+      writeState({ ...readState(), sensorsEnded: newerDisk });
+    },
+  });
+  try {
+    const out = await W.runOnce(wEarlyNewer.deps, { checks: [['noop', () => []]], heal: false });
+    assert.equal(out.skipped, 'operator lock is held');
+    assert.deepEqual(wEarlyNewer.readState().sensorsEnded, newerDisk);
+  } finally { wEarlyNewer.clean(); }
+
+  // 1b. WH-770: non-passHolds operator-lock early exit when saving run started with sensorsEnded === null preserves disk record
+  const wEarlyNull = makeWorld({
+    initialState: { ...W.freshState(NOW), lastHeartbeat: NOW, sensorsEnded: null },
+    lockHeld: true,
+    onLockRead: ({ readState, writeState }) => {
+      writeState({ ...readState(), sensorsEnded: newerDisk });
+    },
+  });
+  try {
+    const out = await W.runOnce(wEarlyNull.deps, { checks: [['noop', () => []]], heal: false });
+    assert.equal(out.skipped, 'operator lock is held');
+    assert.deepEqual(wEarlyNull.readState().sensorsEnded, newerDisk);
+  } finally { wEarlyNull.clean(); }
+
+  // 1c. WH-770: normal end when saving run started with sensorsEnded === null preserves disk record
+  const wEndNull = makeWorld({ initialState: { ...W.freshState(NOW), lastHeartbeat: NOW, sensorsEnded: null } });
+  try {
+    await W.runOnce(wEndNull.deps, {
+      checks: [['noop', () => {
+        wEndNull.writeState({ ...wEndNull.readState(), sensorsEnded: newerDisk });
+        return [];
+      }]],
+      heal: false,
+    });
+    assert.deepEqual(wEndNull.readState().sensorsEnded, newerDisk);
+  } finally { wEndNull.clean(); }
+
+  // 2a. Overlap order 1: Run 1 claims excursion and its Slack post FAILS while Run 2 sees the active posting hold and advances nothing;
+  //     Run 1 releases `through` back before excursion so it is NOT skipped.
+  let release1;
+  let run1InSlack;
+  const r1AtSlack = new Promise(r => { run1InSlack = r; });
+  const r1Gate = new Promise(r => { release1 = r; });
+  let calls1 = 0;
+  const wOrder1 = makeWorld({
+    stretches: one,
+    initialState: { ...W.freshState(NOW), lastHeartbeat: NOW, sensorsEnded: { since: NOW - 3000 * 60000, through: { [sensorId]: 1000 }, named: {} } },
+    slackFn: async () => {
+      calls1 += 1;
+      if (calls1 === 1) { run1InSlack(); await r1Gate; return 500; }
+      return 200;
+    },
+  });
+  try {
+    const p1 = W.runOnce(wOrder1.deps, { checks: [['sensor_alerts', W.checkSensorAlerts]], heal: false });
+    await r1AtSlack;
+    // Active posting hold must be present on disk
+    assert.ok(wOrder1.readState().sensorsEnded.posting[sensorId]?.by);
+    // Run 2 overlaps while Run 1 holds the sensor -> Run 2 must NOT post and must NOT clobber Run 1's hold
+    await W.runOnce(wOrder1.deps, { checks: [['sensor_alerts', W.checkSensorAlerts]], heal: false });
+    assert.equal(calls1, 1);
+    assert.ok(wOrder1.readState().sensorsEnded.posting[sensorId]?.by);
+    release1();
+    await p1;
+    // Run 1 failed Slack so through is NOT past the excursion (settled just before it) and hold is cleared
+    assert.equal(wOrder1.readState().sensorsEnded.through[sensorId], Date.parse(one[0].from) - 1);
+    assert.equal(wOrder1.readState().sensorsEnded.posting[sensorId], undefined);
+    // Run 3 retries and posts once
+    await W.runOnce(wOrder1.deps, { checks: [['sensor_alerts', W.checkSensorAlerts]], heal: false });
+    assert.equal(calls1, 2);
+    assert.equal(wOrder1.posted.filter(t => t.includes('CLEARED')).length, 1);
+  } finally { wOrder1.clean(); }
+
+  // 2b. Overlap order 2: Run 1 posts successfully while Run 2 started with older `through` and later fails Slack;
+  //     Run 2 MUST NOT roll back `through` behind Run 1's post.
+  const two = [
+    { kind: 'too_warm', from: iso(-120), to: iso(-100), worst: 12, limit: 8, beyond: 4, alert: null, last_out: iso(-101), inside_to: iso(-80) },
+    { kind: 'too_warm', from: iso(-60), to: iso(-40), worst: 13, limit: 8, beyond: 5, alert: null, last_out: iso(-41), inside_to: iso(-10) },
+  ];
+  const postedAt = Date.parse(two[0].from);
+  const wOrder2 = makeWorld({
+    stretches: two,
+    initialState: { ...W.freshState(NOW), lastHeartbeat: NOW, sensorsEnded: { since: NOW - 3000 * 60000, through: { [sensorId]: 1000 }, named: {} } },
+    slackFn: async () => 500,
+  });
+  try {
+    await W.runOnce(wOrder2.deps, {
+      checks: [['sensor_alerts', ctx => {
+        // Simulate Run 1 finishing and advancing through[sensorId] to `postedAt` after Run 2 loaded `1000`
+        wOrder2.writeState({ ...wOrder2.readState(), sensorsEnded: { since: NOW - 3000 * 60000, through: { [sensorId]: postedAt }, named: {}, posting: {} } });
+        return W.checkSensorAlerts(ctx);
+      }]],
+      heal: false,
+    });
+    assert.equal(wOrder2.readState().sensorsEnded.through[sensorId], postedAt, 'Run 2 must not roll back through behind Run 1');
+  } finally { wOrder2.clean(); }
+
+  // 3. WH-724 #1: failing state write before posting -> Slack NOT called for the excursion, nothing stranded on disk
+  let excursionSlackCalls = 0;
+  let threw = false;
+  const wThrow = makeWorld({
+    stretches: one,
+    initialState: { ...W.freshState(NOW), lastHeartbeat: NOW, sensorsEnded: { since: NOW - 3000 * 60000, through: { [sensorId]: 1000 }, named: {} } },
+    slackFn: async text => { if (text.includes('Past temperature alarm') || text.includes('CLEARED')) excursionSlackCalls += 1; return 200; },
+    fsApi: {
+      openSync, fsyncSync, closeSync, renameSync, unlinkSync,
+      writeSync: () => { threw = true; throw new Error('disk full'); },
+    },
+  });
+  try {
+    await assert.rejects(() => W.runOnce(wThrow.deps, { checks: [['sensor_alerts', W.checkSensorAlerts]], heal: false }), /disk full/);
+    assert.equal(threw, true, 'pre-send writeSync failure must be hit');
+    assert.equal(excursionSlackCalls, 0, 'Slack must not be called when pre-send state write fails');
+    assert.equal(wThrow.readState().sensorsEnded.through[sensorId], 1000, 'through must not advance on failed pre-send write');
+    assert.equal(wThrow.readState().sensorsEnded.posting, undefined);
+  } finally { wThrow.clean(); }
+
+  // 4. Stale posting hold older than POSTING_MS (10 min) is expired/ignored while `through` stays
+  const staleAt = NOW - 11 * 60000;
+  const wStale = makeWorld({
+    stretches: one,
+    initialState: {
+      ...W.freshState(NOW), lastHeartbeat: NOW,
+      sensorsEnded: { since: NOW - 3000 * 60000, through: { [sensorId]: 1000 }, named: {}, posting: { [sensorId]: { by: 'dead-run', at: staleAt } } },
+    },
+  });
+  try {
+    await W.runOnce(wStale.deps, { checks: [['sensor_alerts', W.checkSensorAlerts]], heal: false });
+    assert.equal(wStale.posted.filter(t => t.includes('CLEARED')).length, 1, 'stale posting hold must be ignored so excursion is handled');
+    assert.equal(wStale.readState().sensorsEnded.posting[sensorId], undefined, 'stale hold cleared after run');
+  } finally { wStale.clean(); }
 });

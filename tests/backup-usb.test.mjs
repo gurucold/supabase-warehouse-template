@@ -10,7 +10,8 @@ import { join } from 'node:path';
 import { makeBackup, composeEnv, backupKey, hmacHex, writeKey, writeEscrow, escrowFingerprint, xattrTool, xattrSkip } from './backup-test-helpers.mjs';
 import { fixture, UUID, PART, marker, devRow } from './usb-test-helpers.mjs';
 import { OFFHOST_DECLINED_SENTENCE } from '../scripts/declined-marker.mjs';
-import { usbBackupWarning, escrowProblem, NO_OFFHOST_COPY, usbRotationNote, ROTATION_NOTE } from '../scripts/usb-backup-status.mjs';
+import { usbBackupWarning, escrowProblem, NO_OFFHOST_COPY, usbRotationNote, ROTATION_NOTE, DAILY_MAX_AGE_DAYS, ATTACHED_MAX_AGE_DAYS } from '../scripts/usb-backup-status.mjs';
+import * as W from '../scripts/watch.mjs';
 
 const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const PLAIN = { WAREHOUSE_BACKUP_ENCRYPT: '0' };
@@ -270,7 +271,11 @@ test('setup is root-only through sudo and installs the helper, units, rule and c
     assert.doesNotMatch(result.stdout, /NOTICE/, 'a new installation has nothing to be told about');
     assert.match(f.calls(), /^systemctl daemon-reload$/m);
     assert.match(f.calls(), /^udevadm control --reload-rules$/m);
-    assert.match(f.calls(), /^systemctl disable --now warehouse-usb-backup\.timer$/m);
+    assert.match(conf, /^DAILY=yes$/m, 'daily copy is on by default');
+    assert.match(conf, /^DAILY_SET=default$/m);
+    assert.match(result.stdout, /Daily copy: on/);
+    assert.match(f.calls(), /^systemctl enable --now warehouse-usb-backup\.timer$/m);
+    assert.match(readFileSync(join(f.etc, 'systemd/system/warehouse-usb-backup.timer'), 'utf8'), /^OnCalendar=hourly$/m);
 
     const daily = f.asRoot(['setup', '--state', f.state, '--daily', '--no-fresh-backup']);
     assert.equal(daily.status, 0, daily.stderr);
@@ -383,6 +388,8 @@ test('scan starts a backup for each attached enrolled drive; uninstall removes e
   const f = fixture('warehouse-usb-scan-');
   try {
     assert.equal(f.asRoot(['setup', '--state', f.state, '--enroll', 'sdb1']).status, 0);
+    const [nightly] = f.backups(1);
+    writeFileSync(join(f.state, 'config/backup-nightly'), `${nightly}\n`);
     const scan = f.asRoot(['scan']);
     assert.equal(scan.status, 0, scan.stderr);
     assert.match(f.calls(), /^systemctl start --no-block warehouse-usb-backup@sdb1\.service$/m);
@@ -672,7 +679,7 @@ test('setup switches an installation set up before encryption became the default
   const unit = () => readFileSync(join(f.etc, 'systemd/system/warehouse-usb-backup@.service'), 'utf8');
   // The configuration the previous release wrote: no ENCRYPT_SET, ENCRYPT=no because that was the default.
   const previous = lines => writeFileSync(join(f.etc, 'warehouse-usb-backup.conf'),
-    `STATE=${f.state}\nCHECKOUT=${f.root}\nUSER=installer\nUID=${process.getuid()}\nGID=${process.getgid()}\nFRESH_BACKUP=yes\nDAILY=no\n${lines}`);
+    `STATE=${f.state}\nCHECKOUT=${f.root}\nUSER=installer\nUID=${process.getuid()}\nGID=${process.getgid()}\nFRESH_BACKUP=yes\nDAILY=yes\n${lines}`);
   try {
     previous('ENCRYPT=no\n');
     const before = f.run(['status']);
@@ -953,4 +960,317 @@ test('not set up: the warning names the backup key copy too when it is unconfirm
     writeFileSync(join(state, 'config/usb-backup.last'), 'result=failed\nfinished_utc=x\nmessage=boom\n');
     assert.match(usbBackupWarning(state, { etc, graceOver: false }), /failed at x: boom/, 'a failed copy is said at once');
   } finally { rmSync(scratch, { recursive: true, force: true }); }
+});
+
+// ---- WH-712: daily USB copy on by default, nightly hand-off, age thresholds, watch during copy, docs ----
+
+test('WH-712: setup defaults to DAILY=yes, persists --no-daily across reruns, and flips untyped pre-WH-712 DAILY=no with NOTICE', () => {
+  const f = fixture('warehouse-wh712-setup-');
+  const conf = () => readFileSync(join(f.etc, 'warehouse-usb-backup.conf'), 'utf8');
+  try {
+    // Default setup: daily ON
+    const plain = f.asRoot(['setup', '--state', f.state]);
+    assert.equal(plain.status, 0, plain.stderr);
+    assert.match(conf(), /^DAILY=yes$/m);
+    assert.match(conf(), /^DAILY_SET=default$/m);
+    assert.match(f.calls(), /^systemctl enable --now warehouse-usb-backup\.timer$/m);
+    assert.doesNotMatch(plain.stdout, /NOTICE/);
+
+    // Rerun after default setup keeps daily ON
+    const rerunOn = f.asRoot(['setup', '--state', f.state]);
+    assert.equal(rerunOn.status, 0, rerunOn.stderr);
+    assert.match(conf(), /^DAILY=yes$/m);
+    assert.match(conf(), /^DAILY_SET=default$/m);
+
+    // Explicit --no-daily switches off and records DAILY_SET=typed
+    const off = f.asRoot(['setup', '--state', f.state, '--no-daily']);
+    assert.equal(off.status, 0, off.stderr);
+    assert.match(conf(), /^DAILY=no$/m);
+    assert.match(conf(), /^DAILY_SET=typed$/m);
+    assert.match(f.calls(), /^systemctl disable --now warehouse-usb-backup\.timer$/m);
+    assert.match(off.stdout, /Daily copy: off/);
+
+    // Rerun without options keeps --no-daily persisted
+    const rerunOff = f.asRoot(['setup', '--state', f.state]);
+    assert.equal(rerunOff.status, 0, rerunOff.stderr);
+    assert.match(conf(), /^DAILY=no$/m);
+    assert.match(conf(), /^DAILY_SET=typed$/m);
+    assert.doesNotMatch(rerunOff.stdout, /NOTICE/);
+
+    // Pre-WH-712 stored DAILY=no without DAILY_SET is flipped to DAILY=yes with NOTICE explaining --no-daily
+    const preWh712 = () => writeFileSync(join(f.etc, 'warehouse-usb-backup.conf'),
+      `STATE=${f.state}\nCHECKOUT=${f.root}\nUSER=installer\nUID=${process.getuid()}\nGID=${process.getgid()}\nFRESH_BACKUP=yes\nDAILY=no\nENCRYPT=yes\nENCRYPT_SET=default\nKEEP=3\n`);
+    preWh712();
+    assert.match(f.run(['status']).stdout, /WARNING: the daily copy to a drive that stays plugged in is off/);
+    const flipped = f.asRoot(['setup', '--state', f.state]);
+    assert.equal(flipped.status, 0, flipped.stderr);
+    assert.match(conf(), /^DAILY=yes$/m);
+    assert.match(conf(), /^DAILY_SET=default$/m);
+    assert.match(flipped.stdout, /NOTICE: the daily copy to the USB drive was off here[\s\S]*--no-daily/);
+    // Notice appears only once
+    assert.doesNotMatch(f.asRoot(['setup', '--state', f.state]).stdout, /NOTICE/);
+
+    // Pre-WH-712 DAILY=no with explicit --no-daily stays off without flip notice
+    preWh712();
+    const keepOff = f.asRoot(['setup', '--state', f.state, '--no-daily']);
+    assert.equal(keepOff.status, 0, keepOff.stderr);
+    assert.match(conf(), /^DAILY=no$/m);
+    assert.match(conf(), /^DAILY_SET=typed$/m);
+    assert.doesNotMatch(keepOff.stdout, /NOTICE/);
+  } finally { f.cleanup(); }
+});
+
+test('WH-712: usbBackupWarning uses 2 days when DAILY=yes, 7 days when DAILY=no, respects explicit override, and handles unusable age env', () => {
+  assert.equal(DAILY_MAX_AGE_DAYS, 2);
+  assert.equal(ATTACHED_MAX_AGE_DAYS, 7);
+  const scratch = mkdtempSync(join(tmpdir(), 'warehouse-wh712-age-'));
+  const origEnv = process.env.WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS;
+  try {
+    const state = join(scratch, 'state'); mkdirSync(join(state, 'config'), { recursive: true });
+    const etc = join(scratch, 'etc'); mkdirSync(etc);
+    writeKey(join(state, 'config/backup.key'));
+    writeEscrow(state);
+    const now = Date.UTC(2026, 11, 22, 12, 0, 0);
+    const setAgeDays = days => writeFileSync(join(state, 'config/usb-backup.last'),
+      `result=ok\nfinished_utc=2026-12-20T00:00:00Z\nlast_success_epoch=${Math.floor((now - days * 86400000) / 1000)}\nmessage=ok\n`);
+    const setDaily = daily => writeFileSync(join(etc, 'warehouse-usb-backup.conf'),
+      `STATE=${state}\nENCRYPT=yes\nENCRYPT_SET=default\nDAILY=${daily}\nDAILY_SET=${daily === 'yes' ? 'default' : 'typed'}\n`);
+    delete process.env.WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS;
+
+    // Daily ON: ok at 1d, warns at 2d and 7d
+    setDaily('yes');
+    setAgeDays(1); assert.equal(usbBackupWarning(state, { etc, now }), null, 'daily ON, 1d');
+    setAgeDays(2); assert.match(usbBackupWarning(state, { etc, now }), /2 days old although the daily copy is on/, 'daily ON, 2d');
+    setAgeDays(7); assert.match(usbBackupWarning(state, { etc, now }), /7 days old although the daily copy is on/, 'daily ON, 7d');
+
+    // Daily OFF: ok at 1d and 2d, warns at 7d
+    setDaily('no');
+    setAgeDays(1); assert.equal(usbBackupWarning(state, { etc, now }), null, 'daily OFF, 1d');
+    setAgeDays(2); assert.equal(usbBackupWarning(state, { etc, now }), null, 'daily OFF, 2d');
+    setAgeDays(7); assert.match(usbBackupWarning(state, { etc, now }), /7 days old: attach the enrolled USB drive/, 'daily OFF, 7d');
+
+    // Explicit WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS wins in both cases
+    process.env.WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS = '5';
+    setDaily('yes'); setAgeDays(4); assert.equal(usbBackupWarning(state, { etc, now }), null, 'override 5, daily ON, 4d');
+    setDaily('yes'); setAgeDays(5); assert.match(usbBackupWarning(state, { etc, now }), /5 days old/, 'override 5, daily ON, 5d');
+    setDaily('no'); setAgeDays(4); assert.equal(usbBackupWarning(state, { etc, now }), null, 'override 5, daily OFF, 4d');
+    setDaily('no'); setAgeDays(5); assert.match(usbBackupWarning(state, { etc, now }), /5 days old/, 'override 5, daily OFF, 5d');
+
+    // Unusable age env falls back to default (does not silence warning)
+    for (const bad of ['abc', '-1', '   ', 'NaN']) {
+      process.env.WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS = bad;
+      setDaily('yes'); setAgeDays(2);
+      assert.match(usbBackupWarning(state, { etc, now }), /2 days old/, `bad env=${bad}`);
+      setDaily('no'); setAgeDays(7);
+      assert.match(usbBackupWarning(state, { etc, now }), /7 days old/, `bad env=${bad} off`);
+    }
+  } finally {
+    if (origEnv === undefined) delete process.env.WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS;
+    else process.env.WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS = origEnv;
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('WH-712: watch-daily.sh records proved nightly backup in config/backup-nightly even when a later step fails', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'warehouse-wh712-dailysh-'));
+  try {
+    const repo = join(scratch, 'repo');
+    const state = join(scratch, 'state');
+    mkdirSync(join(repo, 'scripts'), { recursive: true });
+    mkdirSync(join(state, 'config'), { recursive: true });
+    mkdirSync(join(state, 'backups'), { recursive: true });
+    copyFileSync(join(process.cwd(), 'scripts/watch-daily.sh'), join(repo, 'scripts/watch-daily.sh'));
+    copyFileSync(join(process.cwd(), 'scripts/operator-lock.sh'), join(repo, 'scripts/operator-lock.sh'));
+    const name = 'warehouse-20261222T023000Z';
+    const bdir = join(state, 'backups', name);
+    mkdirSync(bdir, { recursive: true });
+    writeFileSync(join(repo, 'scripts/backup.sh'), `#!/usr/bin/env bash\necho "Backup created at ${bdir}"\n`, { mode: 0o755 });
+    writeFileSync(join(repo, 'scripts/verify-restore.sh'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+    // Later step (retention) fails
+    writeFileSync(join(repo, 'scripts/retention.sh'), '#!/usr/bin/env bash\necho "retention boom" >&2\nexit 1\n', { mode: 0o755 });
+    writeFileSync(join(repo, 'scripts/watch.mjs'), 'process.exit(0);\n');
+    const resultFile = join(scratch, 'result.txt');
+    const r = spawnSync('bash', [join(repo, 'scripts/watch-daily.sh'), resultFile], {
+      env: { ...process.env, WAREHOUSE_STATE_DIR: state },
+      encoding: 'utf8',
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const result = readFileSync(resultFile, 'utf8');
+    assert.match(result, /^verify=ok$/m);
+    assert.match(result, /^retention=failed$/m);
+    assert.equal(readFileSync(join(state, 'config/backup-nightly'), 'utf8').trim(), name);
+
+    // When verify fails, config/backup-nightly is NOT updated
+    const name2 = 'warehouse-20261223T023000Z';
+    const bdir2 = join(state, 'backups', name2);
+    mkdirSync(bdir2, { recursive: true });
+    writeFileSync(join(repo, 'scripts/backup.sh'), `#!/usr/bin/env bash\necho "Backup created at ${bdir2}"\n`, { mode: 0o755 });
+    writeFileSync(join(repo, 'scripts/verify-restore.sh'), '#!/usr/bin/env bash\necho "verify failed" >&2\nexit 1\n', { mode: 0o755 });
+    const r2 = spawnSync('bash', [join(repo, 'scripts/watch-daily.sh'), resultFile], {
+      env: { ...process.env, WAREHOUSE_STATE_DIR: state },
+      encoding: 'utf8',
+    });
+    assert.equal(r2.status, 0, r2.stderr);
+    assert.match(readFileSync(resultFile, 'utf8'), /^verify=failed$/m);
+    assert.equal(readFileSync(join(state, 'config/backup-nightly'), 'utf8').trim(), name, 'failed verify must not overwrite proved nightly');
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+});
+
+test('WH-712: scan copies nightly backup once without running backup.sh, defers on held lock, tries failed copy once, and manual attach prevents second copy', () => {
+  const f = fixture('warehouse-wh712-scan-');
+  try {
+    assert.equal(f.asRoot(['setup', '--state', f.state, '--enroll', 'sdb1']).status, 0);
+    // Two backups created up front; watch-daily proved the first one
+    const [night, newest] = f.backups(2);
+    writeFileSync(join(f.state, 'config/backup-nightly'), `${night}\n`);
+
+    // 1. Scan offers `night` once, writes daily mark, starts unit
+    const scan1 = f.asRoot(['scan']);
+    assert.equal(scan1.status, 0, scan1.stderr);
+    assert.match(scan1.stdout, new RegExp(`Started the daily copy of ${night} to drive ${UUID}`));
+    assert.equal(readFileSync(join(f.runDir, 'daily.sdb1'), 'utf8').trim(), night);
+    assert.equal(readFileSync(join(f.state, 'config/usb-backup.daily'), 'utf8').trim(), `${UUID} ${night}`);
+
+    // 2. Running with the daily mark copies `night` WITHOUT calling backup.sh
+    const backupLog = join(f.scratch, 'backup-called.log');
+    writeFileSync(join(f.root, 'scripts/backup.sh'), `#!/usr/bin/env bash\necho called >> "${backupLog}"\nexit 1\n`, { mode: 0o755 });
+    const runRes = f.run(['run', '--device', 'sdb1'], { ...f.verifyEnv(), WAREHOUSE_USB_BACKUP_FRESH: 'yes' });
+    assert.equal(runRes.status, 0, runRes.stderr + runRes.stdout);
+    assert.match(runRes.stdout, new RegExp(`Daily copy of the nightly backup ${night}: no fresh backup is taken`));
+    assert.equal(existsSync(backupLog), false, 'daily copy must never invoke backup.sh');
+    assert.deepEqual(f.archives(), [`${night}.tar.enc`]);
+
+    // 3. Second scan for the same night does NOT start a second copy (even if copy had failed: offered once per night)
+    writeFileSync(join(f.scratch, 'tools.log'), '');
+    const scan2 = f.asRoot(['scan']);
+    assert.equal(scan2.status, 0, scan2.stderr);
+    assert.doesNotMatch(f.calls(), /^systemctl start/m);
+
+    // 4. New night with operator lock held: due/scan defers without marking offered
+    const night2 = 'warehouse-20990101T023000Z';
+    const bdir2 = join(f.state, 'backups', night2);
+    mkdirSync(bdir2, { recursive: true });
+    writeFileSync(join(f.state, 'config/backup-nightly'), `${night2}\n`);
+    const lockFile = join(f.state, 'config/operator.lock');
+    writeFileSync(lockFile, '');
+    const lockHolder = spawn('flock', ['-x', lockFile, 'sleep', '30'], { stdio: 'ignore', detached: true });
+    try {
+      let locked = false;
+      for (let i = 0; i < 40; i++) {
+        const probe = spawnSync('flock', ['-n', lockFile, 'true']);
+        if (probe.status !== 0) { locked = true; break; }
+        pause(50);
+      }
+      assert.equal(locked, true, 'lock holder acquired flock');
+      const scanLocked = f.asRoot(['scan']);
+      assert.equal(scanLocked.status, 0, scanLocked.stderr);
+      assert.doesNotMatch(f.calls(), /^systemctl start/m);
+      assert.doesNotMatch(readFileSync(join(f.state, 'config/usb-backup.daily'), 'utf8'), new RegExp(night2), 'deferred night must not be marked offered');
+    } finally {
+      try { process.kill(-lockHolder.pid, 'SIGKILL'); } catch { /* already gone */ }
+      for (let i = 0; i < 40; i++) {
+        if (spawnSync('flock', ['-n', lockFile, 'true']).status === 0) break;
+        pause(25);
+      }
+    }
+
+    // 5. Manual attach (no daily mark) copies `newest` and records it in usb-backup.daily so scan does not copy it again
+    writeFileSync(join(f.state, 'config/backup-nightly'), `${newest}\n`);
+    rmSync(join(f.runDir, 'daily.sdb1'), { force: true });
+    const manual = f.run(['run', '--device', 'sdb1'], { ...f.verifyEnv(), WAREHOUSE_USB_BACKUP_FRESH: 'no' });
+    assert.equal(manual.status, 0, manual.stderr + manual.stdout);
+    assert.equal(readFileSync(join(f.state, 'config/usb-backup.daily'), 'utf8').trim(), `${UUID} ${newest}`);
+    writeFileSync(join(f.scratch, 'tools.log'), '');
+    const scanAfterManual = f.asRoot(['scan']);
+    assert.equal(scanAfterManual.status, 0, scanAfterManual.stderr);
+    assert.doesNotMatch(f.calls(), /^systemctl start/m, 'manual attach prevents a second copy of the same night');
+  } finally { f.cleanup(); }
+});
+
+test('WH-712: watch.mjs keeps PASS_SAFE_CHECKS running during a USB copy with held=false, detects stuck at 6 h, and ignores dead/foreign markers', async () => {
+  const bootId = '11111111-2222-3333-4444-555555555555';
+  const otherBoot = '99999999-8888-7777-6666-555555555555';
+  const now = Date.parse('2026-12-22T05:00:00Z');
+  const makeWatchWorld = ({ startedIso, ownerBoot = bootId, pidAlive = true, cmdline = 'bash\0/opt/warehouse/scripts/backup-usb.sh\0', busySince = null } = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), 'warehouse-wh712-watch-'));
+    const state = join(dir, 'state');
+    const proc = join(dir, 'proc');
+    mkdirSync(join(state, 'config'), { recursive: true });
+    mkdirSync(join(state, 'public'), { recursive: true });
+    mkdirSync(join(proc, 'sys/kernel/random'), { recursive: true });
+    writeFileSync(join(proc, 'sys/kernel/random/boot_id'), `${bootId}\n`);
+    writeFileSync(join(state, 'public/instance.json'), JSON.stringify({ capabilities: { sensors: true } }));
+    writeFileSync(join(state, 'config/watch-state.json'), JSON.stringify({ ...W.freshState(now), lastHeartbeat: now, busySince }));
+    const lockFile = join(state, 'config/operator.lock');
+    writeFileSync(lockFile, '');
+    const ino = statSync(lockFile).ino;
+    writeFileSync(join(proc, 'locks'), `1: FLOCK ADVISORY WRITE 5151 fd:01:${ino} 0 EOF\n`);
+    writeFileSync(join(state, 'config/usb-backup.running'), `backup 5151 ${startedIso} ${ownerBoot}\n`);
+    if (pidAlive) {
+      mkdirSync(join(proc, '5151'), { recursive: true });
+      writeFileSync(join(proc, '5151/cmdline'), cmdline);
+    }
+    const deps = {
+      state, root: dir, proc, env: {}, now: () => now,
+      readText: path => { try { return readFileSync(path, 'utf8'); } catch { return null; } },
+      run: () => ({ status: 0, stdout: '[]', stderr: '' }),
+    };
+    return { deps, ctx: W.makeContext(deps, W.freshState(now)), clean: () => rmSync(dir, { recursive: true, force: true }) };
+  };
+
+  assert.equal(W.LIMITS.usbCopyMs, 6 * 3600000);
+
+  // Dead PID and foreign boot_id and wrong script are ignored
+  const dead = makeWatchWorld({ startedIso: '2026-12-22T04:00:00Z', pidAlive: false });
+  try { assert.equal(W.runningUsbCopy(dead.ctx), null); } finally { dead.clean(); }
+  const foreign = makeWatchWorld({ startedIso: '2026-12-22T04:00:00Z', ownerBoot: otherBoot });
+  try { assert.equal(W.runningUsbCopy(foreign.ctx), null); } finally { foreign.clean(); }
+  const otherCmd = makeWatchWorld({ startedIso: '2026-12-22T04:00:00Z', cmdline: 'sleep\x00300\x00' });
+  try { assert.equal(W.runningUsbCopy(otherCmd.ctx), null); } finally { otherCmd.clean(); }
+
+  // Live USB copy (1h old): PASS_SAFE_CHECKS run, others do not, readingsFeed.held is false
+  const live = makeWatchWorld({ startedIso: '2026-12-22T04:00:00Z' });
+  try {
+    const ran = [];
+    let feedHeld = null;
+    await W.runOnce(live.deps, {
+      checks: [
+        ['sensor_alerts', ctx => { ran.push('sensor_alerts'); feedHeld = W.readingsFeed(ctx).held; return []; }],
+        ['sensors_stale', () => { ran.push('sensors_stale'); return []; }],
+        ['database', () => { ran.push('database'); return []; }],
+        ['cpu', () => { ran.push('cpu'); return []; }],
+        ['http_health', () => { ran.push('http_health'); return []; }],
+      ],
+      heal: false,
+    });
+    assert.deepEqual(ran, ['sensor_alerts', 'sensors_stale', 'database', 'cpu']);
+    assert.equal(feedHeld, false, 'USB copy stops no service so readingsFeed.held must be false');
+  } finally { live.clean(); }
+
+  // Stuck USB copy (6h old): treated as stuck operator lock
+  const stuck = makeWatchWorld({ startedIso: '2026-12-21T23:00:00Z', busySince: now - 6 * 3600000 });
+  try {
+    const ran = [];
+    await W.runOnce(stuck.deps, {
+      checks: [
+        ['http_health', () => { ran.push('http_health'); return []; }],
+      ],
+      heal: false,
+    });
+    assert.deepEqual(ran, ['http_health'], 'USB copy >= 6h is stuck and runs full checks');
+  } finally { stuck.clean(); }
+});
+
+test('WH-712: STANDARD_INSTALL.md and OPERATOR_INSTALL.md document drive stays plugged in, daily copy behavior, and --no-daily', () => {
+  const std = readFileSync(new URL('../docs/STANDARD_INSTALL.md', import.meta.url), 'utf8');
+  assert.match(std, /drive stays plugged in/);
+  assert.match(std, /No second backup is made/);
+  assert.match(std, /--no-daily/);
+  assert.match(std, /2 days old/);
+
+  const op = readFileSync(new URL('../docs/OPERATOR_INSTALL.md', import.meta.url), 'utf8');
+  assert.match(op, /leave it plugged in/);
+  assert.match(op, /makes no backup of its own/);
+  assert.match(op, /--no-daily/);
+  assert.match(op, /2 days old; with the daily copy off, 7 days/);
 });
