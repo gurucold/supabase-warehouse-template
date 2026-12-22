@@ -13,6 +13,9 @@ DECLARE phone text; limits public.otp_rate_limits; ip_limits public.ip_rate_limi
   known boolean; has_profile boolean; lane text;
   phone_cap integer; trusted_reserve integer; day_total integer; day_open integer;
   provider_cap integer; provider_used integer; provider_unknown integer;
+  -- WH-767: what counts as one source in every limit below: an IPv6 line (its first 64 bits), or an IPv4 address. The full address is what
+  -- the log of sends and the code's own row keep.
+  v_source inet := warehouse_security.address_line(p_ip_address);
 BEGIN
   IF COALESCE((SELECT value FROM warehouse_security.auth_config WHERE key='auth_mode'),'') <> 'operator' THEN
     RETURN jsonb_build_object('success',false,'code','unavailable');
@@ -29,10 +32,10 @@ BEGIN
     FROM warehouse_security.otp_send_log l WHERE l.phone_number=phone AND l.created_at>now()-interval '24 hours';
   IF day_total >= phone_cap THEN RETURN jsonb_build_object('success',false,'code','rate_limited'); END IF;
   IF known AND p_ip_address IS NOT NULL AND EXISTS (SELECT 1 FROM warehouse_security.otp_trusted_sources t
-      WHERE t.phone_number=phone AND t.ip_address=p_ip_address AND t.last_verified>now()-interval '90 days') THEN
+      WHERE t.phone_number=phone AND t.ip_address=v_source AND t.last_verified>now()-interval '90 days') THEN
     lane := 'trusted';
     IF (SELECT count(*) FROM warehouse_security.otp_send_log l WHERE l.phone_number=phone AND l.lane='trusted'
-        AND l.ip_address=p_ip_address AND l.created_at>now()-interval '1 hour') >= 5 THEN
+        AND warehouse_security.address_line(l.ip_address)=v_source AND l.created_at>now()-interval '1 hour') >= 5 THEN
       RETURN jsonb_build_object('success',false,'code','rate_limited');
     END IF;
   ELSE
@@ -49,7 +52,7 @@ BEGIN
   END IF;
   SELECT v.created_at + interval '60 seconds' INTO retry_at FROM public.otp_verifications v
     WHERE v.phone_number=phone AND v.delivery_status IN ('sending','accepted')
-      AND v.ip_address IS NOT DISTINCT FROM p_ip_address ORDER BY v.created_at DESC LIMIT 1;
+      AND warehouse_security.address_line(v.ip_address) IS NOT DISTINCT FROM v_source ORDER BY v.created_at DESC LIMIT 1;
   IF retry_at > now() THEN RETURN jsonb_build_object('success',false,'code','resend_cooldown','retry_at',retry_at); END IF;
   -- A number with no profile would become a new access request: do not spend
   -- an SMS on one that verification would refuse.
@@ -84,12 +87,12 @@ BEGIN
     IF provider_used >= provider_cap OR (NOT known AND provider_unknown >= (provider_cap+1)/2) THEN RETURN jsonb_build_object('success',false,'code','rate_limited'); END IF;
   END IF;
   IF p_ip_address IS NOT NULL THEN
-    INSERT INTO public.ip_rate_limits(ip_address) VALUES (p_ip_address) ON CONFLICT DO NOTHING;
-    SELECT * INTO ip_limits FROM public.ip_rate_limits WHERE ip_address=p_ip_address FOR UPDATE;
+    INSERT INTO public.ip_rate_limits(ip_address) VALUES (v_source) ON CONFLICT DO NOTHING;
+    SELECT * INTO ip_limits FROM public.ip_rate_limits WHERE ip_address=v_source FOR UPDATE;
     IF ip_limits.last_reset_hour < now()-interval '1 hour' THEN ip_limits.hourly_count:=0; ip_limits.last_reset_hour:=now(); END IF;
     IF ip_limits.hourly_count >= warehouse_security.otp_source_send_cap(p_ip_address) THEN RETURN jsonb_build_object('success',false,'code','rate_limited'); END IF;
     UPDATE public.ip_rate_limits SET hourly_count=ip_limits.hourly_count+1,last_reset_hour=ip_limits.last_reset_hour,
-      updated_at=now() WHERE ip_address=p_ip_address;
+      updated_at=now() WHERE ip_address=v_source;
   END IF;
   IF lane = 'open' THEN
     UPDATE public.otp_rate_limits SET hourly_count=limits.hourly_count+1,daily_count=limits.daily_count+1,

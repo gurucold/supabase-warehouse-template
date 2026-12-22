@@ -653,7 +653,9 @@ second, one phone is not sent more than 30 SMS in 24 hours; third, inside
 those two bounds, a stranger cannot keep a real user from signing in on a
 network that user has signed in from before. A phone is **known** when it has
 an approved, active profile; a **source** is the caller's address
-(Cloudflare's `CF-Connecting-IP`); a source is **trusted** for a known phone
+(Cloudflare's `CF-Connecting-IP`; of an IPv6 address only the first 64 bits
+count, so all addresses of one line are one source, and a phone whose IPv6 address
+changes stays known on its Wi-Fi); a source is **trusted** for a known phone
 when a sign-in for that phone was completed from it in the last 90 days (the
 last five such sources are kept).
 
@@ -902,7 +904,8 @@ a person signed in from, which only widen that one phone's allowance).
 Find the address: on a phone on the facility Wi-Fi, open any "what is my IP
 address" page (this is the address the Cloudflare edge sees as
 `CF-Connecting-IP`). If the facility has IPv6, a phone may show an IPv6 address:
-list the range that your provider gave you (usually a /64) as well. Then, as
+list the range that your provider gave you (usually a /64) as well. One IPv6
+address in the list stands for its whole line, the first 64 bits. Then, as
 `supabase_admin`:
 
 ```bash

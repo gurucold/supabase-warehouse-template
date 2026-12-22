@@ -191,7 +191,8 @@ client address and has no hourly window**. Since the gateway became nginx (2026-
 `limit_req_zone ... rate=30r/s` with `limit_req ... burst=1800 nodelay` (`docker/nginx/api-http.conf`, `api-locations.conf`).
 
 - **Whose budget it is.** The gateway limits by `CF-Connecting-IP`, and every phone on the facility network has the same
-  public address, so the number is the budget of the whole facility, not of one phone.
+  public address, so the number is the budget of the whole facility, not of one phone. Of an IPv6 address the first 64 bits count
+  (`$limit_address` in `docker/nginx/api-http.conf`): every phone on such a line has an address of its own, and together they are one line.
 - **The limit.** A leaky bucket that holds a burst of 1800 requests and empties at 30 a second: 1800 a minute on average, which
   is 18 requests a minute for each of 100 phones working in the same minute. Up to 1800 requests may arrive at once; the next
   one is refused (HTTP 429) until the bucket has drained, which it does at 30 a second, so a refused request can be sent again
