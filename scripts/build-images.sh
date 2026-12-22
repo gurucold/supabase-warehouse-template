@@ -10,6 +10,9 @@ umask 077
 #   --no-cache   the same, without Docker's build cache (current OS packages)
 #   --save       build nothing: write the images this installation uses to <state>/images (see below), for an
 #                installation that was built before images were saved
+#   --save-pending
+#                build nothing: write the images whose saving an upgrade put off (WAREHOUSE_IMAGE_SAVE_LATER=yes, set by upgrade.sh for its
+#                setup) until the API is open again; nothing when none is pending (config/image-save-pending)
 #   --from-release
 #                as without an option, but an image that has to be built is first pulled from the release this checkout is
 #                at, when there is one for the same recipe (setup.sh uses it). A checkout exactly at a release tag (v1.2.3)
@@ -23,6 +26,9 @@ umask 077
 #                longer than WAREHOUSE_IMAGE_PULL_TIMEOUT seconds (default 1200, 20 minutes), a host that is not x86-64 (the only platform the
 #                images are built for), and a checkout that is not at a tag (main, a branch, a development copy) build here as
 #                always, with one line that says why. Nothing is fetched when no image needs building.
+#                What the pre-pull of an upgrade checked and pulled for this same commit (config/prepull-<commit>.*, scripts/upgrade-prepull.sh) is
+#                used instead of asking again: the list is not downloaded, and the signature of an image that is on this host and was verified
+#                then is not looked up again. The digest and the commit of the image are checked in any case. They go when the images are in use.
 #                With WAREHOUSE_OFFLINE_BUNDLE (an opened offline bundle, scripts/offline-bundle.sh; setup.sh and upgrade.sh set it) the list
 #                and the images come from the bundle, and nothing is fetched and nothing is built: an image the bundle does not supply ends
 #                the command. The online signature check is left out for an image that the bundle's own signature vouches for (covers).
@@ -49,7 +55,7 @@ umask 077
 # loaded image runs on the rebuilt host with every secret and full database access.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 usage() {
-  printf '%s\n' 'Usage: bash scripts/build-images.sh [--all | --no-cache | --replace-optional | --save]' \
+  printf '%s\n' 'Usage: bash scripts/build-images.sh [--all | --no-cache | --replace-optional | --save | --save-pending]' \
     '   or: bash scripts/build-images.sh --from-release   (what setup.sh runs: pull the images of the release this checkout is at, build the rest)' >&2
   exit 1
 }
@@ -57,6 +63,7 @@ plan_args=()
 build_args=()
 replace_optional=false
 save_only=false
+save_pending=false
 from_release=false
 (($# <= 1)) || usage
 case "${1:-}" in
@@ -65,6 +72,7 @@ case "${1:-}" in
   --no-cache) plan_args=(--all); build_args=(--no-cache) ;;
   --replace-optional) replace_optional=true ;;
   --save) save_only=true ;;
+  --save-pending) save_pending=true ;;
   --from-release) from_release=true ;;
   *) usage ;;
 esac
@@ -77,6 +85,8 @@ state="$(operator_state)"
 operator_lock_or_inherited "$state"
 compose() { bash "$ROOT/scripts/compose.sh" "$@"; }
 record="$state/config/image-recipes.sha256"
+# One "<service>=<fingerprint>=<image>" per line: images in use whose copy is still to be written.
+pending="$state/config/image-save-pending"
 config="$(compose --profile '*' config --format json)" || { echo 'Could not read the Compose configuration.' >&2; exit 1; }
 built=()
 
@@ -143,6 +153,20 @@ save_images() {
   done
   sign_images "$dir"
 }
+save_pending_images() {
+  local line service
+  local -A seen=()
+  [[ -f "$pending" && ! -L "$pending" ]] || return 0
+  built=()
+  while IFS= read -r line; do
+    service="${line%%=*}"
+    [[ "$line" == *=*=* && -z "${seen[$service]:-}" ]] || continue
+    seen[$service]=1; built+=("$line")
+  done < "$pending"
+  if ((${#built[@]})); then save_images; fi
+  rm -f -- "$pending"
+}
+if [[ "$save_pending" == true ]]; then save_pending_images; exit 0; fi
 if [[ "$save_only" == true ]]; then
   # No build: write the images this installation uses and has (the same list --all would build) to <state>/images.
   plan="$(printf '%s' "$config" | node "$ROOT/scripts/image-recipes.mjs" plan "$record" --all)" || { echo 'Could not work out which images this installation uses.' >&2; exit 1; }
@@ -151,6 +175,7 @@ if [[ "$save_only" == true ]]; then
   done <<< "$plan"
   ((${#built[@]})) || { echo 'No built image of this installation exists on this host; nothing to save.'; exit 0; }
   save_images
+  rm -f -- "$pending"
   exit 0
 fi
 
@@ -185,6 +210,9 @@ fi
 plan="$(printf '%s' "$config" | node "$ROOT/scripts/image-recipes.mjs" plan "$record" "${plan_args[@]}")" || { echo 'Could not work out which images to rebuild.' >&2; exit 1; }
 if [[ -z "$plan" ]]; then
   echo 'Images match their recipes; nothing to rebuild.'
+  rm -f -- "$state"/config/prepull-*
+  # Left by an upgrade that stopped after its setup; during an upgrade it waits until the API is open.
+  [[ "${WAREHOUSE_IMAGE_SAVE_LATER:-}" == yes || ! -f "$pending" ]] || save_pending_images
   [[ -d "$state/images" ]] || echo "Tip: no copy of the built images is kept yet. bash scripts/build-images.sh --save writes one to $state/images, so a lost-host rebuild does not depend on the internet."
   exit 0
 fi
@@ -226,8 +254,14 @@ bundle_covers() {
   fi
   bash "$ROOT/scripts/offline-bundle.sh" covers "$WAREHOUSE_OFFLINE_BUNDLE" "$1" --signers "$bundle_signers"
 }
+# What the pre-pull of this upgrade kept for this commit (scripts/upgrade-prepull.sh): the checked list, and the images whose signature it verified.
+prepull_file() { [[ -f "$state/config/prepull-$1.$2" && ! -L "$state/config/prepull-$1.$2" ]] && printf '%s\n' "$state/config/prepull-$1.$2"; }
+prepull_verified() {
+  local list
+  list="$(prepull_file "$release_commit" verified)" && grep -qxF -- "$1" "$list" && docker image inspect --format '{{.Id}}' "$1" >/dev/null 2>&1
+}
 select_release_images() {
-  local tag commit url file selection kind service fingerprint value why arch
+  local tag commit url file selection kind service fingerprint value why arch kept
   local -a items=()
   tag="$(release_tag)" || { echo 'Not pulling release images: this checkout is not at a release tag, so '"$otherwise."; return 0; }
   # The release images are x86-64 only (docs/OPERATOR_INSTALL.md, requirements): on another architecture a pull could succeed and the
@@ -246,6 +280,8 @@ select_release_images() {
       echo "Not using the offline bundle's images of release $tag: $WAREHOUSE_OFFLINE_BUNDLE/release-images.json cannot be read, so $otherwise."
       return 0
     fi
+  elif kept="$(prepull_file "$commit" json)" && cp -- "$kept" "$file"; then
+    echo "Using the image list of release $tag that was downloaded and checked before the API was closed."
   elif ! command -v curl >/dev/null; then
     rm -f -- "$file"
     echo "Not pulling the images of release $tag: curl is not installed, so the images are built here."
@@ -287,6 +323,8 @@ pull_release_image() {
   local sig_rc=0
   if [[ -n "${WAREHOUSE_OFFLINE_BUNDLE:-}" ]] && bundle_covers "$ref"; then
     echo "Image signature of $ref: covered by the signature of the offline bundle (made with a release key that this facility lists)."
+  elif [[ -z "${WAREHOUSE_OFFLINE_BUNDLE:-}" ]] && prepull_verified "$ref"; then
+    echo "Image signature of $ref: verified before the API was closed (the pre-pull of this upgrade)."
   else
     bash "$ROOT/scripts/verify-image-signature.sh" "$ref" || sig_rc=$?
   fi
@@ -380,8 +418,13 @@ MSG
   exit 1
 fi
 node "$ROOT/scripts/image-recipes.mjs" record "$record" "${built[@]}"
+rm -f -- "$state"/config/prepull-*
 
-save_images
+if [[ "${WAREHOUSE_IMAGE_SAVE_LATER:-}" == yes ]] && (umask 077; printf '%s\n' "${built[@]}" >> "$pending"); then
+  echo 'The copies of these images are written once the API is open again (upgrade.sh runs scripts/build-images.sh --save-pending).'
+else
+  save_images
+fi
 if [[ "$from_release" == true ]]; then
   echo "Taken from the release: ${#pulled[@]} ($already_here already on this host) (${pulled[*]:-none}); built ${#services[@]} here (${services[*]:-none}). The next start replaces the containers whose image changed."
 else

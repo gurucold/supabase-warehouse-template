@@ -2,9 +2,13 @@
 # Pre-pull of an upgrade, run by scripts/upgrade-preflight.sh of the release an installation moves to, before the API is closed. The images
 # the move needs are fetched while the facility still serves, so that the setup inside the downtime window (and the way back, which runs the
 # old images again) does not depend on a registry that may be slow or unreachable at that moment:
-#   - every image that release-images.json of the release lists (ghcr.io/gurucold/supabase-warehouse-template/<service>@sha256:<digest>),
+#   - the images that release-images.json of the release lists (ghcr.io/gurucold/supabase-warehouse-template/<service>@sha256:<digest>) and that
+#     the setup will ask for: not one whose recipe did not change, and not one of an optional service this facility has no container of;
 #     fetched the way scripts/build-images.sh --from-release fetches it, checked against the tag and the commit, and pulled by its digest;
 #   - every image that docker/docker-compose.yml of the release names by digest (the Docker Hub images, such as PostgREST).
+# An image that is on this host already is not pulled again. The checked list and the images whose signature was verified are kept in the state
+# (config/prepull-<commit>.json and config/prepull-<commit>.verified, mode 0600) until the setup has used them: scripts/build-images.sh then asks
+# neither GitHub nor the signature service while the API is closed.
 # Pulling is all it does: it never runs `docker tag`, because the tag <project>-<service> names the images the facility runs now (upgrade.sh
 # tags them as pre-<release> next, and the way back puts them back); setup of the new release tags the pulled images itself and finds them
 # on this host. Anything that is not a release tag (--ref), a host that is not x86-64 (the images are built for x86-64 only) or without
@@ -78,18 +82,28 @@ while IFS= read -r ref; do [[ -z "$ref" ]] || refs+=("$ref"); done < <(node -e '
   const manifest = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
   for (const [, entry] of Object.entries(manifest.images).sort(([a], [b]) => a.localeCompare(b))) console.log(entry.ref);' "$file")
 ((${#refs[@]})) || refuse "release-images.json of $TO_LABEL lists no image."
+listed=${#refs[@]}
+# Only what the setup will ask for (WH-757). With a bundle nothing is pulled, and all of it is checked. Without a project name all are taken.
+project="$(sed -n 's/^WAREHOUSE_PROJECT_NAME=//p' "$STATE/config/compose.env" 2>/dev/null | head -n 1)"
+if [[ -z "$BUNDLE" && "$project" =~ ^warehouse-[a-z0-9-]+$ ]]; then
+  needed="$(node "$HERE/image-recipes.mjs" release-needed "$file" "$TREE/docker/docker-compose.yml" "$project" "$STATE/config/image-recipes.sha256" 2> "$err")" \
+    || refuse "it cannot be told which images of $TO_LABEL this facility needs: $(tr '\n' ' ' < "$err")."
+  refs=()
+  while IFS= read -r ref; do [[ -z "$ref" ]] || refs+=("$ref"); done <<< "$needed"
+fi
 hub=()
 while IFS= read -r ref; do [[ -z "$ref" ]] || hub+=("$ref"); done < <(sed -n 's/^[[:space:]]*image:[[:space:]]*\([^$[:space:]]*@sha256:[0-9a-f]\{64\}\)[[:space:]]*$/\1/p' "$TREE/docker/docker-compose.yml")
 
 # Signatures first, before anything is pulled, in --dry-run too (scripts/verify-image-signature.sh; a release without docker/images-signed is not
 # checked, as before). A signature that does not check refuses the upgrade. So does a host without cosign, unless the operator passed
 # --unsigned to upgrade.sh (WAREHOUSE_UNSIGNED=yes): then the images are used unverified, with a warning and a line in upgrades.log.
+verified=()
 for ref in "${refs[@]}"; do
   if [[ -n "$BUNDLE" ]] && bash "$HERE/offline-bundle.sh" covers "$BUNDLE" "$ref" --signers "$signers"; then continue; fi
   sig_rc=0
   bash "$HERE/verify-image-signature.sh" "$ref" || sig_rc=$?
   case "$sig_rc" in
-    0) ;;
+    0) verified+=("$ref") ;;
     10) break ;;
     11)
       [[ -z "$BUNDLE" ]] || refuse "no key that the installed checkout lists has signed this offline bundle (the reason is above), and cosign is not installed to check its images online, so nobody can say who made them; --unsigned does not change that for a bundle. Use the bundle that the maintainers made, on a checkout whose .github/allowed_signers lists the release key."
@@ -131,7 +145,7 @@ if [[ -n "$BUNDLE" ]]; then
   exit 0
 fi
 if [[ "$DRY" == yes ]]; then
-  say "Pre-pull of images: a real run would pull ${#refs[@]} image(s) of $TO_LABEL and ${#hub[@]} base image(s) before the API is closed (this dry run pulls nothing)."
+  say "Pre-pull of images: a real run would pull ${#refs[@]} of the $listed image(s) of $TO_LABEL (the changed ones that are used here) and ${#hub[@]} base image(s), except those already on this host, before the API is closed (this dry run pulls nothing)."
   exit 0
 fi
 
@@ -139,7 +153,9 @@ limit="${WAREHOUSE_IMAGE_PULL_TIMEOUT:-1200}"
 [[ "$limit" =~ ^[1-9][0-9]*$ ]] || limit=1200
 pull() {
   local ref="$1" rc=0 out
-  if command -v timeout >/dev/null; then out="$(timeout -k 10 "$limit" docker pull --quiet "$ref" 2>&1)" || rc=$?
+  # On this host already: not asked for again. Its digest is checked below all the same.
+  if docker image inspect --format '{{.Id}}' "$ref" >/dev/null 2>&1; then :
+  elif command -v timeout >/dev/null; then out="$(timeout -k 10 "$limit" docker pull --quiet "$ref" 2>&1)" || rc=$?
   else out="$(docker pull --quiet "$ref" 2>&1)" || rc=$?; fi
   if ((rc == 124 || rc == 137)); then refuse "pulling $ref took longer than $limit seconds and was stopped. Run this command again, or raise WAREHOUSE_IMAGE_PULL_TIMEOUT."; fi
   ((rc == 0)) || refuse "could not pull $ref: ${out##*$'\n'}. Run this command again when the registry answers."
@@ -154,7 +170,7 @@ pull() {
     refuse "the pulled image does not carry the digest ${ref##*@} that was asked for ($ref)."
   fi
 }
-say "Pre-pull of images: pulling ${#refs[@]} image(s) of $TO_LABEL and ${#hub[@]} base image(s) while the facility still serves (nothing is tagged; setup finds them on this host)."
+say "Pre-pull of images: pulling ${#refs[@]} of the $listed image(s) of $TO_LABEL (the others did not change or are not used here) and ${#hub[@]} base image(s) while the facility still serves (nothing is tagged; setup finds them on this host)."
 for ref in "${refs[@]}"; do
   pull "$ref"
   revision="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref" 2>/dev/null || true)"
@@ -164,4 +180,12 @@ for ref in "${refs[@]}"; do
   fi
 done
 for ref in "${hub[@]}"; do pull "$ref"; done
+# For the setup, with the API closed: the list as it was checked above, and the images whose signature was verified. Named after the commit; what
+# an earlier run left goes. Not being able to keep them is a warning: setup then asks the network again, as before.
+rm -f -- "$STATE"/config/prepull-*
+if ! { : > "$err" && { ((${#verified[@]} == 0)) || printf '%s\n' "${verified[@]}" > "$err"; } && chmod 0600 -- "$file" "$err" \
+  && mv -f -- "$err" "$STATE/config/prepull-$TO_SHA.verified" && mv -f -- "$file" "$STATE/config/prepull-$TO_SHA.json"; }; then
+  rm -f -- "$STATE"/config/prepull-*
+  printf 'Warning: the checked list of images could not be kept in %s/config; setup downloads it again while the API is closed.\n' "$STATE" >&2
+fi
 say "Pre-pull of images: done (${#refs[@]} image(s) of $TO_LABEL, ${#hub[@]} base image(s))."

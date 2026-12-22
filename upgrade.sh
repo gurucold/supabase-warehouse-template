@@ -725,7 +725,7 @@ main() {
   say '     (setup of the release also recreates the functions container and ends with node scripts/doctor.mjs --local)'
   say "     (before the gateways are closed and again before setup recreates anything, the last 48 hours of each service's log are saved, redacted, in $STATE/diagnostics/pre-upgrade-* and pre-setup-*: new containers start with empty logs)"
   say '  4. print the operator actions of CHANGELOG.md between the two releases'
-  say "  5. append a line to $STATE/config/upgrades.log, remove $RECORD, and remove the pre-* image tags of earlier upgrades"
+  say "  5. append a line to $STATE/config/upgrades.log, remove $RECORD, remove the images of earlier upgrades (all but this release's and pre-$FROM_LABEL), and save copies of the new images"
   say '  The facility is closed for the backup, its verification and the migrations: before step 1 both gateways are put in maintenance mode (phones are told the server is being updated)'
   say '  and after step 3 they are opened again. fas-sync (it writes straight to the database) has to be paused before the real run: nothing may write meanwhile, or the way back would lose it. The real run checks for a psql session and refuses to start while one is open.'
   if [[ "$DRY" == yes ]]; then
@@ -820,16 +820,19 @@ main() {
   # and ends with the local doctor, so nothing of the release's own procedure is left to this script.
   local -a SETUP=(--operator --state-dir "$STATE" --admin-phone "$ADMIN_PHONE" --admin-name "$ADMIN_NAME")
   [[ "$WEBHOOK_OFF" == no ]] || SETUP+=(--alert-webhook-file off)
-  bash "$ROOT/setup.sh" "${SETUP[@]}" "${SETUP_EXTRA[@]+"${SETUP_EXTRA[@]}"}"
+  # The copies of new images for a lost host (<state>/images) are written after the API is open again, below: nothing in the upgrade needs them.
+  WAREHOUSE_IMAGE_SAVE_LATER=yes bash "$ROOT/setup.sh" "${SETUP[@]}" "${SETUP_EXTRA[@]+"${SETUP_EXTRA[@]}"}"
   STAGE=done
   # The release's own scripts open the API: its maintenance.sh runs the health check that setup could not make through a closed gateway.
   open_api
-  # The tags of earlier upgrades go, by exact name (never an image prune); the set of this one stays until the next upgrade succeeds.
+  # The images of earlier upgrades go, by exact name or digest (never an image prune); the set of this one stays until the next upgrade succeeds.
   # scripts/pre-images.sh is the new release's copy by now: it keeps the commands that this script calls. The tag to keep is the one
   # recorded when the images were tagged (the third argument), not one worked out again by the new release's own naming.
   if [[ "$PRE_IMAGES" != none && -f "$ROOT/scripts/pre-images.sh" ]]; then
-    bash "$ROOT/scripts/pre-images.sh" prune "$FROM_LABEL" "$PRE_IMAGES" || warn 'could not remove the image tags of earlier upgrades (message above); they hold disk space until you remove them by hand.'
+    bash "$ROOT/scripts/pre-images.sh" prune "$FROM_LABEL" "$PRE_IMAGES" || warn 'could not remove all images of earlier upgrades (message above); they hold disk space until you remove them by hand or the next upgrade does.'
   fi
+  step 'Save copies of the new images for a lost host (the API is open)'
+  bash "$ROOT/scripts/build-images.sh" --save-pending || warn "could not write the copies of the new images to $STATE/images (message above). The upgrade itself is done; write them with: bash scripts/build-images.sh --save"
 
   step "What $TO_LABEL asks of the operator"
   local CL_TO="$TAG"

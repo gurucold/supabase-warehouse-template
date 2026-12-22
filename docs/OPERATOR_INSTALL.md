@@ -2865,7 +2865,9 @@ connection leaves it too). A failed step prints the same facts, then both ways o
   image that was not in the saved set is still built; that needs the network). Because setup then finds nothing to build, it also saves
   nothing, and `<state>/images`, the signed copy of the images that a lost-host restore loads first, would still hold the new release's
   images: `bash scripts/build-images.sh --save` after the old release's setup writes the images that now run, and their build record, there
-  again (it builds nothing). After a successful upgrade only the newest `pre-` set is kept (older tags are removed by exact name; `docker image prune` is never run);
+  again (it builds nothing). After a successful upgrade only the images of the running release and the newest `pre-` set are kept: older tags are removed by exact name, and the images of earlier
+  releases that were pulled from `ghcr.io/gurucold/supabase-warehouse-template` by exact digest, once the API is open and healthy (`docker image prune` is never run). An image stays when a container uses it, when it
+  has another tag, or when it is not certain that it is one of these; the small base images of other projects (PostgREST, PostgreSQL) of earlier releases stay too;
   remove the last one with `docker image rm <project>-<service>:pre-<release>` once the upgrade is accepted. Add `--alert-webhook-file off` to the setup line when the facility has
   no Slack webhook (the printed line does).
 
@@ -2993,11 +2995,13 @@ start then replaces only the containers whose image changed. What to expect:
   rebuild." and need no network.
 - **An upgrade pulls the release's images before it closes the API.** The preflight of the release you move to
   (`scripts/upgrade-prepull.sh`, after the rehearsal of the migrations) downloads that release's `release-images.json` the same way,
-  checks it against the release's commit, and runs `docker pull` of every image it lists by digest, and of the Docker Hub images that
-  `docker/docker-compose.yml` of the release names by digest (PostgREST, for example), while the facility still serves. It prints
+  checks it against the release's commit, and runs `docker pull` by digest of the images in it that changed and that this facility uses (not an optional
+  service that has no container here), and of the Docker Hub images that `docker/docker-compose.yml` of the release names by digest (PostgREST, for example), while the
+  facility still serves. What is on the host already is not pulled again. It prints
   `Pre-pull of images: done (N image(s) of vX.Y.Z, M base image(s))`. It only pulls: it tags nothing, so the images that run now stay
-  what they are until setup, and the way back still puts the old ones back. Setup then finds the images on the host and does not need
-  the registry during the downtime. A download or a pull that fails, or an image of another digest or commit, refuses the upgrade with
+  what they are until setup, and the way back still puts the old ones back. Setup then finds the images on the host, with the checked list and the
+  result of the signature check (`config/prepull-<commit>.json` and `.verified` in the state, removed once the images are in use), and asks neither GitHub nor the registry during the downtime;
+  it still checks the digest and the commit of each image. Only what is missing there is fetched or built as described below. A download or a pull that fails, or an image of another digest or commit, refuses the upgrade with
   "Nothing was changed"; run the command again when the network answers. `--ref` and a host that is not x86-64 pull nothing, and
   `--dry-run` only downloads and checks the list. A release that published no `release-images.json` (the download answers 404) is not
 refused: the preflight says so in one warning and setup pulls or builds inside the downtime, as before. With `--from-bundle` nothing is downloaded:
@@ -3022,7 +3026,8 @@ and cost only disk; `docker image rm <ref>` removes one).
   digest pins the content, the file and the images come from the maintainer's account over TLS, and nothing new is installed on the host.
 - After a build or a pull, every image is also written to `$WAREHOUSE_STATE_DIR/images/<service>.tar` (an older tarball of
   that service is replaced) and the folder is signed with the backup key. See [Backup and restore](#backup-and-restore) for what
-  they are for; the USB backup copies the folder to the drive. A save that fails is a warning, not a failed build.
+  they are for; the USB backup copies the folder to the drive. A save that fails is a warning, not a failed build. During an upgrade the
+  copies are written after the API is open again (`bash scripts/build-images.sh --save-pending`, run by `upgrade.sh`); if the upgrade stopped before that, the next setup writes them.
 - A build, or a pull, needs the network when a recipe changed. If a build fails, setup stops
   before it starts or stops anything and records nothing as built. Running
   services stay as they are. Run setup again when the network is back rather
