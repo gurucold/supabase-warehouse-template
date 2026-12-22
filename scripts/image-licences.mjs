@@ -11,7 +11,8 @@
 //       scripts/scan-images.sh runs it on every image it scanned, so a release stops before anything is published.
 //   node scripts/image-licences.mjs renew [SERVICE=IMAGE ...]
 //       reads the images and writes the list and the tables in THIRD_PARTY_NOTICES.md anew, with today's date, and prints what is new and what
-//       is gone. READ WHAT IS NEW BEFORE YOU COMMIT IT: writing it down is the review.
+//       is gone. READ WHAT IS NEW BEFORE YOU COMMIT IT: writing it down is the review. When an image could not be read (exit 2) or anything
+//       failed (exit 1), it says what and writes neither file.
 //   node scripts/image-licences.mjs recipes
 //       the part that needs no image and no Docker: every recipe of docker/docker-compose.yml has an entry, and the licence texts and the
 //       source kept in a recipe are those of the version it pins. Both modes above do this first.
@@ -30,7 +31,7 @@
 // licences/ holds the text of a package that brings none. Where a package offers a choice of licences, all of them are listed.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
@@ -294,10 +295,23 @@ export function tables(ledger) {
   }
   return lines.join('\n').trimEnd();
 }
-function writeNotices(ledger) {
+function noticesWith(ledger) {
   const text = read(NOTICES), from = text.indexOf(MARK.begin), to = text.indexOf(MARK.end);
   if (from === -1 || to < from) throw new Error(`${NOTICES} has lost its image-licences marks`);
-  writeFileSync(join(ROOT, NOTICES), `${text.slice(0, from + MARK.begin.length)}\n${tables(ledger)}\n${text.slice(to)}`);
+  return `${text.slice(0, from + MARK.begin.length)}\n${tables(ledger)}\n${text.slice(to)}`;
+}
+/** Writes the list and the notices, both or neither: each is complete beside its old file before the first old one is replaced. */
+function writeBoth(ledger) {
+  // A list of names stands on one line, so that a change shows as the line of its licence.
+  const list = `${JSON.stringify(ledger, null, 1).replace(/\[\n\s+("[^\]]*")\n\s*\]/g, (_, items) => `[${items.replace(/",\n\s+"/g, '", "')}]`)}\n`;
+  const old = read(LEDGER), files = [[LEDGER, list], [NOTICES, noticesWith(ledger)]].map(([path, text]) => ({ path: join(ROOT, path), next: join(ROOT, `${path}.new`), text }));
+  try {
+    for (const { next, text } of files) writeFileSync(next, text);
+    renameSync(files[0].next, files[0].path);
+    try { renameSync(files[1].next, files[1].path); } catch (error) { writeFileSync(files[0].path, old); throw error; }
+  } finally {
+    for (const { next } of files) rmSync(next, { force: true });
+  }
 }
 
 /** The licences of an image as one SPDX expression; a name SPDX does not know becomes LicenseRef-<name>. */
@@ -368,14 +382,15 @@ function main([mode, ...rest]) {
     }
     failures.push(...seen.problems.map(problem => `${service}: ${problem}`));
   }
-  if (mode === 'renew') {
-    ledger.reviewed = today;
-    // A list of names stands on one line, so that a change shows as the line of its licence.
-    writeFileSync(join(ROOT, LEDGER), `${JSON.stringify(ledger, null, 1).replace(/\[\n\s+("[^\]]*")\n\s*\]/g, (_, items) => `[${items.replace(/",\n\s+"/g, '", "')}]`)}\n`);
-    writeNotices(ledger);
-    console.log(`Wrote ${LEDGER} and ${NOTICES}. Read what is new above, then commit both.`);
-  }
   for (const problem of failures) console.error(`FAIL ${problem}`);
+  if (mode === 'renew') {
+    if (failures.length || unreadable) console.error(`Wrote neither ${LEDGER} nor ${NOTICES}: ${unreadable} image(s) not read, ${failures.length} failure(s), named above. Put that right, then run "renew" again.`);
+    else {
+      ledger.reviewed = today;
+      writeBoth(ledger);
+      console.log(`Wrote ${LEDGER} and ${NOTICES}. Read what is new above, then commit both.`);
+    }
+  }
   if (failures.length && mode === 'check') console.error(`Read what is new, add what it asks for (docs/CONTAINER_SECURITY.md, "Licences of the published images"), then: node scripts/image-licences.mjs renew`);
   return failures.length ? 1 : unreadable ? 2 : 0;
 }

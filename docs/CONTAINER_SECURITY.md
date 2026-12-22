@@ -635,6 +635,7 @@ What to do then:
    place of its source goes into `licences/NOTICE.txt`; a program that no package manager installed goes into `parts`.
 3. Build again, then `WAREHOUSE_STATE_DIR=<the throwaway state> node scripts/image-licences.mjs renew`. It writes the list and the tables
    in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md#published-images) with the day's date and prints what is new. Commit both.
+   When an image could not be read or something failed, it says what, writes neither file and does not end with 0.
 
 With a new version of these, one more step, which `node scripts/image-licences.mjs recipes` (no Docker) asks for:
 
