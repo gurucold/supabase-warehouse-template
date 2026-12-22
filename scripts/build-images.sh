@@ -12,7 +12,8 @@ umask 077
 #                installation that was built before images were saved
 #   --save-pending
 #                build nothing: write the images whose saving an upgrade put off (WAREHOUSE_IMAGE_SAVE_LATER=yes, set by upgrade.sh for its
-#                setup) until the API is open again; nothing when none is pending (config/image-save-pending)
+#                setup) until the API is open again; nothing when none is pending (config/image-save-pending). When a copy, the build record or
+#                the signature could not be written it says so, keeps the note and exits 1; the next build, setup or upgrade tries again
 #   --from-release
 #                as without an option, but an image that has to be built is first pulled from the release this checkout is
 #                at, when there is one for the same recipe (setup.sh uses it). A checkout exactly at a release tag (v1.2.3)
@@ -110,16 +111,17 @@ sign_images() {
   sums="$(cd "$dir" && find . -mindepth 1 -maxdepth 1 -type f -printf '%P\n' | LC_ALL=C sort | xargs -r -d '\n' sha256sum --)" \
     && printf '%s\n' "$sums" > "$dir/SHA256SUMS" && chmod 0600 -- "$dir/SHA256SUMS" \
     && backup_key_ensure "$state" && backup_key_load "$state/config/backup.key" && backup_sign_dir "$dir" "$BACKUP_KEY" \
-    || { rm -f -- "$dir/SHA256SUMS" "$dir/SHA256SUMS.hmac"; echo "Warning: could not sign the saved images in $dir with the backup key, so db:restore-host will not use them. Check config/backup.key (mode 0600, owned by you) and run bash scripts/build-images.sh --save." >&2; return 0; }
+    || { rm -f -- "$dir/SHA256SUMS" "$dir/SHA256SUMS.hmac"; echo "Warning: could not sign the saved images in $dir with the backup key, so db:restore-host will not use them. Check config/backup.key (mode 0600, owned by you) and run bash scripts/build-images.sh --save." >&2; return 1; }
 }
 
-# Written to a temporary name and renamed, so the previous tarball stays whole until the new one is complete.
+# Written to a temporary name and renamed, so the previous tarball stays whole until the new one is complete. Every problem is a warning;
+# the status is 1 when a copy, the build record or the signature is missing. An image the build record does not name is no problem.
 save_images() {
-  local dir="$state/images" entry service image size avail tmp file reserve named
+  local dir="$state/images" entry service image size avail tmp file reserve named status=0
   reserve="$(image_save_reserve)"
   # The services the build record names: restore-host loads only those, so a tarball of any other is not kept.
   named=" $(awk 'NF >= 2 { print $2 }' "$record" 2>/dev/null | tr '\n' ' ')"
-  mkdir -p -- "$dir" && chmod 0700 -- "$dir" || { echo "Warning: could not create $dir; the built images were not saved." >&2; return 0; }
+  mkdir -p -- "$dir" && chmod 0700 -- "$dir" || { echo "Warning: could not create $dir; the built images were not saved." >&2; return 1; }
   for entry in "${built[@]}"; do
     IFS='=' read -r service _ image <<< "$entry"
     if [[ "$named" != *" $service "* ]]; then
@@ -133,6 +135,7 @@ save_images() {
     if [[ ! "$avail" =~ ^[0-9]+$ ]] || ((avail < size + reserve)); then
       rm -f -- "$dir/$service.tar"
       echo "Warning: the $service image was not saved to $dir: less than $((reserve / 1024 ** 3)) GiB would be left on the disk. The image itself is fine; free some space and run bash scripts/build-images.sh --save." >&2
+      status=1
       continue
     fi
     tmp="$dir/.$service.tar.$$"
@@ -141,32 +144,38 @@ save_images() {
     else
       rm -f -- "$tmp" "$dir/$service.tar"
       echo "Warning: could not save the $service image to $dir/$service.tar. The image itself is fine." >&2
+      status=1
     fi
   done
   cp -- "$record" "$dir/.image-recipes.sha256.$$" && mv -f -- "$dir/.image-recipes.sha256.$$" "$dir/image-recipes.sha256" \
-    || echo "Warning: could not copy the build record to $dir." >&2
+    || { echo "Warning: could not copy the build record to $dir." >&2; status=1; }
   # A tarball that the record does not name is of a service that is gone (or of an older layout): nothing would load it.
   for file in "$dir"/*.tar; do
     [[ -e "$file" || -L "$file" ]] || continue
     service="$(basename -- "$file" .tar)"
     [[ "$named" == *" $service "* ]] || rm -f -- "$file"
   done
-  sign_images "$dir"
+  sign_images "$dir" || status=1
+  return "$status"
 }
+# The note goes only when every copy is written and the folder is signed; else the next run tries again. Lines are appended, so the last
+# one of a service is the image in use.
 save_pending_images() {
   local line service
-  local -A seen=()
+  local -A newest=()
   [[ -f "$pending" && ! -L "$pending" ]] || return 0
-  built=()
   while IFS= read -r line; do
     service="${line%%=*}"
-    [[ "$line" == *=*=* && -z "${seen[$service]:-}" ]] || continue
-    seen[$service]=1; built+=("$line")
+    if [[ -n "$service" && "$line" == *=*=* ]]; then newest[$service]="$line"; fi
   done < "$pending"
-  if ((${#built[@]})); then save_images; fi
-  rm -f -- "$pending"
+  built=("${newest[@]}")
+  if ((${#built[@]} == 0)) || save_images; then rm -f -- "$pending"; return 0; fi
+  echo "Warning: not all copies of the images in use are written to $state/images (the reason is above). The facility works, but until they are, db:restore-host on another computer needs the internet for these images. The next build, setup or upgrade tries again; when the cause is gone you can do it now: bash scripts/build-images.sh --save-pending" >&2
+  return 1
 }
-if [[ "$save_pending" == true ]]; then save_pending_images; exit 0; fi
+if [[ "$save_pending" == true ]]; then
+  if save_pending_images; then exit 0; else exit 1; fi
+fi
 if [[ "$save_only" == true ]]; then
   # No build: write the images this installation uses and has (the same list --all would build) to <state>/images.
   plan="$(printf '%s' "$config" | node "$ROOT/scripts/image-recipes.mjs" plan "$record" --all)" || { echo 'Could not work out which images this installation uses.' >&2; exit 1; }
@@ -174,8 +183,8 @@ if [[ "$save_only" == true ]]; then
     if [[ -n "$service" && "$reason" == requested ]]; then built+=("$service=$fingerprint=$image"); fi
   done <<< "$plan"
   ((${#built[@]})) || { echo 'No built image of this installation exists on this host; nothing to save.'; exit 0; }
-  save_images
-  rm -f -- "$pending"
+  # Every image in use is in this list, so nothing is pending after it; a problem was named above and leaves the note.
+  if save_images; then rm -f -- "$pending"; fi
   exit 0
 fi
 
@@ -212,7 +221,7 @@ if [[ -z "$plan" ]]; then
   echo 'Images match their recipes; nothing to rebuild.'
   rm -f -- "$state"/config/prepull-*
   # Left by an upgrade that stopped after its setup; during an upgrade it waits until the API is open.
-  [[ "${WAREHOUSE_IMAGE_SAVE_LATER:-}" == yes || ! -f "$pending" ]] || save_pending_images
+  [[ "${WAREHOUSE_IMAGE_SAVE_LATER:-}" == yes || ! -f "$pending" ]] || save_pending_images || true
   [[ -d "$state/images" ]] || echo "Tip: no copy of the built images is kept yet. bash scripts/build-images.sh --save writes one to $state/images, so a lost-host rebuild does not depend on the internet."
   exit 0
 fi
@@ -422,10 +431,14 @@ fi
 node "$ROOT/scripts/image-recipes.mjs" record "$record" "${built[@]}"
 rm -f -- "$state"/config/prepull-*
 
-if [[ "${WAREHOUSE_IMAGE_SAVE_LATER:-}" == yes ]] && (umask 077; printf '%s\n' "${built[@]}" >> "$pending"); then
+if [[ "${WAREHOUSE_IMAGE_SAVE_LATER:-}" != yes && ( ! -f "$pending" || -L "$pending" ) ]]; then
+  save_images || true
+elif ! (umask 077; printf '%s\n' "${built[@]}" >> "$pending"); then
+  save_images || true
+elif [[ "${WAREHOUSE_IMAGE_SAVE_LATER:-}" == yes ]]; then
   echo 'The copies of these images are written once the API is open again (upgrade.sh runs scripts/build-images.sh --save-pending).'
 else
-  save_images
+  save_pending_images || true  # An earlier run left copies to write; these join them.
 fi
 if [[ "$from_release" == true ]]; then
   echo "Taken from the release: ${#pulled[@]} ($already_here already on this host) (${pulled[*]:-none}); built ${#services[@]} here (${services[*]:-none}). The next start replaces the containers whose image changed."

@@ -840,7 +840,8 @@ main() {
     bash "$ROOT/scripts/pre-images.sh" prune "$FROM_LABEL" "$PRE_IMAGES" || warn 'could not remove all images of earlier upgrades (message above); they hold disk space until you remove them by hand or the next upgrade does.'
   fi
   step 'Save copies of the new images for a lost host (the API is open)'
-  bash "$ROOT/scripts/build-images.sh" --save-pending || warn "could not write the copies of the new images to $STATE/images (message above). The upgrade itself is done; write them with: bash scripts/build-images.sh --save"
+  local COPIES=yes
+  bash "$ROOT/scripts/build-images.sh" --save-pending || { COPIES=no; warn "could not write all copies of the new images to $STATE/images (message above). The upgrade itself is done; the next setup or upgrade tries again."; }
 
   step "What $TO_LABEL asks of the operator"
   local CL_TO="$TAG"
@@ -854,5 +855,6 @@ main() {
   say "  - a USB backup drive: sudo bash scripts/backup-usb.sh setup --state \"\$WAREHOUSE_STATE_DIR\"   (it prints your earlier choices; check that line)"
   say '  - the public check: node scripts/doctor.mjs'
   say "  - the operator actions listed above"
+  [[ "$COPIES" == yes ]] || say "  - the copies of the new images for a lost host are not all written (warning above). When the cause is gone: bash scripts/build-images.sh --save-pending"
 }
 main "$@"; exit $?

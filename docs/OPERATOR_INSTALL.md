@@ -3028,7 +3028,7 @@ and cost only disk; `docker image rm <ref>` removes one).
 - After a build or a pull, every image is also written to `$WAREHOUSE_STATE_DIR/images/<service>.tar` (an older tarball of
   that service is replaced) and the folder is signed with the backup key. See [Backup and restore](#backup-and-restore) for what
   they are for; the USB backup copies the folder to the drive. A save that fails is a warning, not a failed build. During an upgrade the
-  copies are written after the API is open again (`bash scripts/build-images.sh --save-pending`, run by `upgrade.sh`); if the upgrade stopped before that, the next setup writes them.
+  copies are written after the API is open again (`bash scripts/build-images.sh --save-pending`, run by `upgrade.sh`); if the upgrade stopped before that, or a copy or the signature could not be written (the upgrade says so and goes on), the next setup or upgrade tries again.
 - A build, or a pull, needs the network when a recipe changed. If a build fails, setup stops
   before it starts or stops anything and records nothing as built. Running
   services stay as they are. Run setup again when the network is back rather
