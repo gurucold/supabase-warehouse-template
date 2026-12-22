@@ -9,7 +9,7 @@ import { MONITOR_LIMITS, SUBMIT_TIMEOUT_MS, nextMonitorStep, monitorWorstCaseMs,
 // CUPS reports as final now finishes a job; a job that disappears, or that is
 // still running when the time is up, is recorded as unknown.
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
-const workerTimeoutMs = Number(/workerTimeoutMs:\s*(\d+)/.exec(read('functions/main/index.ts'))?.[1]);
+const workerTimeoutMs = Number(/EdgeRuntime\.userWorkers\.create\(\{[\s\S]*?workerTimeoutMs:\s*(\d+)/.exec(read('functions/main/index.ts'))?.[1]);
 
 test('only a final CUPS state finishes a job', () => {
   for (const [state, status] of [[9, 'completed'], [7, 'cancelled'], [8, 'failed'], ['completed', 'completed'], ['canceled', 'cancelled'], ['aborted', 'failed']]) {
