@@ -330,7 +330,8 @@ Test: `tests/packaging_rule_142.sql`.
   is 100 in the first and 10 in the second. `get_customer_activity_detail`, `get_all_customer_activity_summary`, `get_all_grn_activity`,
   `get_all_dispatch_activity`, `get_customer_grn_activity`, `get_customer_dispatch_activity`, `get_customer_invoice_summary` and
   `get_operations_dashboard` answer `{success:false, error, error_code:'INVALID_INPUT'}` for a range that is empty, runs backwards or is
-  longer than 50 years. `submit_connection_notes` stores at most 2,000 notes of one login in 24 hours and answers further ones as done.
+  longer than 50 years (in `get_customer_invoice_summary` a last day after today counts as today for the length, so "everything up to 2999" is
+  answered). `submit_connection_notes` stores at most 2,000 notes of one login in 24 hours and answers further ones as done.
 - **Staff read payments in the reports (owner, 2026-12-22, WH-764).** `get_customer_invoice_summary` (each invoice's payments, `paid` and pending
   amounts) and `get_customer_activity_detail` (the sums) answer staff as they answer administrators and supervisors. Where staff get no
   payments, the invoice list (`get_invoices_list`) and the phone's copy, it stays so.

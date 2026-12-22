@@ -6,8 +6,9 @@
 --     is longer than 50 years, before it reads anything: {success:false, error, error_code:'INVALID_INPUT'}. None of the eight had a check:
 --     get_customer_activity_detail, get_all_customer_activity_summary, get_all_grn_activity, get_all_dispatch_activity,
 --     get_customer_dispatch_activity, get_operations_dashboard, and, after their own defaults for a day left out, get_customer_grn_activity
---     and get_customer_invoice_summary. (get_accountant_pack, get_temperature_report and get_sensor_hourly have narrower limits of their
---     own. The lists that take moments, such as get_all_grn_items, stay open to both sides: the app sends 1900 to 9999 for "no end", and a
+--     and get_customer_invoice_summary. In the last one a day after today counts as today for the length: a customer account's invoice list asks
+--     for 2000-01-01 to 2999-12-31, its "everything", and a later day is no more work (the months come from the invoices).
+--     (get_accountant_pack, get_temperature_report and get_sensor_hourly have narrower limits of their own. The lists that take moments, such as get_all_grn_items, stay open to both sides: the app sends 1900 to 9999 for "no end", and a
 --     wider range is no more work for them than none.)
 --  2. S7, rows: fourteen lists gave as many rows as they were asked for. They give at most 5,000 now; NULL, which meant "all", is the same
 --     5,000 (the largest number the app or a report asks for is 2,001). get_all_dispatch_items answers a number over its own 1,000 with
@@ -96,7 +97,21 @@ $m$    v_to_date := COALESCE(p_to_date, warehouse_security.business_date(now()))
         RETURN jsonb_build_object('success', false, 'error', 'Choose a period of 50 years or less that does not end before it starts', 'error_code', 'INVALID_INPUT');
     END IF;
 $m$
-]) FROM (VALUES ('public.get_customer_grn_activity(uuid,date,date)'), ('public.get_customer_invoice_summary(uuid,date,date,integer)')) r(name);
+]) FROM (VALUES ('public.get_customer_grn_activity(uuid,date,date)')) r(name);
+
+SELECT pg_temp.patch_function('public.get_customer_invoice_summary(uuid,date,date,integer)'::regprocedure, ARRAY[
+$m$    v_to_date := COALESCE(p_to_date, warehouse_security.business_date(now()));
+$m$
+], ARRAY[
+$m$    v_to_date := COALESCE(p_to_date, warehouse_security.business_date(now()));
+    -- WH-752 (migration 314): an empty, backward or endless range is refused before any work. A last day after today counts as today for the length:
+    -- the invoice list of a customer account asks for 2000-01-01 to 2999-12-31, which is all of its invoices.
+    IF warehouse_security.report_range_refused(v_from_date, CASE WHEN isfinite(v_to_date)
+         THEN LEAST(v_to_date, GREATEST(v_from_date, warehouse_security.business_date(now()))) ELSE v_to_date END) THEN
+        RETURN jsonb_build_object('success', false, 'error', 'Choose a period of 50 years or less that does not end before it starts', 'error_code', 'INVALID_INPUT');
+    END IF;
+$m$
+]);
 
 -- ===== 2. the rows of a list =====
 SELECT pg_temp.after_authorize(r.name, format($t$  -- WH-752 (migration 314): at most 5,000 rows, whatever is asked for (NULL is no limit in SQL, and LEAST passes over it).
