@@ -14,10 +14,12 @@ RUN before="$(sha256sum package-lock.json | cut -d' ' -f1)" \
     && if [ "$before" != "$after" ]; then echo "package-lock.json changed during npm install ($before -> $after); regenerate it with: npx -y npm@12.2.1 install --package-lock-only --ignore-scripts --lockfile-version 2 (docker/storage/README.md; npm@11.12.1 writes the same lock)" >&2; exit 1; fi \
     && npm ls --omit=dev --all > /dev/null
 
-# Stage 2 (the image that runs): a clean Node image of the same version and Alpine as the publisher's (26.13.1,
-# 3.24), without the compilers and Python of stage 1, with only the patched /app copied over. Keep the Node
-# version in step with stage 1's (docker/storage/README.md).
-FROM node:26.13.1-alpine3.24@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
+# Stage 2 (the image that runs): a clean Node image of the publisher's major and Alpine (26, 3.24), without the
+# compilers and Python of stage 1, with only the patched /app copied over. The Node that runs is this stage's: stage 1's
+# own (an older 26) only runs npm during the build, and its binary is not in /app, so it does not reach this image. Never
+# older than stage 1's; newer when Node has a security fix the publisher's lacks (docker/storage/README.md).
+# 26.15.1 fixes CVE-2026-143945 (JSON.parse).
+FROM node:26.15.1-alpine3.24@sha256:dd6f241b9c59c6b93629e3b597f4581a834bce342b9834a68cd6cb264abe113f
 # Alpine base: take the distribution's security updates first. No package manager at run time.
 RUN apk upgrade --no-cache \
     && rm -rf /root/.npm /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
