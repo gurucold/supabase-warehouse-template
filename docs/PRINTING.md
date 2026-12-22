@@ -189,6 +189,9 @@ row is written after the send, as before.
 - **`unknown` outcomes.** The status monitor records completed, cancelled or failed only from a final state CUPS reports; a job CUPS
   no longer lists, or one still running after 35 s, is `unknown`. The submission is given up after 8 s
   (`functions/_shared/print-monitor-rule.ts`).
+- **At most 100 papers at a time.** A range that holds more than 100 GRNs, dispatches or invoices prints nothing and is refused with
+  `TOO_MANY_DOCUMENTS`, so nobody believes that the rest came out too. Cancelled invoices and numbers that do not exist do not count,
+  and a request cannot change the limit (`functions/_shared/print-limit.ts`).
 - **Indian financial year.** An invoice print without `inv_fin_year` uses the current Indian financial year (1 April to 31 March).
 
 ## Still physical acceptance

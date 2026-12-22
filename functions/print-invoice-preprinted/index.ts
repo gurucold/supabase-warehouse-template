@@ -2,6 +2,7 @@ import { restClient } from '../_shared/supabase-rest.ts'
 import { monitorPrintJobStatus } from '../_shared/print-status-monitor.ts'
 import { submitRawJob, jobOutcome, printFailureBody, configuredPrinterName } from '../_shared/print-transport.ts'
 import { readRequestId, startPrintJob, finishPrintJob, duplicateResponse } from '../_shared/print-request.ts'
+import { PRINT_READ_LIMIT, tooManyDocuments } from '../_shared/print-limit.ts'
 import { groupInvoiceLines, paginateInvoiceRows } from '../_shared/invoice-print-layout.ts'
 import type { InvoicePrintPage } from '../_shared/invoice-print-layout.ts'
 import { lineStorageAmount, cumulativeStorageAmount, resolveInvoiceFinYear, printedMonths } from '../_shared/invoice-print-amounts.ts'
@@ -527,7 +528,7 @@ Deno.serve(async (req) => {
     const userName = userProfile.name;
     const userId = userProfile.auth_user_id;
 
-    const { start_inv_no_str, end_inv_no_str, inv_fin_year, limit_count, debug, request_id } = await req.json();
+    const { start_inv_no_str, end_inv_no_str, inv_fin_year, debug, request_id } = await req.json();
     // Optional: one uuid per user print action, reused for its retries; a repeat is answered without printing (print-request.ts).
     const requestIdRead = readRequestId(request_id);
     if (!requestIdRead.ok) return requestIdRead.response;
@@ -548,7 +549,7 @@ Deno.serve(async (req) => {
         start_inv_no_str: start_inv_no_str,
         end_inv_no_str: end_inv_no_str,
         inv_fin_year: finYear,
-        limit_count: limit_count || 100
+        limit_count: PRINT_READ_LIMIT
       });
 
     if (rpcError || !printData) {
@@ -563,6 +564,11 @@ Deno.serve(async (req) => {
 
     // Cancelled invoices (migration 134) are not printed: the RPC leaves them out and names them here as skipped with the reason 'cancelled'.
     const skipped = Array.isArray(rpcResponse.skipped) ? rpcResponse.skipped : [];
+
+    // WH-732: a range with more than the limit prints nothing. Cancelled invoices (skipped) and numbers that do
+    // not exist do not count.
+    const tooMany = tooManyDocuments(results.length, 'invoices');
+    if (tooMany) return tooMany;
 
     // WH-151: an IGST invoice (no field on the form) and an invoice with a value longer than its field are not printed; each is named
     // in skipped with the reason, as a cancelled one is. The others print.

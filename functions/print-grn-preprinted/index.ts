@@ -2,6 +2,7 @@ import { restClient } from '../_shared/supabase-rest.ts'
 import { monitorPrintJobStatus } from '../_shared/print-status-monitor.ts'
 import { submitRawJob, jobOutcome, printFailureBody, configuredPrinterName } from '../_shared/print-transport.ts'
 import { readRequestId, startPrintJob, finishPrintJob, duplicateResponse } from '../_shared/print-request.ts'
+import { PRINT_READ_LIMIT, tooManyDocuments } from '../_shared/print-limit.ts'
 import { validatePrintAccess, createAuthErrorResponse } from '../_shared/auth-helpers.ts'
 import { sanitizeForPrinter, encodeLatin1 } from '../_shared/printer-text.ts'
 
@@ -449,7 +450,7 @@ Deno.serve(async (req) => {
       .rpc('get_grn_range_for_print', {
         start_gr_no: start_gr_no,
         end_gr_no: end_gr_no,
-        limit_count: 100
+        limit_count: PRINT_READ_LIMIT
       });
 
     if (rpcError || !printData) {
@@ -465,6 +466,9 @@ Deno.serve(async (req) => {
     if (results.length === 0) {
       throw new Error('No GRNs found in specified range');
     }
+    // WH-732: a range with more than the limit prints nothing.
+    const tooMany = tooManyDocuments(results.length, 'GRNs');
+    if (tooMany) return tooMany;
 
     console.log('print-grn-preprinted: Retrieved', results.length, 'GRNs');
 

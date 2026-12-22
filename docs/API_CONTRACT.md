@@ -225,6 +225,11 @@ cancelled the job and the row is `cancelled`; `409 INVALID_STATUS` for a finishe
 print service cannot stop (a bridge job, an `unknown` job, a `queued` row without a CUPS id, or one CUPS no longer holds); `502
 CANCEL_FAILED` when CUPS could not be reached; `400 INVALID_REQUEST` for a missing id.
 
+**At most 100 documents in one print.** A range that holds more is refused by the three preprinted functions with
+`422 {"success": false, "code": "TOO_MANY_DOCUMENTS", "error": "…", "max": 100}`; nothing is printed and no `print_jobs` row is
+written. Cancelled invoices of the range and numbers that do not exist do not count; an invoice that is in the range and is then
+skipped because it does not fit the form does. A request cannot change the limit.
+
 ### Removed in migration 123 (2026-10-21) and the public configuration
 
 `tests/rpc_callers_exist.sql` lists every function the app, the edge functions and fas-sync call and proves it exists after all
