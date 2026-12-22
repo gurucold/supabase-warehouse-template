@@ -219,10 +219,12 @@ BEGIN
     LEFT JOIN (SELECT order_id, item_key, array_agg(lot) AS lots FROM old_name_lots GROUP BY 1, 2) l USING (order_id, item_key)
   ),
   -- A give-back without a lot is told by its dispatch's own reductions, which name the lots, before its description is asked.
+  -- took: what the dispatch had taken from the lot. NULL when a reduction older than migration 121 does not say it (GREATEST would make it 0).
   give_back_lots AS MATERIALIZED (
     SELECT b.rev_id, b.line_no, q.lot, q.took, count(*) OVER (PARTITION BY b.rev_id, b.line_no) AS fits
     FROM give_backs b
-    JOIN (SELECT order_id, dispatch_ref, lot, sum(GREATEST(0, stored_prev_qty - qty))::int AS took
+    JOIN (SELECT order_id, dispatch_ref, lot,
+                 CASE WHEN bool_and(stored_prev_qty IS NOT NULL AND qty IS NOT NULL) THEN sum(GREATEST(0, stored_prev_qty - qty))::int END AS took
           FROM reductions WHERE lot IS NOT NULL GROUP BY 1, 2, 3) q
       ON q.order_id = b.order_id AND q.dispatch_ref = b.dispatch_ref
     WHERE q.lot = b.lot
@@ -289,8 +291,9 @@ BEGIN
   ),
 
   -- ===== The quantity of each lot, event by event =====
-  -- unsure: something happened to this lot or to one that looks like it, and the entry does not say which; its quantity is not known
-  -- from there on, until an entry that names the lot.
+  -- unsure: something happened to this lot or to one that looks like it, and the entry does not say which, or a deleted dispatch gave
+  -- back a number that no entry holds; its quantity is not known from there on, until the next entry that says how many the lot has. That
+  -- entry is not shown as a change, because the quantity before it would be invented.
   events AS (
     SELECT c.order_id, c.rev_id, c.line_no, c.ts, c.kind, c.lot::text AS line_key, c.lot,
            c.grn_no, c.item_name, c.package_mark, c.qty, NULL::int AS stored_prev_qty, NULL::int AS restored_qty, false AS unsure,
@@ -308,9 +311,9 @@ BEGIN
     FROM reductions q
     UNION ALL
     SELECT b.order_id, b.rev_id, b.line_no, b.ts, 'give_back', g.lot::text, g.lot, b.grn_no, b.item_name, b.package_mark, NULL, NULL,
-           LEAST(b.restored_qty, g.took), g.fits > 1, NULL, NULL, NULL, false
+           CASE WHEN g.took IS NOT NULL THEN LEAST(b.restored_qty, g.took) END, g.fits > 1 OR g.took IS NULL, NULL, NULL, NULL, false
     FROM give_backs b JOIN give_back_lots g USING (rev_id, line_no)
-    WHERE b.restored_qty IS NOT NULL AND g.took IS NOT NULL
+    WHERE b.restored_qty IS NOT NULL
   ),
   events_with_prev AS (
     SELECT y.*,
