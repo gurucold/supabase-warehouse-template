@@ -72,15 +72,27 @@ INDEX_STATE='' MARKER='' PART='' FETCH_DROP=0
 RC_RETRIES=3 RC_LL_RETRIES=5 RC_CONTIMEOUT=30s RC_TIMEOUT=5m
 # However a run ends (also at its time limit), what it has done so far is written down first, so that the next one goes on from there.
 cleanup() {
-  local s=$?
+  local s=$? pid
+  trap '' HUP INT TERM   # a second signal (timeout sends one to this process and one to its group) must not cut this short
   trap - EXIT
-  [[ -z "$INDEX_STATE" ]] || index_save "$INDEX_STATE" || true
+  # The parallel steps of a check or a fetch end first: nothing may write into the work folder, or go on, once the lock is free.
+  for pid in $(jobs -p); do kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done
+  # The record is written anew from whole lines only: a file counts as sent or as read back when that was finished before the stop. One that
+  # was half written when the signal came has no signature and another name; it is removed (this run still holds the lock of the uploads).
+  if [[ -n "$INDEX_STATE" ]]; then
+    index_save "$INDEX_STATE" || true
+    rm -f -- "$INDEX_STATE"/config/offsite.index.?????? || true
+  fi
   [[ -z "$MARKER" ]] || rm -f -- "$MARKER" || true
   [[ -z "$PART" ]] || fetch_leave || true
   [[ -z "$WORK" ]] || rm -rf -- "$WORK"
   exit "$s"
 }
 trap cleanup EXIT
+# Without these a signal ends bash and the clean-up does not run. The exit code still says which signal it was (128 plus its number).
+trap "trap '' HUP INT TERM; exit 129" HUP
+trap "trap '' HUP INT TERM; exit 130" INT
+trap "trap '' HUP INT TERM; exit 143" TERM
 
 # ---------------------------------------------------------------- retention (pure)
 # Names on standard input; the names to keep on standard output, oldest first.
