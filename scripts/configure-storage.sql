@@ -32,8 +32,12 @@ DO $$ BEGIN
   END IF;
 END $$;
 ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
--- Administrators and supervisors read, upload and replace image objects freely,
--- but delete only an object that nothing references any more: no grn_images or
+-- Administrators and supervisors read every image object and upload new ones, but the file of a saved photo stays as it is: no signed-in
+-- person writes over it, moves it or renames it, and none is put where a saved photo's file is missing (WH-774). A file is saved when a
+-- grn_images or dispatch_images row that is not pending, a document header column or a confirmed photo of a held item names it. A photo
+-- still on its way (its row is pending, or it is a held photo marked missing) may be sent again over the first file: the app does that for the
+-- photos of held items (upsert), also after the item was accepted.
+-- They delete only an object that nothing references any more: no grn_images or
 -- dispatch_images row and no document header column names it. (The staff helper
 -- warehouse_security.staff_may_remove_image_file is staff-only and also needs a
 -- live document, so the manager rule is written out here; it covers the files of
@@ -42,13 +46,30 @@ DROP POLICY IF EXISTS starter_staff_images ON storage.objects;
 DROP POLICY IF EXISTS starter_manager_images_select ON storage.objects;
 CREATE POLICY starter_manager_images_select ON storage.objects FOR SELECT TO authenticated
 USING (bucket_id IN ('grn-images','dispatch-images') AND (SELECT warehouse_security.active_role()) IN ('admin','supervisor'));
+-- One text for both rules, so an upload, an overwrite and a move (its old and its new name) are held to the same check. The held-photo clause
+-- is added only when its helper exists (migration saved_photo_file_stays), for the reason given at the delete rule below.
 DROP POLICY IF EXISTS starter_manager_images_insert ON storage.objects;
-CREATE POLICY starter_manager_images_insert ON storage.objects FOR INSERT TO authenticated
-WITH CHECK (bucket_id IN ('grn-images','dispatch-images') AND (SELECT warehouse_security.active_role()) IN ('admin','supervisor'));
 DROP POLICY IF EXISTS starter_manager_images_update ON storage.objects;
-CREATE POLICY starter_manager_images_update ON storage.objects FOR UPDATE TO authenticated
-USING (bucket_id IN ('grn-images','dispatch-images') AND (SELECT warehouse_security.active_role()) IN ('admin','supervisor'))
-WITH CHECK (bucket_id IN ('grn-images','dispatch-images') AND (SELECT warehouse_security.active_role()) IN ('admin','supervisor'));
+DO $policy$
+DECLARE
+  v_held text := CASE WHEN to_regprocedure('warehouse_security.held_photo_file_saved(text)') IS NOT NULL
+    THEN E'\n  AND NOT warehouse_security.held_photo_file_saved(name)' ELSE '' END;
+  v_rule text := $sql$(bucket_id IN ('grn-images','dispatch-images') AND (SELECT warehouse_security.active_role()) IN ('admin','supervisor')
+  AND NOT EXISTS (SELECT 1 FROM public.grn_images i WHERE i.storage_path=name AND i.status IS DISTINCT FROM 'pending')
+  AND NOT EXISTS (SELECT 1 FROM public.dispatch_images i WHERE i.storage_path=name AND i.status IS DISTINCT FROM 'pending')
+  AND NOT EXISTS (SELECT 1 FROM public.goodsreceived g WHERE g.gr_image_url IS NOT NULL AND position(name IN g.gr_image_url) > 0)
+  AND NOT EXISTS (SELECT 1 FROM public.dispatch d WHERE d.disp_image_url IS NOT NULL AND position(name IN d.disp_image_url) > 0)$sql$ || v_held || ')';
+BEGIN
+  EXECUTE 'CREATE POLICY starter_manager_images_insert ON storage.objects FOR INSERT TO authenticated WITH CHECK ' || v_rule;
+  EXECUTE 'CREATE POLICY starter_manager_images_update ON storage.objects FOR UPDATE TO authenticated USING ' || v_rule || ' WITH CHECK ' || v_rule;
+END
+$policy$;
+-- A signed upload address (POST /object/upload/sign/...) lets its holder write the file for a minute without these rules, so one asked for
+-- while a photo is on its way could replace the picture after it was saved. The app asks for none; nobody signed in gets one. An upload
+-- always passes the INSERT rule, also when it writes over a file, so this one policy is enough.
+DROP POLICY IF EXISTS starter_no_signed_uploads ON storage.objects;
+CREATE POLICY starter_no_signed_uploads ON storage.objects AS RESTRICTIVE FOR INSERT TO authenticated
+WITH CHECK ((SELECT storage.operation()) IS DISTINCT FROM 'storage.object.sign_upload_url');
 -- The held-photo clause (migration 240, held_item_photos_upload) is added only when its helper exists: this script also runs against a
 -- schema that has not had migration 240 yet, and setup.sh runs it again after every migrate, so the next run creates the full policy.
 DROP POLICY IF EXISTS starter_manager_images_delete ON storage.objects;

@@ -50,8 +50,10 @@ helper uses the existing authorized GRN detail summary instead of a direct
 dispatch-table read. Missing or malformed history fails closed. No application
 RPC signature changed.
 
-Administrators and supervisors can delete an image object only when no image row or document header column still
-names it (`scripts/configure-storage.sql`, run by every setup).
+Administrators and supervisors can delete an image object only when no image row, document header column or held-item photo still
+names it. The file of a saved photo cannot be overwritten, moved or renamed by anybody signed in, administrators included, and no file can be put
+where a saved photo's file is missing; to change a photo, delete it and add a new one. A photo still on its way may be sent again. Nobody signed
+in gets a signed upload address (`scripts/configure-storage.sql`, run by every setup).
 
 **Topics:** [Roles: who may do what](#roles-who-may-do-what); [Orders and dispatches](#orders-and-dispatches); [Invoices, zero charge and item pricing](#invoices-zero-charge-and-item-pricing); [Documents: lock order, input rules and retries](#documents-lock-order-input-rules-and-retries); [Direct table access, images and storage](#direct-table-access-images-and-storage).
 
@@ -698,6 +700,8 @@ What that means for each entry point:
   granted API) attach a file that is already in the document's folder. Only
   administrators and supervisors can put a file there without a registered
   row, so staff have nothing to attach through it.
+- A file belongs to its photo from the confirm on: see the rule on saved
+  photos at the top of this page (WH-774).
 - A row inserted without a status is `pending`. Customers read confirmed image
   rows only; the row of a pending upload, with its upload token, is no longer
   visible to the document's customer.
