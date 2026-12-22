@@ -150,6 +150,9 @@ BEGIN
     'message', 'Customer dispatches retrieved successfully',
     'data', jsonb_build_object(
       -- WH-766 (migration 320): the rows are built in one place, for this list and get_own_dispatch_list.
+      -- WH-551: can_open_grn is set inside customer_dispatch_rows (WH-766, migration 320).
+      -- So is what Migration 260 (WH-539), WH-537 (migration 262) and WH-563 (migration 271) added. Those migrations look for these names
+      -- in this function and leave it alone when they run again.
       'dispatches', warehouse_security.customer_dispatch_rows(v_ids, ARRAY[p_customer_id], p_include_items),
       'pagination', jsonb_build_object(
         'total_count', v_total_count,
@@ -362,11 +365,17 @@ BEGIN
     RETURN jsonb_build_object('success', false, 'error', 'GRN not found or access denied', 'code', 'ACCESS_DENIED');
   END IF;
 
-  -- Each lot is answered by get_grn_item_dispatches itself, its check included, so the two can never differ.
-  SELECT COALESCE(jsonb_agg(jsonb_build_object('grn_item_id', t.id) || (public.get_grn_item_dispatches(t.id)->'data') ORDER BY t.item_name, t.id), '[]'::jsonb)
+  -- Each lot is answered by get_grn_item_dispatches itself, its check included, so the two can never differ. A lot it does not answer
+  -- (success false) is left out: data.items never holds an empty entry.
+  WITH lots AS MATERIALIZED (
+    SELECT t.id, t.item_name, public.get_grn_item_dispatches(t.id) AS answer
+    FROM public.goodsreceived_trl t
+    WHERE t.gr_id = p_grn_id
+  )
+  SELECT COALESCE(jsonb_agg(jsonb_build_object('grn_item_id', l.id) || (l.answer->'data') ORDER BY l.item_name, l.id), '[]'::jsonb)
   INTO v_items
-  FROM public.goodsreceived_trl t
-  WHERE t.gr_id = p_grn_id;
+  FROM lots l
+  WHERE l.answer->>'success' = 'true' AND jsonb_typeof(l.answer->'data') = 'object';
 
   RETURN jsonb_build_object(
     'success', true,

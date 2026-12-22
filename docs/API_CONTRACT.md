@@ -355,7 +355,8 @@ Test: `tests/packaging_rule_142.sql`.
   - `get_customer_invoice_summary(..., p_with_lines)`: `false` leaves `line_items` out of each invoice (`item_count` and `total_quantity`
     stay). Left out or `true`: as before.
   - `get_grn_dispatches(p_grn_id)`: `data.items[]`, one for each lot, `{grn_item_id, dispatches, summary}`, where `dispatches` and `summary`
-    are what `get_grn_item_dispatches` answers for that lot. Same callers, same refusals.
+    are what `get_grn_item_dispatches` answers for that lot. A lot that it does not answer (`success` false) is left out; there is never an
+    empty entry. Same callers, same refusals.
 - **Customers do not see deleted documents**, in the direct reads and in `get_grn_details`, `get_grn_item_dispatches`, `get_dispatch_details`,
   `get_customer_dispatch_items` and `get_customer_stock_analysis_v2` (a deleted receipt or dispatch is "not found"; its lines are left out):
   see [STAFF_GRN_POLICY.md](STAFF_GRN_POLICY.md).
