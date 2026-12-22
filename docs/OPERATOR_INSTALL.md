@@ -653,6 +653,9 @@ an approved, active profile; a **source** is the caller's address
 when a sign-in for that phone was completed from it in the last 90 days (the
 last five such sources are kept).
 
+Numbers that are not known can use at most half of the facility's SMS an hour
+and half of its SMS a day. The rest is kept for known phones.
+
 | Limit | Value | Applies to | When it is reached |
 | --- | --- | --- | --- |
 | Per phone, all sends | `otp_phone_daily_cap`, default 30 in any 24 hours, every source and lane together | every phone | 429 "Too many OTP requests. Try again later." |
@@ -662,7 +665,7 @@ last five such sources are kept).
 | Per source, sends | `otp_source_hourly_sends`, default 30 per hour over all phones; `otp_trusted_source_hourly_sends` (default 120) for the addresses you list in `otp_trusted_source_list` ([below](#the-facilitys-own-wi-fi-address)) | every request with a source | 429 "Too many OTP requests. Try again later." |
 | Warehouse cap | `otp_global_hourly_cap`, 60 per hour on a new install (setup stores it), 300 when the key is absent (an installation made before WH-119); text `0` is the no-send switch (below) | every request | same 429 |
 | Provider requests | `otp_daily_provider_attempt_cap`, 300 on a new install (setup stores it), **off while the key is absent** (an installation made before WH-119; set it, below): the most requests made to MSG91 in any 24 hours, a retry counted as a second request, a refused or timed-out one counted too | every request | same 429, and no SMS is sent |
-| Unknown-number share | `otp_unknown_hourly_cap`, default 60 per hour, part of the warehouse cap | phones that are not known | same 429; known phones are still served |
+| Unknown-number share | half of the warehouse cap an hour, and half of the provider requests in any 24 hours, each rounded up: 30 and 150 with 60 and 300. A stored `otp_unknown_hourly_cap` below the warehouse cap replaces the hourly half; one that is not below it is ignored. Without a daily ceiling there is no daily share | phones that are not known | same 429; known phones still get the rest of both |
 | Wrong codes | 5 per issued code in all, from every source together; sources other than the one that requested the code share 2 of the 5 | every verification | 400 "Invalid or expired OTP" |
 | Per source, failed verifications | `otp_source_hourly_failures`, default 20 per hour over all phones | every verification with a source | 429 "Too many OTP requests. Try again later." |
 | New access requests | 3 per source and `enrollment_daily_cap` (default 30) for the warehouse, per 24 hours | a verified number that has no profile yet | No SMS is sent for a number that would exceed it (429 "Too many OTP requests..."); a verification that exceeds it answers 429 "Too many new access requests. Try again tomorrow." |
@@ -694,7 +697,8 @@ What this means in practice:
 - A caller who shares the user's public address (same Wi-Fi, or the same
   mobile-carrier gateway) is the same source and can use up that user's
   attempts, cooldown and trusted allowance, and a flood from many addresses can
-  fill the warehouse cap. If either happens, add a Cloudflare WAF rate rule on
+  use up the share of unknown numbers, and, for a caller who knows many
+  registered numbers, the rest as well. If either happens, add a Cloudflare WAF rate rule on
   `/functions/v1/operator-otp/request` and `/verify`. A facility whose staff
   all sit behind one public address (the yard Wi-Fi) shares the per-source
   limits too: list that address ([below](#the-facilitys-own-wi-fi-address)).
@@ -754,10 +758,22 @@ hour after its first request), or raise `otp_source_hourly_sends` or
   `--sms-daily-ceiling N` for an unattended setup). A rerun of `setup.sh` without the options changes nothing; with them it stores the
   new figures. An installation that already sends codes keeps what it has: **an upgraded installation has no daily ceiling until you
   set it**, with `bash setup.sh --operator <your usual options> --sms-daily-ceiling 300` or the `INSERT` above. Read both back:
-  `SELECT key, value FROM warehouse_security.auth_config WHERE key IN ('otp_global_hourly_cap','otp_daily_provider_attempt_cap');`.
+  `SELECT key, value FROM warehouse_security.auth_config WHERE key IN ('otp_global_hourly_cap','otp_unknown_hourly_cap','otp_daily_provider_attempt_cap');`.
   When either is reached, a code request answers 429 (`rate_limited`) and the monitor posts `sms_ceiling_reached` once a day
   ([MONITORING.md](MONITORING.md#sms-delivery-and-the-clock)). Pick figures from your members: a facility whose people sign in
   within the same hour (a Monday morning) needs an hourly figure above that wave.
+- **Before a day on which many new people sign in for the first time.** A first code always goes to a number the facility does not know, so three limits decide how many new people get in: half of the hourly ceiling (30), half of the daily ceiling (150), and `enrollment_daily_cap` (30 new access requests in 24 hours). Somebody who asks for a second code uses two. Raise them the day before: the hourly ceiling to at least twice the new people you expect in the busiest hour, the daily ceiling to at least twice those of the day, and `enrollment_daily_cap` to at least those of the day. For 100 new people, 50 of them in one hour, with some room:
+
+  ```sql
+  -- as supabase_admin
+  UPDATE warehouse_security.auth_config SET value='150' WHERE key='otp_global_hourly_cap';
+  UPDATE warehouse_security.auth_config SET value='300' WHERE key='otp_daily_provider_attempt_cap';
+  UPDATE warehouse_security.auth_config SET value='120' WHERE key='enrollment_daily_cap';
+  -- a stored share stays as it is: remove it, so that half of the new hourly ceiling applies
+  DELETE FROM warehouse_security.auth_config WHERE key='otp_unknown_hourly_cap';
+  ```
+
+  Set the figures back afterwards. From one address only 3 new people can ask for access in 24 hours, and this cannot be raised: phones on the facility's Wi-Fi share one address, so let new people use mobile data.
 - **No-send switch.** A cap of text `0` is accepted and blocks every send: set
   `otp_global_hourly_cap` to `0` to stop all SMS at once (every request answers
   429 and no code is created), then back to its value (default `300`) to resume.
@@ -782,9 +798,10 @@ hour after its first request), or raise `otp_source_hourly_sends` or
   ```sql
   SELECT count(*) FROM warehouse_security.otp_provider_attempts WHERE status='success_no_id';
   ```
-- While the unknown-number share of the warehouse cap is used up, a known and
-  an unknown number get different answers, so a caller can tell during that
-  time whether a number is registered. A used-up open lane answers the same
+- While the unknown-number share of the hour or of the day is used up, an
+  unknown number is refused with the same words as at every other limit, but a
+  known number still gets its code. So a caller can tell during that time
+  whether a number is registered. A used-up open lane answers the same
   for both.
 - The name typed by a new user is shown in Enrollment Review. Letters of any
   script, digits, spaces and `. , ' & ( ) / -` are kept, cut to 30 characters;
@@ -792,8 +809,9 @@ hour after its first request), or raise `otp_source_hourly_sends` or
 
 Change a cap with, for example,
 `UPDATE warehouse_security.auth_config SET value='500' WHERE key='otp_global_hourly_cap'`
-(as `supabase_admin`). The unknown-number share can never exceed the warehouse
-cap. The trusted reserve can never exceed the per-phone cap; a reserve equal
+(as `supabase_admin`). The unknown-number share is always part of the warehouse
+cap. An installation made before WH-728 has `otp_unknown_hourly_cap` stored as
+60; delete the key to get half of the warehouse cap instead. The trusted reserve can never exceed the per-phone cap; a reserve equal
 to the cap closes the open lane, so only trusted sources get codes.
 
 **Sessions.** The access token lives one hour (`JWT_EXP`); the app renews it

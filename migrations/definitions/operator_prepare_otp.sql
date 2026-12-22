@@ -12,7 +12,7 @@ DECLARE phone text; limits public.otp_rate_limits; ip_limits public.ip_rate_limi
   global_window timestamptz; cap_text text; global_cap integer; unknown_cap integer;
   known boolean; has_profile boolean; lane text;
   phone_cap integer; trusted_reserve integer; day_total integer; day_open integer;
-  provider_cap integer; provider_used integer;
+  provider_cap integer; provider_used integer; provider_unknown integer;
 BEGIN
   IF COALESCE((SELECT value FROM warehouse_security.auth_config WHERE key='auth_mode'),'') <> 'operator' THEN
     RETURN jsonb_build_object('success',false,'code','unavailable');
@@ -59,7 +59,11 @@ BEGIN
   SELECT value INTO cap_text FROM warehouse_security.auth_config WHERE key='otp_global_hourly_cap';
   global_cap := CASE WHEN cap_text ~ '^[0-9]{1,6}$' THEN cap_text::integer ELSE 300 END;
   SELECT value INTO cap_text FROM warehouse_security.auth_config WHERE key='otp_unknown_hourly_cap';
-  unknown_cap := least(CASE WHEN cap_text ~ '^[0-9]{1,6}$' THEN cap_text::integer ELSE 60 END, global_cap);
+  -- WH-728: numbers this facility does not know get a part of the hour, never all of it, so that nobody can use it up for the people it
+  -- knows: the stored share while it is below the warehouse cap, otherwise half of the cap, rounded up (a small cap still lets a new
+  -- person in).
+  unknown_cap := CASE WHEN cap_text ~ '^[0-9]{1,6}$' THEN cap_text::integer END;
+  IF unknown_cap IS NULL OR unknown_cap >= global_cap THEN unknown_cap := (global_cap+1)/2; END IF;
   SELECT g.hourly_count,g.unknown_count,g.window_started INTO global_count,unknown_used,global_window
     FROM warehouse_security.operator_otp_global_limit g WHERE g.id=true FOR UPDATE;
   IF global_window < now()-interval '1 hour' THEN global_count:=0; unknown_used:=0; global_window:=now(); END IF;
@@ -71,9 +75,13 @@ BEGIN
   SELECT value INTO cap_text FROM warehouse_security.auth_config WHERE key='otp_daily_provider_attempt_cap';
   provider_cap := CASE WHEN cap_text ~ '^[0-9]{1,7}$' THEN cap_text::integer END;
   IF provider_cap IS NOT NULL THEN
-    SELECT COALESCE(sum(a.attempts),0) INTO provider_used FROM warehouse_security.otp_provider_attempts a
+    -- WH-728: of these, requests for numbers that were not known when they asked get at most half, rounded up. A request whose sign-in row
+    -- is gone counts as not known (the rows are kept for at least a day after the code expired, longer than this window).
+    SELECT COALESCE(sum(a.attempts),0), COALESCE(sum(a.attempts) FILTER (WHERE v.quota_known IS NOT TRUE),0)
+      INTO provider_used, provider_unknown
+      FROM warehouse_security.otp_provider_attempts a LEFT JOIN public.otp_verifications v ON v.id=a.request_id
       WHERE a.created_at>now()-interval '24 hours';
-    IF provider_used >= provider_cap THEN RETURN jsonb_build_object('success',false,'code','rate_limited'); END IF;
+    IF provider_used >= provider_cap OR (NOT known AND provider_unknown >= (provider_cap+1)/2) THEN RETURN jsonb_build_object('success',false,'code','rate_limited'); END IF;
   END IF;
   IF p_ip_address IS NOT NULL THEN
     INSERT INTO public.ip_rate_limits(ip_address) VALUES (p_ip_address) ON CONFLICT DO NOTHING;

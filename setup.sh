@@ -298,8 +298,8 @@ bash "$ROOT/scripts/compose.sh" exec -T db psql -X -q -U supabase_admin -d postg
 bash "$ROOT/scripts/compose.sh" exec -T db psql -X -q -U supabase_admin -d postgres -v ON_ERROR_STOP=1 < "$ROOT/scripts/configure-sms.sql"
 # The way requests reach this installation (WH-146), for the pairing functions of migration 170.
 bash "$ROOT/scripts/compose.sh" exec -T db psql -X -q -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -v ingress_mode="$INGRESS_NOW" < "$ROOT/scripts/configure-ingress.sql"
-# The SMS spending ceilings: a given value is stored; a new install without one gets 60 an hour and 300 a day; a facility that already
-# sent codes keeps what it has (scripts/configure-sms-ceiling.sql).
+# The SMS spending ceilings: a given value is stored; a new facility without one gets 60 an hour and 300 a day; an existing one keeps
+# what it has (scripts/configure-sms-ceiling.sql says how it tells them apart).
 bash "$ROOT/scripts/compose.sh" exec -T db psql -X -q -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -v sms_hourly="$SMS_HOURLY" -v sms_daily="$SMS_DAILY" < "$ROOT/scripts/configure-sms-ceiling.sql"
 # Storage owns its schema upgrades; wait for them before creating private buckets
 # and access policies. This starts only storage and its internal dependencies.
