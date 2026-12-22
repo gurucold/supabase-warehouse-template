@@ -768,6 +768,15 @@ hour after its first request), or raise `otp_source_hourly_sends` or
   When either is reached, a code request answers 429 (`rate_limited`) and the monitor posts `sms_ceiling_reached` once a day
   ([MONITORING.md](MONITORING.md#sms-delivery-and-the-clock)). Pick figures from your members: a facility whose people sign in
   within the same hour (a Monday morning) needs an hourly figure above that wave.
+  When only the share of unknown numbers is used up, the monitor posts `sms_unknown_share_hour` or `sms_unknown_share_day` instead: people the
+  facility knows can still sign in, new people get no code. If you expect many new people, raise the ceilings (next point). If not, leave them
+  and see where the requests come from; many from a few addresses, or from addresses you cannot place, point to abuse:
+
+  ```sql
+  -- as supabase_admin: codes asked for by unknown numbers in the last 24 hours, by address
+  SELECT warehouse_security.address_line(ip_address) AS address, count(*) FROM public.otp_verifications
+    WHERE quota_known IS NOT TRUE AND created_at > now() - interval '24 hours' GROUP BY 1 ORDER BY 2 DESC LIMIT 20;
+  ```
 - **Before a day on which many new people sign in for the first time.** A first code always goes to a number the facility does not know, so three limits decide how many new people get in: half of the hourly ceiling (30), half of the daily ceiling (150), and `enrollment_daily_cap` (30 new access requests in 24 hours). Somebody who asks for a second code uses two. Raise them the day before: the hourly ceiling to at least twice the new people you expect in the busiest hour, the daily ceiling to at least twice those of the day, and `enrollment_daily_cap` to at least those of the day. For 100 new people, 50 of them in one hour, with some room:
 
   ```sql

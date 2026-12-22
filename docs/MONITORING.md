@@ -98,6 +98,8 @@ An alert fires after two failing runs in a row (10 minutes), except the event al
 | `pdf_renderer_down` | The function runtime cannot reach the PDF renderer |
 | `sms_delivery` | Checked every hour: more than 20% of the last 24 hours' sign-in code requests (judged from 10 requests up), or more than 10, or at least half of the last hour's (from 5 requests up), were not accepted by the SMS provider (at once; see "SMS delivery") |
 | `sms_ceiling_reached` | The SMS spending ceiling is reached: this hour's SMS sends are at `otp_global_hourly_cap`, or the last 24 hours' SMS sends at `otp_daily_provider_attempt_cap`; code requests are refused until it frees up (at once, then once a day while it lasts) |
+| `sms_unknown_share_hour` | Numbers the facility does not know have used up their share of this hour's sign-in SMS (`otp_unknown_hourly_cap` while it is below `otp_global_hourly_cap`, otherwise half of that). People the facility knows can still sign in; new people get no code until the hour passes (posted and repeated like `sms_ceiling_reached`; see "SMS delivery and the clock") |
+| `sms_unknown_share_day` | The same for the last 24 hours: unknown numbers have used up half of `otp_daily_provider_attempt_cap` (never without a daily ceiling) |
 | `break_glass_used` | A break-glass sign-in code (any worker's) was made or used in the last 24 hours (at once; see "Break-glass sign-in") |
 | `audit_write_failed` | An audit row could not be written in the last 24 hours; the save went through (once a day while it lasts; see "audit_write_failed") |
 | `clock_unsynced` | `timedatectl` says the clock is not synchronised, or the host clock is more than 10 s from the clock of the public address's Cloudflare edge |
@@ -213,6 +215,19 @@ Audit rows cannot be changed or deleted by any API role or the service role (mig
 
 `sms_ceiling_reached` is read every 5 minutes from the counters that `operator_prepare_otp` keeps and posts once a day while a ceiling stays
 reached (set them as OPERATOR_INSTALL.md, "SMS spending ceiling", says). It says the ceiling is reached, not how many people were turned away.
+
+`sms_unknown_share_hour` and `sms_unknown_share_day` come from the same reading. Numbers the facility does not know get only a part of each
+ceiling, and one of these alerts says that this part is used up, for the hour or for the last 24 hours. People the facility knows still get
+their codes; only new people are refused. Like `sms_ceiling_reached`, each repeats once a day while it lasts and clears by itself. When the
+whole ceiling of the same hour or 24 hours is reached too, only `sms_ceiling_reached` stands for it, and the share's alert is posted as
+cleared. When the ceiling of the other one is reached, the text says that nobody gets a code for now. What to do:
+
+- **Many new people are signing in today:** raise the ceilings (OPERATOR_INSTALL.md, "Before a day on which many new people sign in for the first time").
+- **Nobody new is expected:** somebody is probably asking for codes for made-up numbers. Do not raise anything: the share is doing its work, and the
+  rest is kept for your people. OPERATOR_INSTALL.md, "SMS spending ceiling", shows how to see where the requests come from.
+- **A stored `otp_unknown_hourly_cap` of `0`** means that no unknown number ever gets a code, so `sms_unknown_share_hour` stays.
+
+A database whose `operator_prepare_otp` is from before WH-728 has no such share, and neither alert is judged there.
 
 `clock_unsynced` compares two things: systemd's own verdict (`timedatectl show -p NTPSynchronized`) and the difference between
 the host clock and the clock of the facility's public address. The reference is the `ts=` line of `<public address>/cdn-cgi/trace`,
