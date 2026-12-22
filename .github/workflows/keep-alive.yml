@@ -5,7 +5,7 @@ name: Keep scheduled workflows enabled
 # Chrome for Testing, dependency advisory and base image checks would stop without a word. Once a month this workflow does two things:
 #   1. commits a timestamp to .github/KEEPALIVE on the branch `keep-alive`: a push;
 #   2. calls the documented REST endpoint that enables each scheduled workflow (PUT /repos/{owner}/{repo}/actions/workflows/
-#      {workflow}/enable) for every scheduled workflow: ci.yml, cft-freshness.yml, dependency-audit.yml and base-images.yml.
+#      {workflow}/enable) for every scheduled workflow: ci.yml, cft-freshness.yml, dependency-audit.yml, base-images.yml and program-versions.yml.
 #      Enabling a workflow that is enabled changes nothing; one that GitHub had disabled is switched on again.
 # NOT VERIFIED: GitHub does not define "repository activity", so it is unknown whether a push made with the workflow's own
 # GITHUB_TOKEN resets the 60-day clock, and whether the token may call the enable endpoint at all (the run fails loudly if it may
@@ -68,7 +68,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for workflow in ci.yml cft-freshness.yml dependency-audit.yml base-images.yml; do
+          for workflow in ci.yml cft-freshness.yml dependency-audit.yml base-images.yml program-versions.yml; do
             if ! curl --silent --show-error --fail-with-body -X PUT \
               -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/enable"; then

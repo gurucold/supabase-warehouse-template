@@ -1,10 +1,14 @@
-import { validatePrintAccess, createAuthErrorResponse } from '../_shared/auth-helpers.ts'
+import { validatePrintAccess, createAuthErrorResponse, errorName, requestId } from '../_shared/auth-helpers.ts'
 import { printerStatusFromReply } from '../_shared/ipp-validate.ts'
 import { printerStatusFailure } from '../_shared/printer-name.ts'
 import { ippPrinter } from '../_shared/ipp-client.ts'
+import { submitWithTimeout } from '../_shared/print-monitor-rule.ts'
 import { bridgeBaseUrl, cupsQueueUrl, printTransportName, printerName } from '../_shared/print-config.ts'
 
 const json = { 'Content-Type': 'application/json' };
+
+/** How long the printer service may take to answer, on either path (WH-754). */
+const STATUS_TIMEOUT_MS = 5000;
 
 // A configuration error is answered here, not thrown: createAuthErrorResponse replaces the text of every 5xx, and the app should show
 // this one (an administrator can act on it). Same shape as the bridge's "not configured" answer: status 'error', the text in `error`.
@@ -30,7 +34,7 @@ async function bridgeStatus(printer_name: string): Promise<Response> {
   try {
     const response = await fetch(`${base}/health`, {
       headers: { 'X-Print-Token': token, 'X-Printer': printer_name },
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
       redirect: 'error',
     });
     httpStatus = response.status;
@@ -74,7 +78,7 @@ Deno.serve(async (req) => {
       return configError(transport === 'bridge' ? 'PRINTER_NAME is not a valid printer name' : 'PRINTER_NAME is not a valid CUPS queue name');
     }
 
-    console.log(`get-printer-status: User ${userProfile.name} checking printer (${transport})`);
+    console.log(`get-printer-status: role=${userProfile.role} transport=${transport} request_id=${requestId(req)}`);
 
     if (transport === 'bridge') return await bridgeStatus(printer_name);
 
@@ -84,7 +88,7 @@ Deno.serve(async (req) => {
 
     const msg = {
       "operation-attributes-tag": {
-        "requesting-user-name": userProfile.name || "status-check",
+        "requesting-user-name": "status-check", // never the person's name: CUPS keeps a log of its own
         "requested-attributes": [
           "printer-state",
           "printer-state-reasons",
@@ -97,12 +101,14 @@ Deno.serve(async (req) => {
       }
     };
 
-    const result: any = await new Promise((resolve, reject) => {
+    const result: any = await submitWithTimeout(() => new Promise((resolve, reject) => {
       printer.execute("Get-Printer-Attributes", msg, (err: any, res: any) => {
         if (err) reject(err);
         else resolve(res);
       });
-    });
+    }), STATUS_TIMEOUT_MS);
+    // No answer in time: the catch below answers "Printer status unavailable".
+    if (result === null) throw new Error('No answer from the print service in time');
 
     // A reply without the attribute block, a known state or the accepting flag
     // is not read as "ready": the status is unknown.
@@ -132,7 +138,7 @@ Deno.serve(async (req) => {
     );
 
   } catch (error) {
-    console.error('get-printer-status ERROR:', error);
+    console.error(`get-printer-status ERROR: error=${errorName(error)} request_id=${requestId(req)}`);
 
     if (error.status && error.message) {
       return createAuthErrorResponse(error, {}, req);

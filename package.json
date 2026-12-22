@@ -29,6 +29,7 @@
     "retention:apply": "bash scripts/retention.sh apply",
     "storage:retag": "bash scripts/storage-retag.sh",
     "storage:check": "bash scripts/storage-file-check.sh",
+    "storage:unused": "bash scripts/storage-unused-count.sh",
     "check:contract": "node scripts/check-mobile-contract.mjs",
     "doctor": "node scripts/doctor.mjs",
     "test:pooler": "bash tests/pooler-check.sh",

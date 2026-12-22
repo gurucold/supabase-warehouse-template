@@ -58,9 +58,9 @@ const paise = (value: unknown): number => {
   const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : 0;
   return Number.isFinite(n) ? Math.round(n * 100) : 0;
 };
+const indianMoney = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 /** An amount with two decimals and Indian grouping, digits 0-9: 123456.5 -> 1,23,456.50. */
-export const money = (value: unknown): string =>
-  (paise(value) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export const money = (value: unknown): string => indianMoney.format(paise(value) / 100);
 const percent = (value: number): string => `${Number.isInteger(value) ? value : value.toFixed(2).replace(/0$/, '')}%`;
 const one = (value: any) => (Array.isArray(value) ? value[0] : value);
 const stateText = (party: Party): string =>

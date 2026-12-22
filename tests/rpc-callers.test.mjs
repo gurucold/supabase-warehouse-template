@@ -15,7 +15,10 @@ const listed = (heading) => {
   const block = sql.slice(start, sql.indexOf(']) AS n', start));
   return new Set([...block.matchAll(/'([a-z_0-9]+)'/g)].map(m => m[1]));
 };
-const edgeListed = listed('-- The edge functions');
+const edgeListed = new Set([
+  ...listed('-- The edge functions'),
+  ...listed('-- Edge functions (caller token)'),
+]);
 const appListed = listed('-- The app (src/ and app/)');
 
 function sources(dir) {

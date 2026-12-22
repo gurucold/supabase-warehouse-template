@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CUSTOMER_DUES_LIMIT_MS, SYNC, evaluate, evaluateCustomerDues, evaluateSyncCalls, percentile, settings, summarise, syncRows, workload } from './scale-check.mjs';
+import {
+  ACCOUNTANT_PACK_LIMIT_MS, CUSTOMER_DUES_LIMIT_MS, RPC_P95_LIMITS_MS, SYNC, SYNC_EXCEPTIONS,
+  evaluate, evaluateAccountantPack, evaluateCustomerDues, evaluateSyncCalls, partitionSyncFailures,
+  percentile, settings, summarise, syncRows, workload,
+} from './scale-check.mjs';
 import { scaleCounts, scaleSeedSql } from './seed/make-seed.mjs';
 
 test('percentile takes the nearest rank of a sorted list', () => {
@@ -50,16 +54,63 @@ test('settings: the defaults are 60 s, 20 workers, 300 ms, not enforced; bad val
   assert.throws(() => settings({ SCALE_WORKERS: 'many' }), /SCALE_WORKERS/);
 });
 
-test('workload: staff and administrators run the six app calls with limit 20; a customer only its own orders and summary', () => {
-  const calls = workload('staff', { big: 'C', sinceIso: 'T' });
-  assert.deepEqual(calls.map(call => call[0]), ['get_orders_list', 'get_dispatch_list_with_items', 'get_grn_list', 'get_invoices_list', 'get_sensor_polling_data', 'get_customer_invoice_summary']);
-  assert.equal(calls[0][1].p_limit, 20);
-  assert.deepEqual(calls[1][1], { p_page: 1, p_limit: 20 });
-  assert.equal(calls[3][1].p_limit, 20);
-  assert.equal(calls[4][1].p_since_timestamp, 'T');
-  assert.equal(calls[5][1].p_customer_uuid, 'C');
-  assert.deepEqual(workload('admin', { big: 'C', sinceIso: 'T' }), calls);
-  assert.deepEqual(workload('customer', { big: 'C', sinceIso: 'T' }).map(call => [call[0], call[1].p_customer_id ?? call[1].p_customer_uuid]), [['get_orders_list', 'C'], ['get_customer_invoice_summary', 'C']]);
+test('evaluate supports per-RPC p95 limits (WH-758 M28) with fallback to limitMs', () => {
+  const summary = {
+    get_all_grn_items: { calls: 10, errors: 0, p50: 200, p95: 550, max: 700 },
+    get_orders_list: { calls: 10, errors: 0, p50: 400, p95: 1500.1, max: 1800 },
+    unknown_rpc: { calls: 10, errors: 0, p50: 100, p95: 300.1, max: 400 },
+  };
+  const verdict = evaluate(summary, { limitMs: 300, limits: RPC_P95_LIMITS_MS, enforce: true });
+  assert.deepEqual(verdict.failures, [
+    'get_orders_list: p95 1500.1 ms is above 1500 ms',
+    'unknown_rpc: p95 300.1 ms is above 300 ms',
+  ]);
+  assert.deepEqual(verdict.warnings, []);
+});
+
+test('workload: covers WH-730/740/743 lists and reports per role (respecting authorize_rpc)', () => {
+  const staff = workload('staff', { big: 'C', sinceIso: 'T' });
+  assert.deepEqual(staff.map(call => call[2] ?? call[0]), [
+    'get_orders_list',
+    'get_dispatch_list_with_items',
+    'get_dispatch_list_with_items:search',
+    'get_grn_list',
+    'get_all_grn_items',
+    'get_invoices_list',
+    'get_invoiceable_grns',
+    'get_stock_aging_report',
+    'get_sensor_polling_data',
+    'get_customer_invoice_summary',
+  ]);
+  assert.equal(staff[0][1].p_limit, 20);
+  assert.deepEqual(staff[1][1], { p_page: 1, p_limit: 20 });
+  assert.deepEqual(staff[2][1], { p_page: 1, p_limit: 20, p_filters: { search: 'Seed Customer 1' }, p_sort_by: 'disp_no', p_sort_order: 'desc' });
+  assert.deepEqual(staff[4][1], { p_limit: 20, p_offset: 0 });
+  assert.deepEqual(staff[6][1], { p_limit: 20, p_offset: 0 });
+  assert.deepEqual(staff[7][1], { p_customer_uuid: 'C' });
+  assert.equal(staff[8][1].p_since_timestamp, 'T');
+  assert.equal(staff[9][1].p_customer_uuid, 'C');
+
+  const admin = workload('admin', { big: 'C', sinceIso: 'T' });
+  assert.deepEqual(admin.slice(0, staff.length), staff);
+  assert.deepEqual(admin.slice(staff.length).map(call => [call[2] ?? call[0], call[1]]), [
+    ['get_invoices_list:payment_status', { p_limit: 20, p_offset: 0, p_payment_status: 'due' }],
+    ['get_customer_statement', { p_customer_id: 'C' }],
+  ]);
+
+  const customer = workload('customer', { big: 'C', sinceIso: 'T' });
+  assert.deepEqual(customer.map(call => [call[0], call[1].p_customer_id ?? call[1].p_customer_uuid]), [
+    ['get_orders_list', 'C'],
+    ['get_customer_invoice_summary', 'C'],
+    ['get_customer_statement', 'C'],
+    ['get_stock_aging_report', 'C'],
+  ]);
+  // Every sampled workload name has an explicit per-RPC p95 budget.
+  for (const role of ['staff', 'admin', 'customer']) {
+    for (const [name, , sampleName = name] of workload(role, { big: 'C', sinceIso: 'T' })) {
+      assert.ok(Number.isFinite(RPC_P95_LIMITS_MS[sampleName]) && RPC_P95_LIMITS_MS[sampleName] > 0, `budget missing for ${sampleName}`);
+    }
+  }
 });
 
 test('the scale seed: counts for five years, a bounded size, and the default seed untouched', () => {
@@ -117,4 +168,42 @@ test('evaluateCustomerDues: every call must answer within 4 s; a slow call and a
   assert.deepEqual(evaluateCustomerDues([{ ok: true, ms: 100 }, { ok: true, ms: 4000.1 }]), ['get_customer_dues: call 2 took 4000.1 ms, above 4000 ms']);
   assert.deepEqual(evaluateCustomerDues([{ ok: false, ms: 8012.34 }]), ['get_customer_dues: call 1 failed or timed out after 8012.3 ms']);
   assert.deepEqual(evaluateCustomerDues([]), ['get_customer_dues: not timed'], 'no timing is a failure, not a pass');
+});
+
+// WH-758 (M28): named WH-590 exception exempts only admin get_sync_checksums as a warning while keeping all other sync calls hard-failing.
+test('partitionSyncFailures: WH-590 exception warns on admin get_sync_checksums timeout without masking other sync failures', () => {
+  assert.equal(SYNC_EXCEPTIONS.length, 1);
+  assert.equal(SYNC_EXCEPTIONS[0].card, 'WH-590');
+  assert.equal(SYNC_EXCEPTIONS[0].label, 'admin get_sync_checksums');
+
+  const onlyExempt = partitionSyncFailures([
+    { label: 'admin get_sync_page goodsreceived page 1', ok: true, ms: 400, rows: 2000 },
+    { label: 'admin get_sync_checksums', ok: false, ms: 8006.9, rows: null },
+  ]);
+  assert.deepEqual(onlyExempt.failures, []);
+  assert.equal(onlyExempt.warnings.length, 1);
+  assert.match(onlyExempt.warnings[0], /^\[WH-590\] admin get_sync_checksums: failed or timed out after 8006\.9 ms/);
+
+  // Another sync call failing still fails hard even when WH-590 warning is present.
+  const mixed = partitionSyncFailures([
+    { label: 'admin get_sync_page goodsreceived page 1', ok: false, ms: 8010, rows: null },
+    { label: 'admin get_sync_checksums', ok: false, ms: 8006.9, rows: null },
+  ]);
+  assert.deepEqual(mixed.failures, ['admin get_sync_page goodsreceived page 1: failed or timed out after 8010 ms']);
+  assert.equal(mixed.warnings.length, 1);
+
+  // When admin get_sync_checksums passes, neither failure nor warning is emitted.
+  const allGood = partitionSyncFailures([
+    { label: 'admin get_sync_checksums', ok: true, ms: 1200, rows: 12 },
+  ]);
+  assert.deepEqual(allGood, { failures: [], warnings: [] });
+});
+
+// WH-745 / WH-758 (M28): 1-year accountant pack must finish within ACCOUNTANT_PACK_LIMIT_MS (6 s).
+test('evaluateAccountantPack: cold and warm 1-year pack must answer within 6 s', () => {
+  assert.equal(ACCOUNTANT_PACK_LIMIT_MS, 6000);
+  assert.deepEqual(evaluateAccountantPack([{ ok: true, ms: 2800 }, { ok: true, ms: 6000 }]), []);
+  assert.deepEqual(evaluateAccountantPack([{ ok: true, ms: 1500 }, { ok: true, ms: 6000.1 }]), ['get_accountant_pack: call 2 took 6000.1 ms, above 6000 ms']);
+  assert.deepEqual(evaluateAccountantPack([{ ok: false, ms: 8005.4 }]), ['get_accountant_pack: call 1 failed or timed out after 8005.4 ms']);
+  assert.deepEqual(evaluateAccountantPack([]), ['get_accountant_pack: not timed']);
 });

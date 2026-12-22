@@ -164,13 +164,13 @@ WAREHOUSE_INSTALLED_CHECKOUT="$installed" WAREHOUSE_STATE_DIR="$STATE" bash "$HE
 # --- 5. the migrations, applied to a copy of the facility's data -------------------------------------------------------------
 # With --dry-run too: the live database and its files are only read (the backup is restored into a disposable container).
 say
-STATE="$STATE" TO_LABEL="$TO_LABEL" bash "$HERE/upgrade-rehearse.sh" || exit 1
+STATE="$STATE" TO_LABEL="$TO_LABEL" DRY="$DRY" bash "$HERE/upgrade-rehearse.sh" || exit 1
 
 # --- 6. the images of the release, pulled before the API is closed ----------------------------------------------------------
 # After every check that can refuse without needing the network, and before the pause: an operator is not asked to confirm a run that the
 # registry would then refuse. It pulls by digest and never tags (upgrade.sh tags the images that run now as pre-<release> after this).
 say
-STATE="$STATE" TO_SHA="$TO_SHA" TO_LABEL="$TO_LABEL" DRY="$DRY" bash "$HERE/upgrade-prepull.sh" || exit 1
+STATE="$STATE" TO_SHA="$TO_SHA" TO_LABEL="$TO_LABEL" DRY="$DRY" FROM_SHA="${FROM_SHA:-}" WAREHOUSE_INSTALLED_CHECKOUT="$installed" bash "$HERE/upgrade-prepull.sh" || exit 1
 
 say
 if [[ "$pause" == yes ]]; then

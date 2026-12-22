@@ -29,4 +29,6 @@ RUN ["edge-runtime", "--version"]
 # at build time only; the build fails if the worker does not answer.
 COPY warmup /opt/warmup
 RUN bash /opt/warmup/run.sh && rm -rf /opt/warmup /tmp/warmup.log
+# The licence texts the packages do not bring themselves, and where the source of everything is (scripts/image-licences.mjs).
+COPY licences/ /usr/share/licenses/warehouse/
 ENTRYPOINT ["edge-runtime"]

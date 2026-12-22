@@ -7,20 +7,20 @@
 // documents bucket. The answer has the shape of the document PDFs
 // (document-pdf.ts): { success, pdf_url, expires_in, document }.
 import { restClient } from './supabase-rest.ts';
-import { validateUserAccess, createAuthErrorResponse, requestId } from './auth-helpers.ts';
+import { createAuthErrorResponse, requestId } from './auth-helpers.ts';
+import { countedPdf } from './pdf-limit.ts';
 import { securityHeaders } from './security-headers.ts';
-import { htmlToPdf, createFooterHtml } from './pdf-renderer-client.ts';
+import { renderDocumentPdf, createFooterHtml } from './pdf-renderer-client.ts';
 import { reportHtml } from './document-html.ts';
 import { documentRequestBody } from './request-body.ts';
 import { publicBaseUrl } from './public-url.ts';
 import { parseReportRequest } from './report-request.ts';
 import { buildReport, formatCell, reportFilters, reportLevel, reportRefusal, unwrapReportBody } from './report-definitions.ts';
 import { label } from './report-labels.ts';
+import { estimatePages, MAX_PDF_PAGES, REPORT_WIDTHS, SOLO_PDF_PAGES } from './document-pages.ts';
 
-export async function reportPdf(req: Request): Promise<Response> {
+export const reportPdf = countedPdf(async (req) => {
   try {
-    if (req.method !== 'POST') throw { status: 405, message: 'POST required' };
-    await validateUserAccess(req);
     const request = parseReportRequest(await documentRequestBody(req));
     const internal = Deno.env.get('SUPABASE_URL')!;
     const publicUrl = publicBaseUrl(Deno.env.get('SUPABASE_PUBLIC_URL'));
@@ -47,6 +47,9 @@ export async function reportPdf(req: Request): Promise<Response> {
     }
 
     const report = buildReport(request, body);
+    // The same two limits as the other PDFs (WH-755): too long is refused in words, long is rendered alone.
+    const pages = estimatePages(report.rows, REPORT_WIDTHS);
+    if (pages > MAX_PDF_PAGES) throw { status: 400, message: `Document is too long to print (about ${pages} pages; the limit is ${MAX_PDF_PAGES})` };
     const lang = request.lang;
     const now = new Date().toISOString();
     const filters = reportFilters(request, customerName, report, now);
@@ -67,7 +70,8 @@ export async function reportPdf(req: Request): Promise<Response> {
       columns: report.columns, rows: report.rows, totals: report.totals,
       note, empty: report.empty,
     });
-    const pdf = await htmlToPdf(html, { footerHtml: createFooterHtml(company.data.value, report.title, '', note), requestId: requestId(req) });
+    const pdf = await renderDocumentPdf(html, { solo: pages > SOLO_PDF_PAGES, requestId: requestId(req),
+      footerHtml: createFooterHtml(company.data.value, report.title, '', note) });
     // Upload uses server authority only after the report read was authorized.
     const path = `report/${request.report}/${request.customerId ?? 'all'}/${crypto.randomUUID()}.pdf`;
     const upload = await writer.storage.from('documents').upload(path, pdf, { contentType: 'application/pdf', upsert: false });
@@ -90,4 +94,4 @@ export async function reportPdf(req: Request): Promise<Response> {
       headers: { ...securityHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
     });
   } catch (error) { return createAuthErrorResponse(error, securityHeaders, req); }
-}
+});

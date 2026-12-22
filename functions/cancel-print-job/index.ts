@@ -2,10 +2,10 @@
 // Stops a print job for real. Who may cancel: administrators, supervisors and staff, any job (owner decision, migration 123).
 // Body: { "print_job_id": "<uuid>" }. The CUPS job is cancelled first (IPP Cancel-Job); only when CUPS cancelled it is the row
 // marked 'cancelled'. Jobs the print service cannot stop answer 409 CANNOT_CANCEL (see functions/_shared/print-cancel.ts).
-// The cancel_print_job database function only marks a row; the app calls this function instead.
+// The database function cancel_print_job, which only marked a row, refuses everybody since migration 302 (WH-744).
 
 import { securityHeaders } from '../_shared/security-headers.ts'
-import { validatePrintAccess, createAuthErrorResponse } from '../_shared/auth-helpers.ts'
+import { validatePrintAccess, createAuthErrorResponse, errorName, requestId } from '../_shared/auth-helpers.ts'
 import { restClient } from '../_shared/supabase-rest.ts'
 import { CANCELLABLE_STATUSES, cancelCupsJob, cancelDecision, type PrintJobRow } from '../_shared/print-cancel.ts'
 import { printTransportName } from '../_shared/print-config.ts'
@@ -56,10 +56,11 @@ Deno.serve(async (req) => {
       });
     }
 
-    // Only a job still open is marked, so a final state the monitor recorded in the meantime is not overwritten.
+    // Only a job without a final state is marked, so one the monitor recorded in the meantime is not overwritten. The note of an 'unknown'
+    // row ("not confirmed, check the printer") is no longer true once CUPS cancelled the job, so it goes.
     const now = new Date().toISOString();
     const { error: updateError } = await db.from('print_jobs')
-      .update({ status: 'cancelled', completed_at: now, updated_at: now })
+      .update({ status: 'cancelled', completed_at: now, updated_at: now, ...((row as PrintJobRow).status === 'unknown' ? { error_message: null } : {}) })
       .eq('id', id)
       .in('status', [...CANCELLABLE_STATUSES]);
     if (updateError) {
@@ -68,7 +69,7 @@ Deno.serve(async (req) => {
     }
     return reply(200, { success: true, message: 'Print job cancelled', print_job_id: id, cups_job_id: decision.cupsJobId });
   } catch (error) {
-    console.error('cancel-print-job ERROR:', error);
+    console.error(`cancel-print-job ERROR: error=${errorName(error)} request_id=${requestId(req)}`);
     if (error.status && error.message) {
       return createAuthErrorResponse(error, securityHeaders, req);
     }

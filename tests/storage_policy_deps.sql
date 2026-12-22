@@ -9,21 +9,11 @@
 -- stops reading one, changes the list below in the same commit.
 -- The two customer photo policies read goodsreceived.deleted_at and dispatch.deleted_at since migration 137's owner decision: a customer
 -- no longer fetches the file of a deleted document's photo.
+-- WH-764 (migration 315): starter_customer_dispatch_images and starter_customer_grn_images now call warehouse_security.customer_photo_file
+-- instead of referencing public.* columns directly; their direct column dependencies are replaced below.
 DO $$
 DECLARE
   expected text[] := ARRAY[
-    'starter_customer_dispatch_images -> public.dispatch.customer_id',
-    'starter_customer_dispatch_images -> public.dispatch.deleted_at',
-    'starter_customer_dispatch_images -> public.dispatch.id',
-    'starter_customer_dispatch_images -> public.dispatch_images.dispatch_id',
-    'starter_customer_dispatch_images -> public.dispatch_images.status',
-    'starter_customer_dispatch_images -> public.dispatch_images.storage_path',
-    'starter_customer_grn_images -> public.goodsreceived.customer_id',
-    'starter_customer_grn_images -> public.goodsreceived.deleted_at',
-    'starter_customer_grn_images -> public.goodsreceived.id',
-    'starter_customer_grn_images -> public.grn_images.grn_id',
-    'starter_customer_grn_images -> public.grn_images.status',
-    'starter_customer_grn_images -> public.grn_images.storage_path',
     'starter_dispatch_staff_insert -> public.dispatch_images.status',
     'starter_dispatch_staff_insert -> public.dispatch_images.storage_path',
     'starter_dispatch_staff_insert -> public.dispatch_images.uploaded_by',
@@ -45,7 +35,19 @@ DECLARE
     'starter_manager_images_delete -> public.dispatch.disp_image_url',
     'starter_manager_images_delete -> public.dispatch_images.storage_path',
     'starter_manager_images_delete -> public.goodsreceived.gr_image_url',
-    'starter_manager_images_delete -> public.grn_images.storage_path'
+    'starter_manager_images_delete -> public.grn_images.storage_path',
+    'starter_manager_images_insert -> public.dispatch.disp_image_url',
+    'starter_manager_images_insert -> public.dispatch_images.status',
+    'starter_manager_images_insert -> public.dispatch_images.storage_path',
+    'starter_manager_images_insert -> public.goodsreceived.gr_image_url',
+    'starter_manager_images_insert -> public.grn_images.status',
+    'starter_manager_images_insert -> public.grn_images.storage_path',
+    'starter_manager_images_update -> public.dispatch.disp_image_url',
+    'starter_manager_images_update -> public.dispatch_images.status',
+    'starter_manager_images_update -> public.dispatch_images.storage_path',
+    'starter_manager_images_update -> public.goodsreceived.gr_image_url',
+    'starter_manager_images_update -> public.grn_images.status',
+    'starter_manager_images_update -> public.grn_images.storage_path'
   ];
   actual text[];
   missing text[];

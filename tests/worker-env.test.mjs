@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { workerEnv, workerEnvNames } from '../functions/main/worker-env.ts';
+import { HELLO_TEXT, PROOF_LASTS_MS, WORKER_PROOF_PATH, helloAnswerer } from '../functions/main/hello.ts';
 
 const functions = new URL('../functions/', import.meta.url).pathname;
 const router = readFileSync(join(functions, 'main/index.ts'), 'utf8');
@@ -74,7 +75,10 @@ test('every function the router can start has a list, and the router passes only
   // Print routes (refused with PRINTING_OFF while the capability is off), the service-key route, and cancel-print-job, which stays
   // open while printing is off.
   const setOf = variable => [...new RegExp(`const ${variable} = new Set\\(\\[([^\\]]+)\\]\\)`).exec(router)[1].matchAll(/'([a-z-]+)'/g)].map(match => match[1]);
-  assert.deepEqual(setOf('printFunctions'), ['get-printer-status', 'print-via-ipp', 'print-grn-preprinted', 'print-dispatch-preprinted', 'print-invoice-preprinted']);
+  assert.deepEqual(setOf('printFunctions'), ['get-printer-status', 'print-grn-preprinted', 'print-dispatch-preprinted', 'print-invoice-preprinted']);
+  assert.equal(existsSync(join(functions, 'print-via-ipp/index.ts')), false, 'WH-734: print-via-ipp is removed');
+  assert.ok(!allowed.includes('print-via-ipp'), 'WH-734: print-via-ipp is not routable');
+  assert.equal(workerEnvNames['print-via-ipp'], undefined, 'WH-734: print-via-ipp has no worker env list');
   assert.deepEqual(setOf('serviceFunctions'), ['sweep-print-jobs']);
   assert.match(router, /\.\.\.printFunctions, 'cancel-print-job'/);
   for (const name of [...setOf('printFunctions'), 'cancel-print-job', 'sweep-print-jobs']) {
@@ -88,8 +92,8 @@ test('every function the router can start has a list, and the router passes only
   }
   // PRINTBRIDGE_TOKEN reaches the workers that send to the bridge, and no other.
   const withToken = Object.keys(workerEnvNames).filter(name => workerEnvNames[name].includes('PRINTBRIDGE_TOKEN')).sort();
-  assert.deepEqual(withToken, ['get-printer-status', 'print-dispatch-preprinted', 'print-grn-preprinted', 'print-invoice-preprinted', 'print-via-ipp']);
-  assert.deepEqual(Object.fromEntries(workerEnv('print-via-ipp', { ...container, PRINT_TRANSPORT: 'bridge', PRINTER_NAME: 'LQ1310_RAW', PRINTBRIDGE_URL: 'http://192.0.2.1:6632', PRINTBRIDGE_TOKEN: 'unit-token' }))
+  assert.deepEqual(withToken, ['get-printer-status', 'print-dispatch-preprinted', 'print-grn-preprinted', 'print-invoice-preprinted']);
+  assert.deepEqual(Object.fromEntries(workerEnv('print-grn-preprinted', { ...container, PRINT_TRANSPORT: 'bridge', PRINTER_NAME: 'LQ1310_RAW', PRINTBRIDGE_URL: 'http://192.0.2.1:6632', PRINTBRIDGE_TOKEN: 'unit-token' }))
     .PRINTBRIDGE_TOKEN, 'unit-token');
   assert.ok(!workerEnv('get-config', { ...container, PRINTBRIDGE_TOKEN: 'unit-token' }).some(([key]) => key === 'PRINTBRIDGE_TOKEN'));
   // The container environment is read once, as the source the list selects from.
@@ -174,4 +178,60 @@ test('get-public-config runs with the anon key only, never the service-role key 
   const source = readFileSync(new URL('../functions/get-public-config/index.ts', import.meta.url), 'utf8');
   assert.match(source, /rpc\('get_public_config'/);
   assert.doesNotMatch(source, /SERVICE_ROLE/);
+});
+
+test('WH-753 r2: router passes incoming req to answerHello and tags the clean worker Request with EdgeRuntime.applySupabaseTag; helloAnswerer coalesces concurrent /hello/worker calls', async () => {
+  // Router wiring: passes req into answerHello(path, req) and tags the fresh Request with EdgeRuntime.applySupabaseTag(asker, question) before worker.fetch(question).
+  assert.match(router, /if \(name === 'hello'\) return await answerHello\(path, req\);/);
+  assert.match(router, /const question = new Request\('http:\/\/localhost\/hello'\);\s*EdgeRuntime\.applySupabaseTag\(asker, question\);\s*return await worker\.fetch\(question\);/);
+
+  // Coalescing, caching, asker forwarding, and failure handling in helloAnswerer.
+  let clock = 1000;
+  const startedWith = [];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const answer = helloAnswerer({
+    now: () => clock,
+    start: async asker => {
+      startedWith.push(asker);
+      await gate;
+      return new Response(HELLO_TEXT, { status: 200 });
+    },
+  });
+
+  // Plain /hello does not start a worker.
+  const plain = await answer('/hello', new Request('http://localhost/hello'));
+  assert.equal(plain.status, 200);
+  assert.equal(await plain.text(), HELLO_TEXT);
+  assert.equal(startedWith.length, 0);
+
+  // 20 concurrent /hello/worker requests coalesce into ONE start receiving the first asker Request.
+  const askers = Array.from({ length: 20 }, (_, i) => new Request(`http://localhost/hello/worker?n=${i}`));
+  const pending = askers.map(req => answer(WORKER_PROOF_PATH, req));
+  release();
+  const responses = await Promise.all(pending);
+  assert.equal(startedWith.length, 1, '20 concurrent probes start only 1 worker');
+  assert.equal(startedWith[0], askers[0], 'first asker Request is forwarded for EdgeRuntime.applySupabaseTag');
+  for (const res of responses) {
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), HELLO_TEXT);
+  }
+
+  // Within PROOF_LASTS_MS (5 min), cached: no second start.
+  clock += PROOF_LASTS_MS - 1;
+  const cached = await answer(WORKER_PROOF_PATH, new Request('http://localhost/hello/worker'));
+  assert.equal(cached.status, 200);
+  assert.equal(startedWith.length, 1);
+
+  // After PROOF_LASTS_MS, probes start again; a non-200 answer yields 503 and does not cache.
+  let failCalls = 0;
+  const failing = helloAnswerer({
+    now: () => clock,
+    start: async () => { failCalls += 1; return new Response('err', { status: 500 }); },
+  });
+  const bad1 = await failing(WORKER_PROOF_PATH, new Request('http://localhost/hello/worker'));
+  assert.equal(bad1.status, 503);
+  const bad2 = await failing(WORKER_PROOF_PATH, new Request('http://localhost/hello/worker'));
+  assert.equal(bad2.status, 503);
+  assert.equal(failCalls, 2, 'a failed probe is not cached');
 });

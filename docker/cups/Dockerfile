@@ -31,6 +31,9 @@ RUN chown -R root:lpadmin /etc/cups /var/log/cups /var/spool/cups /var/cache/cup
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
+# The licence texts the packages do not bring themselves, and where the source of everything is (scripts/image-licences.mjs).
+COPY licences/ /usr/share/licenses/warehouse/
+
 HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
     CMD lpstat -p "${PRINTER_NAME:-LQ1310_RAW}" 2>/dev/null | head -n 1 | grep -q ' enabled since' || exit 1
 

@@ -38,26 +38,42 @@ if [[ "$DB_PATH" != "$STATE/data/db" || "$STORAGE_PATH" != "$STATE/data/storage"
   echo 'Private database/storage paths differ from this state directory.' >&2
   exit 1
 fi
-ids=$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT")
-for id in $ids; do
-  owner=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$id")
+# Every container of the project must belong to this checkout, and db and storage must use this state's data. One question to Docker for all of
+# them (this wrapper runs many times in an upgrade and in every 5-minute check): one line per container with the fields owner, service, source
+# of the db mount, source of the storage mount, "yes" when PGDATA is where the bind mount is, and "end". A line that does not have exactly
+# these fields, or another number of lines than containers, is refused.
+listed="$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT")"
+containers=()
+if [[ -n "$listed" ]]; then
+  mapfile -t ids <<< "$listed"
+  sep='{{"\x1f"}}'
+  format='{{index .Config.Labels "com.docker.compose.project.working_dir"}}'"$sep"'{{index .Config.Labels "com.docker.compose.service"}}'
+  for destination in /var/lib/postgresql/data /var/lib/storage; do
+    format+="$sep"'{{range .Mounts}}{{if eq .Destination "'"$destination"'"}}{{.Source}}{{end}}{{end}}'
+  done
+  format+="$sep"'{{range .Config.Env}}{{if eq . "PGDATA=/var/lib/postgresql/data"}}yes{{end}}{{end}}'"$sep"'end'
+  inspected="$(docker inspect --format "$format" "${ids[@]}")"
+  mapfile -t containers <<< "$inspected"
+  if ((${#containers[@]} != ${#ids[@]})); then echo "Refusing: the containers of project $PROJECT could not be read." >&2; exit 1; fi
+fi
+for line in "${containers[@]}"; do
+  IFS=$'\x1f' read -r owner service db_source storage_source pgdata end <<< "$line"
   if [[ "$owner" != "$ROOT/docker" ]]; then
     echo "Refusing: project $PROJECT belongs to another checkout." >&2
     exit 1
   fi
-  service=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$id")
+  if [[ "$end" != end ]]; then echo "Refusing: a container of project $PROJECT could not be read." >&2; exit 1; fi
   case "$service" in
-    db) expected="$DB_PATH"; destination='/var/lib/postgresql/data' ;;
-    storage) expected="$STORAGE_PATH"; destination='/var/lib/storage' ;;
+    db) expected="$DB_PATH"; actual="$db_source" ;;
+    storage) expected="$STORAGE_PATH"; actual="$storage_source" ;;
     *) continue ;;
   esac
-  actual=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "'"$destination"'"}}{{.Source}}{{end}}{{end}}' "$id")
   if [[ "$actual" != "$expected" ]]; then
     echo "Refusing: existing $service container uses another data path." >&2
     exit 1
   fi
   # The db container must also keep its data directory where the bind mount is (PGDATA, docker-compose.yml).
-  if [[ "$service" == db ]] && ! docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$id" | grep -qx 'PGDATA=/var/lib/postgresql/data'; then
+  if [[ "$service" == db && -z "$pgdata" ]]; then
     echo "Refusing: existing db container does not use PGDATA=/var/lib/postgresql/data." >&2
     exit 1
   fi

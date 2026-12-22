@@ -15,9 +15,20 @@ This is a short guide for the facility that runs this server. You decide why and
 | Each signed-in phone: the IP address it signed in from and the app's description (user agent, cut to 300 characters) | the session table | Until the session ends or the person signs out; sign-in records are removed by the daily retention pass |
 | The security log (who did what) | `audit_log` | 8 years (2920 days) |
 | Generated PDFs | the private `documents` bucket | 7 days |
+| How many register pages a person had read on a day (only the number; see below) | `warehouse_security.register_photo_reads` | 7 days |
+| That a person asked for a PDF, and when (not which) | `warehouse_security.pdfs_made` | 7 days |
 | Backups | the USB drive and `<state>/backups` | The newest 7 on the host; the USB drive is not pruned |
 
-Nothing else about people leaves the server: there is no central data store. The SMS provider receives a number and a code when someone signs in. Where your copy of the app uses an association's sign-in, the association keeps the mobile number and name. Crash reports go out only if the distributor of the app build switched them on ([TELEMETRY_AND_PRIVACY.md](TELEMETRY_AND_PRIVACY.md)).
+Apart from the photos of register pages described below, if you switch that on, nothing else about people leaves the server: there is no central data store. The SMS provider receives a number and a code when someone signs in. Where your copy of the app uses an association's sign-in, the association keeps the mobile number and name. Crash reports go out only if the distributor of the app build switched them on ([TELEMETRY_AND_PRIVACY.md](TELEMETRY_AND_PRIVACY.md)).
+
+## Photos of the GRN register, if you switch them on
+
+The app can fill in a new GRN from a photo of the paper register page. This is off until you switch it on ([OPERATOR_INSTALL.md](OPERATOR_INSTALL.md#reading-grn-register-pages-from-a-photo)). It brings in another company, Anthropic, which reads the page with its Claude model.
+
+- **What goes to Anthropic:** the photo, with everything written on the page: names, goods, vehicle and remarks. The place, time and phone details that a camera stores in a photo are removed first. Your customer, item and staff lists are not sent; the server compares the names itself.
+- **What stays with you:** the server keeps neither the photo nor what was read, and writes neither to a log. It keeps only how many pages each person had read on a day. The GRN is saved when the person saves it, as always.
+- **How long Anthropic keeps it:** up to 30 days by its own statement (read in December 2026), longer where a law requires it or where content is flagged as breaking its usage policy. It does not use it to train its models without your permission. The account is yours, so the terms you accepted there apply; check them when you switch this on.
+- **Before you switch it on:** your privacy notice must name Anthropic as the company that processes these photos, and say how long it keeps them. Read the notice in the app and check that it does.
 
 ## Answering a person's request
 

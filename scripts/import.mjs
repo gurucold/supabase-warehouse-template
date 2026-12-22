@@ -6,7 +6,8 @@
 // Without --apply it is a dry run: the files are read and checked, the database is asked what an import would do (it really runs the
 // import and rolls it back), and nothing is saved. With --apply the same run is kept, only when there is no error, all or nothing, and only
 // when a backup made and verified today (India) is on record (config/backups-verified.list, as scripts/watch.mjs keeps it).
-// Exit status: 0 = no error, 1 = at least one error (or the database could not be reached, or no backup of today), 2 = wrong usage.
+// Exit status: 0 = no error, 1 = at least one error (or the database could not be reached, or no backup of today), 2 = wrong usage. A saved
+// import of past years whose last step, the fresh statistics, failed is 0 with a warning.
 // The file format, the checks and the answer are in docs/OPERATOR_INSTALL.md, "Import customers, items and rates" and "Import past years".
 //
 // Past years (--folder with any of grns.csv, grn-lines.csv, dispatches.csv, dispatch-lines.csv, invoices.csv, invoice-lines.csv,
@@ -670,15 +671,34 @@ export function historySqlEnd(payload, apply) {
     'RESET ROLE;',
     `TRUNCATE ${STAGE_TABLES()};`,
     'COMMIT;',
-    // Fresh statistics for the lists after an apply (design §1).
-    ...(apply ? ['ANALYZE public.goodsreceived, public.goodsreceived_trl, public.dispatch, public.dispatch_trl, public.invoice, public.invoice_trl, public.payments;'] : []),
     '',
   ].join('\n');
 }
+// Fresh statistics for the lists after an apply (design §1). A psql session of its own, once the import is saved, so that its failure is
+// never taken for a failed import (WH-736).
+export const HISTORY_STATISTICS_SQL = 'ANALYZE public.goodsreceived, public.goodsreceived_trl, public.dispatch, public.dispatch_trl, public.invoice, public.invoice_trl, public.payments;\n';
 
 export const psqlCommand = root => ['bash', [join(root, 'scripts', 'compose.sh'), 'exec', '-T', 'db', 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-d', 'postgres']];
 
-const databaseReason = stderr => (stderr || '').split('\n').map(s => s.replace(/^(psql:[^:]*:\d+: )?ERROR:\s+/, '').trim()).find(s => s && !s.startsWith('LINE') && !s.startsWith('CONTEXT')) || 'the database did not answer';
+// The reason in psql's (or docker's) error output: the first ERROR, FATAL or PANIC line, else the first line that is not a notice or a detail.
+const databaseReason = stderr => {
+  const lines = (stderr || '').split('\n').map(s => s.replace(/^psql:[^:]*:\d+: /, '').trim()).filter(Boolean);
+  const error = lines.find(s => /^(ERROR|FATAL|PANIC):/.test(s)) ?? lines.find(s => /\b(ERROR|FATAL|PANIC):\s/.test(s));
+  const reason = (error ?? lines.find(s => !/^(NOTICE|WARNING|INFO|LINE|CONTEXT|DETAIL|HINT)\b|\blevel=warning\b/.test(s)))?.replace(/^.*?\b(ERROR|FATAL|PANIC):\s+/, '');
+  const row = /CONTEXT:\s+COPY stage_(\w+), line (\d+)/.exec(stderr);   // a refused row of a past-years file, counted below the header
+  return reason ? `${reason}${row ? ` (${row[1].replace('_', '-')}.csv, row ${row[2]} below the header)` : ''}` : 'the database did not answer';
+};
+// How a database program that did not end well ended, for a message: "refused" only when the database said so.
+function databaseFailure({ code, signal, stderr, answered }) {
+  if (/(^|\s)ERROR:\s/m.test(stderr)) return `The database refused the import and nothing was saved: ${databaseReason(stderr)}`;
+  const how = stderr.trim() ? databaseReason(stderr) : `it gave no reason (${signal ? `signal ${signal}` : `exit status ${code}`})`;
+  // The answer had come and the session was lost before COMMIT was confirmed: only a new trial can tell.
+  if (answered) return `The connection to the database was lost while the import was being saved, so it is not certain that it was saved: ${how}. Run it again without --apply: "already there" means that it was saved`;
+  return `The database stopped before the import had ended, and nothing was saved: ${how}`;
+}
+// Whether the database's answer says that this run saves (it comes before COMMIT). The answer itself, not its "masters": those say
+// "applied" in a trial of past years too.
+const saved = stdout => { try { return lastJson(stdout ?? '').applied === true; } catch { return false; } };
 function lastJson(stdout) {
   const last = stdout.split('\n').map(s => s.trim()).filter(Boolean).filter(s => s.startsWith('{')).at(-1);
   try { return JSON.parse(last); } catch { throw new Error('The database answered with something unexpected, and nothing was saved. Check the database log.'); }
@@ -687,38 +707,54 @@ function lastJson(stdout) {
 function runDatabase(sql, command) {
   const [cmd, args] = command;
   const run = spawnSync(cmd, args, { input: sql, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
-  if (run.status !== 0) throw new Error(`The database refused the import and nothing was saved: ${databaseReason(run.stderr)}`);
+  if (run.status !== 0) {
+    throw new Error(databaseFailure({ code: run.status, signal: run.signal, stderr: run.stderr || run.error?.message || '', answered: saved(run.stdout) }));
+  }
   return lastJson(run.stdout);
 }
 
-// One psql session: start, then every file's COPY, then the call; resolves with the answer.
+// One psql session: start, then every file's COPY, then the call; resolves with the answer. psql can end at any moment (a refused row, a
+// stopped database, not enough memory), also while a write waits for the pipe to empty: every write ends with it (WH-736).
 async function runHistory(command, paths, payload, apply) {
   const [cmd, args] = command;
   const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] });
   let stdout = ''; let stderr = '';
   child.stdout.setEncoding('utf8').on('data', d => { stdout += d; });
   child.stderr.setEncoding('utf8').on('data', d => { stderr = (stderr + d).slice(-65536); });
-  const closed = new Promise(resolve => child.on('close', code => resolve(code)));
-  let broken = null;
-  child.stdin.on('error', e => { broken = e; });
-  const write = text => new Promise((resolve, reject) => {
-    if (broken) { reject(broken); return; }
-    if (child.stdin.write(text)) resolve(); else child.stdin.once('drain', resolve);
+  const closed = new Promise(resolve => {
+    child.on('close', (code, signal) => resolve({ code, signal }));
+    child.on('error', e => { stderr += `${e.message}\n`; resolve({ code: e.code, signal: null }); });   // it never started
   });
+  const gone = new Promise(resolve => { closed.then(resolve); child.stdin.on('error', resolve); });
+  const write = async text => {
+    if (child.stdin.write(text)) return;
+    let drained;
+    const drain = new Promise(resolve => { drained = () => resolve(true); child.stdin.once('drain', drained); });
+    if (!await Promise.race([drain, gone.then(() => false)])) { child.stdin.off('drain', drained); ended = true; throw new Error('the database program ended'); }
+  };
+  let failed = null;
+  let ended = false;
   try {
     await write(historySqlStart());
     for (const file of HISTORY_FILES) if (paths[file]) await copyHistoryFile(file, paths[file], write);
     await write(historySqlEnd(payload, apply));
+    child.stdin.end();
   } catch (e) {
+    failed = e;
     child.stdin.destroy();
-    await closed;
-    if (stderr) throw new Error(`The database refused the import and nothing was saved: ${databaseReason(stderr)}`);
-    throw e;
   }
-  child.stdin.end();
-  const code = await closed;
-  if (code !== 0) throw new Error(`The database refused the import and nothing was saved: ${databaseReason(stderr)}`);
+  const { code, signal } = await closed;
+  if (code !== 0 || ended) throw new Error(databaseFailure({ code, signal, stderr, answered: saved(stdout) }));
+  if (failed) throw failed;   // a file that changed between the check and the load
   return lastJson(stdout);
+}
+
+// null, or why the statistics could not be refreshed. The import is saved by then.
+function refreshStatistics(command) {
+  const [cmd, args] = command;
+  const run = spawnSync(cmd, args, { input: HISTORY_STATISTICS_SQL, encoding: 'utf8' });
+  if (run.status === 0) return null;
+  return run.stderr?.trim() ? databaseReason(run.stderr) : run.error?.message ?? 'the database did not answer';
 }
 
 // ---- Output --------------------------------------------------------------------------------------------------------------------
@@ -855,12 +891,14 @@ export async function main(argv, env = process.env, out = line => console.log(li
   }
 
   let report;
+  let statistics = null;
   const payload = payloadFor(checked);
   try {
     if (!history) report = (deps.runDatabase ?? runDatabase)(buildSql(payload, opts.apply), command);
     else {
       payload.history_files = HISTORY_FILES.filter(f => paths[f]).map(f => ({ name: `${f}.csv`, sha256: historyChecked[f].sha256, rows: historyChecked[f].read }));
       report = await runHistory(command, paths, payload, opts.apply);
+      if (report.applied) statistics = refreshStatistics(command);
     }
   } catch (e) { console.error(e.message); return 1; }
 
@@ -911,9 +949,11 @@ export async function main(argv, env = process.env, out = line => console.log(li
   const anyNew = HISTORY_FILES.some(f => paths[f] && report.files[f].add > 0) || FILES.some(f => checked[f] && report.masters?.files[f]?.add > 0);
   if (added) out(anyNew ? 'Saved, all in one go. Each imported document is marked Imported and can\'t be changed in the app.' : 'Nothing new was saved: every document was already there.');
   else out('No errors. Compare the sign-off totals with the old system, then run again with --apply to save.');
+  if (statistics) out(`The import is saved. Only its last step failed, the fresh statistics for the lists: ${statistics}. Restore nothing and do not run it again; the database refreshes them by itself.`);
   return 0;
 }
 
 if (isMain(import.meta.url)) {
+  process.exitCode = 1;   // until the run has ended: one that breaks off is never "no error"
   main(process.argv.slice(2)).then(code => { process.exitCode = code; }, e => { console.error(basename(process.argv[1]) + ': ' + e.message); process.exitCode = 1; });
 }

@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeState, scriptRoot, repo, backupKey, hmacHex } from './backup-test-helpers.mjs';
+import { expression } from '../scripts/image-licences.mjs';
 import { createHash } from 'node:crypto';
 
 // scripts/build-images.sh from a private copy of the operator scripts, against a
@@ -36,6 +37,9 @@ function fixture() {
   const state = makeState(scratch);
   const root = scriptRoot(scratch);
   copyFileSync(join(repo, 'scripts/image-recipes.mjs'), join(root, 'scripts/image-recipes.mjs'));
+  copyFileSync(join(repo, 'scripts/image-licences.mjs'), join(root, 'scripts/image-licences.mjs'));
+  mkdirSync(join(root, 'docker'), { recursive: true });
+  copyFileSync(join(repo, 'docker/image-licences.json'), join(root, 'docker/image-licences.json'));
   const services = {};
   const recipe = (service, { profiles, context = service } = {}) => {
     const dir = join(root, 'docker', context);
@@ -403,7 +407,7 @@ test('--save writes the images in use without building; with nothing to rebuild 
     assert.equal(none.status, 0, none.stderr);
     assert.match(none.stdout, /No built image of this installation exists on this host; nothing to save\./);
     assert.equal(existsSync(images(f)), false);
-    assert.match(run(f, { args: ['--save', '--all'] }).stderr, /Usage: bash scripts\/build-images\.sh \[--all \| --no-cache \| --replace-optional \| --save\]/);
+    assert.match(run(f, { args: ['--save', '--all'] }).stderr, /Usage: bash scripts\/build-images\.sh \[--all \| --no-cache \| --replace-optional \| --save \| --save-pending\]/);
   } finally { cleanup(f); }
 });
 
@@ -634,7 +638,7 @@ test('setup.sh builds before its first start; setup.sh and start.sh replace opti
     const replace = script.findIndex(line => line.startsWith('bash "$ROOT/scripts/build-images.sh" --replace-optional'));
     const adjacent = name === 'setup.sh' ? script[fullStart + 1] === 'if [[ -n "$LOCAL_ONLY" ]]; then' : lanStart === fullStart + 1;
     assert.ok(fullStart > 0 && adjacent && lanStart > fullStart && replace > lanStart, `${name} replaces optional services after the full start and the LAN start`);
-    if (name === 'setup.sh') assert.ok(script.some(line => line.startsWith("  bash \"$ROOT/scripts/lan.sh\" start || echo 'Warning: the LAN fallback was not started")), 'a facility with a public address starts the fallback as a warning at most');
+    if (name === 'setup.sh') assert.ok(script.some(line => line.startsWith("  bash \"$ROOT/scripts/lan.sh\" default || echo 'Warning: the LAN fallback was not started")), 'a facility with a public address starts the fallback as a warning at most');
   }
   assert.ok(!lines('start.sh').includes('bash "$ROOT/scripts/build-images.sh"'), 'start.sh never builds');
 });
@@ -962,7 +966,7 @@ test('without --from-release nothing is fetched or pulled, whatever the tag; the
     for (const args of [['--from-release', '--all'], ['--all', '--from-release']]) {
       const refused = run(f, { args });
       assert.notEqual(refused.status, 0);
-      assert.match(refused.stderr, /Usage: bash scripts\/build-images\.sh \[--all \| --no-cache \| --replace-optional \| --save\]\n   or: bash scripts\/build-images\.sh --from-release/);
+      assert.match(refused.stderr, /Usage: bash scripts\/build-images\.sh \[--all \| --no-cache \| --replace-optional \| --save \| --save-pending\]\n   or: bash scripts\/build-images\.sh --from-release/);
     }
     // setup.sh passes it; start.sh never builds.
     assert.match(readFileSync(join(repo, 'setup.sh'), 'utf8'), /^bash "\$ROOT\/scripts\/build-images\.sh" --from-release$/m);
@@ -1099,8 +1103,10 @@ test('publish-images puts the commit and the release on every image as OCI label
     const commit = git(f, 'rev-parse', 'HEAD');
     const result = publish(f, ['v1.2.3', out]);
     assert.equal(result.status, 0, result.stderr);
-    // The labelling build starts FROM the tag it is about to replace, so it is the scanned image's layers plus two labels.
-    assert.equal(result.relabels, SCANNED.map(service => `build --pull=false --label org.opencontainers.image.revision=${commit} --label org.opencontainers.image.version=v1.2.3 --tag ${REGISTRY}/${service}:v1.2.3 - | FROM ${REGISTRY}/${service}:v1.2.3`).join('\n'));
+    // The labelling build starts FROM the tag it is about to replace, so it is the scanned image's layers plus the OCI labels.
+    const repository = `https://github.com/${process.env.GITHUB_REPOSITORY || 'gurucold/supabase-warehouse-template'}`;
+    const ledger = JSON.parse(readFileSync(join(repo, 'docker/image-licences.json'), 'utf8'));
+    assert.equal(result.relabels, SCANNED.map(service => `build --pull=false --label org.opencontainers.image.revision=${commit} --label org.opencontainers.image.version=v1.2.3 --label org.opencontainers.image.source=${repository} --label org.opencontainers.image.documentation=${repository}/blob/v1.2.3/THIRD_PARTY_NOTICES.md --label org.opencontainers.image.licenses=${expression(ledger.images[service])} --tag ${REGISTRY}/${service}:v1.2.3 - | FROM ${REGISTRY}/${service}:v1.2.3`).join('\n'));
     assert.equal(result.pushes, SCANNED.map(service => `${REGISTRY}/${service}:v1.2.3`).join('\n'), 'the labelled images are the ones pushed');
     // The label is what a facility reads back from the pushed tag.
     for (const service of SCANNED) assert.equal(readFileSync(join(f.scratch, 'labels', `${REGISTRY}/${service}:v1.2.3`.replace(/[/:]/g, '_')), 'utf8'), commit);

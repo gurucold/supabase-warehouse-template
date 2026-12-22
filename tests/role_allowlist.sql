@@ -85,7 +85,7 @@ INSERT INTO ra_rpc(name,staff,customer) VALUES
  -- WH-432: every signed-in account lists only its own unexpired sessions (tests/own_sessions_list_432.sql)
  ('list_own_sessions',true,'any'),
  -- a customer's own documents, carts and reports; staff for every customer
- ('get_grn_details',true,'own'),('get_grn_item_dispatches',true,'own'),('get_grn_item_rates',true,'own'),('get_dispatch_details',true,'own'),
+ ('get_grn_details',true,'own'),('get_grn_dispatches',true,'own'),('get_grn_item_dispatches',true,'own'),('get_grn_item_rates',true,'own'),('get_dispatch_details',true,'own'),
  ('get_invoice_data',true,'own'),('get_invoice_detail',true,'own'),('get_invoice_items_detailed',true,'own'),
  ('get_order_with_items',true,'own'),('add_item_to_order',true,'own'),
  ('update_order_item_quantity',true,'own'),('remove_item_from_order',true,'own'),('get_order_change_log',true,'own'),
@@ -98,6 +98,8 @@ INSERT INTO ra_rpc(name,staff,customer) VALUES
  ('get_customer_order',true,'own'),
  ('get_customer_grn_activity',true,'own'),('get_customer_grn_items',true,'own'),
  ('get_customer_grns_with_stock_dispatch_sorted',true,'own'),
+ -- WH-766 (migration 320): a customer account's own dispatches by page; body scopes strictly to own_customer_ids(), staff stay refused
+ ('get_own_dispatch_list',false,'any'),
  ('get_customer_dispatch_list',true,'own'),('get_customer_dispatch_items',true,'own'),
  ('get_customer_invoice_summary',true,'own'),
  -- admitted for staff by migration 45; a customer with an own customer id
@@ -110,8 +112,12 @@ INSERT INTO ra_rpc(name,staff,customer) VALUES
  ('hold_items',true,'no'),('mark_held_item_seen',true,'no'),('get_held_items',false,'no'),('get_held_item',false,'no'),('decide_held_item',false,'no'),
  -- WH-304 held photos: the recorder (or the administrator who moved the item) registers and confirms a photo; the body refuses everyone else
  ('register_held_photo_upload',true,'no'),('confirm_held_photo_upload',true,'no'),('mark_held_photo_missing',true,'no'),
+ -- WH-693 GRN number clash notices: administrators and supervisors, read only
+ ('get_grn_number_clashes',false,'no'),
  -- warehouse-wide: staff documents (migrations 18 to 28)
  ('save_grn',true,'no'),('update_grn',true,'no'),('set_lot_rack_and_mark',true,'no'),('check_grn_exists',true,'no'),('get_next_grn_number',true,'no'),
+ -- WH-706 (migration 288): whoever may create a GRN; never a customer account
+ ('register_photo_check',true,'no'),('register_photo_take',true,'no'),
  -- the numbering rules (migration 127): staff are suggested the next number; supervisors read the rules, administrators change them
  ('suggest_document_number',true,'no'),('get_document_numbering',false,'no'),('set_document_numbering',false,'no'),
  -- the rack presets of the GRN item form (migration 131): staff read the buttons, administrators and supervisors change them
@@ -161,8 +167,8 @@ INSERT INTO ra_rpc(name,staff,customer) VALUES
  -- migration 85: the standard rate (staff refused by the guard since migration 90)
  ('get_standard_rate',false,'no'),('set_standard_rate',false,'no'),
  ('get_sensor_polling_data',true,'no'),('get_sensor_history',true,'no'),('get_sensor_hourly',true,'no'),
- -- migration 74: one sensor
- ('get_sensor_device',true,'no'),('get_print_jobs',true,'no'),('cancel_print_job',true,'no'),
+ -- migration 74: one sensor; cancel_print_job refuses every caller with 42501 in WH-744 (migration 302)
+ ('get_sensor_device',true,'no'),('get_print_jobs',true,'no'),
  ('delete_grn_image',true,'no'),('delete_dispatch_image',true,'no'),
  -- administrators and supervisors only
  ('update_user_role',false,'no'),('update_user_status',false,'no'),
@@ -195,7 +201,7 @@ GRANT SELECT ON ra_rpc TO authenticated;
 CREATE FUNCTION pg_temp.ra_unguarded() RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
   SELECT ARRAY['check_session','refresh_jwt_token','logout_session','get_current_user_profile_id',
     'get_current_user_role','user_accessible_customers','get_my_language','set_my_language','get_my_access_status',
-    'operator_review_enrollment','get_available_stock'] $$;
+    'operator_review_enrollment','get_available_stock','cancel_print_job'] $$;
 -- Runs as the caller. Calls every granted, guarded function whose name is not
 -- in `admitted` and names those the guard did NOT refuse; the result is empty
 -- when all are refused. Every argument is NULL, except that with `unknown_ids`
@@ -221,7 +227,7 @@ END $$;
 -- "id required" message before they reach the guard. With NULL arguments they
 -- are checked for that answer; the unknown-id sweep takes them to the guard.
 CREATE FUNCTION pg_temp.ra_id_checked_first() RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
-  SELECT ARRAY['get_customer_dispatch_list','get_customer_grn_items','get_grn_item_dispatches'] $$;
+  SELECT ARRAY['get_customer_dispatch_list','get_customer_grn_items','get_grn_dispatches','get_grn_item_dispatches'] $$;
 -- Migration 120: a line that does not exist (NULL or unknown id) acts on nothing, so these two answer "Order item not found"
 -- before the guard's customer check; a line that exists is still checked against its customer (tests/review_fixes_120.sql).
 CREATE FUNCTION pg_temp.ra_missing_line_first() RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
@@ -330,17 +336,17 @@ SELECT pg_temp.ra_assert((SELECT string_agg(tablename||'.'||policyname,',' ORDER
   = (SELECT string_agg(t||'.'||p,',' ORDER BY t,p) FROM (VALUES
     ('customers','starter_customer'),('customers','starter_grn_staff_read'),('customers','starter_staff'),
     ('dispatch','starter_customer'),('dispatch','starter_document_staff_read'),('dispatch','starter_staff'),
-    ('dispatch_images','starter_customer'),('dispatch_images','starter_document_staff_read'),('dispatch_images','starter_staff'),
+    ('dispatch_images','starter_document_staff_read'),('dispatch_images','starter_staff'),
     ('dispatch_trl','starter_customer'),('dispatch_trl','starter_document_staff_read'),('dispatch_trl','starter_staff'),
     ('feature_flags','starter_public'),
     ('goodsreceived','starter_customer'),('goodsreceived','starter_grn_staff_read'),('goodsreceived','starter_staff'),
     ('goodsreceived_trl','starter_customer'),('goodsreceived_trl','starter_grn_staff_read'),('goodsreceived_trl','starter_staff'),
-    ('grn_images','starter_customer'),('grn_images','starter_grn_staff_read'),('grn_images','starter_staff'),
+    ('grn_images','starter_grn_staff_read'),('grn_images','starter_staff'),
     ('invoice','starter_customer'),('invoice','starter_document_staff_read'),('invoice','starter_staff'),
     ('invoice_trl','starter_customer'),('invoice_trl','starter_document_staff_read'),('invoice_trl','starter_staff'),
     ('items','starter_catalog'),('items','starter_staff'),
     ('user_profiles','starter_profile_read'),('user_profiles','starter_profile_update')) v(t,p)),
- 'the policies of schema public are exactly those of the twelve readable tables (23 starter policies of nine other tables were dropped)');
+ 'the policies of schema public are exactly those of the twelve readable tables (starter_customer dropped from grn_images and dispatch_images in WH-764 migration 315)');
 SELECT pg_temp.ra_assert((SELECT count(*)=0 FROM pg_class c
     WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p') AND NOT c.relispartition AND NOT c.relrowsecurity),
  'row security stays on for every public table');
@@ -483,8 +489,9 @@ SELECT pg_temp.ra_assert(public.update_order_item_quantity(gen_random_uuid(),5)-
  'a customer asking about a line that does not exist is told it was not found');
 SELECT pg_temp.ra_assert(public.get_customer_dispatch_list(NULL)->>'success'='false' AND public.get_customer_dispatch_list(NULL)->'data'='null'
  AND public.get_customer_grn_items(NULL)->>'success'='false' AND public.get_customer_grn_items(NULL)->'data'='null'
+ AND public.get_grn_dispatches(NULL)->>'success'='false' AND NOT public.get_grn_dispatches(NULL) ? 'data'
  AND public.get_grn_item_dispatches(NULL)->>'success'='false' AND NOT public.get_grn_item_dispatches(NULL) ? 'data',
- 'the three id-first list RPCs answer a missing id with no data');
+ 'the four id-first list RPCs answer a missing id with no data');
 -- ... and with another customer's id in every customer argument.
 SELECT pg_temp.ra_assert(pg_temp.ra_not_refused_for(:'gamma'::uuid,ARRAY(SELECT name FROM ra_rpc WHERE customer='any'))='',
  'customer is not refused for another customer:'||pg_temp.ra_not_refused_for(:'gamma'::uuid,ARRAY(SELECT name FROM ra_rpc WHERE customer='any')));

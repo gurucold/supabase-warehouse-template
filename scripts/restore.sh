@@ -65,6 +65,10 @@ operator_lock "$state"
 # shellcheck source=scripts/restore-timing.sh
 source "$ROOT/scripts/restore-timing.sh"
 restore_timing_start "$state" restore.sh
+# shellcheck source=scripts/shown-text.sh
+source "$ROOT/scripts/shown-text.sh"
+# shellcheck source=scripts/restore-users.sh
+source "$ROOT/scripts/restore-users.sh"
 
 # 1. Nothing may hold the data directories: the operator stops the project first.
 compose config --quiet
@@ -202,6 +206,7 @@ phase='prepare'
 finish() {
   status=$?
   trap - EXIT
+  restore_users_cleanup
   rm -rf "$scratch"
   if ((status != 0)) && [[ "$phase" == 'start services' ]]; then if command -v node >/dev/null 2>&1; then node "$ROOT/scripts/service-diagnostics.mjs" --unhealthy || true; else echo 'Service diagnostics skipped (node not on PATH): run node scripts/service-diagnostics.mjs --unhealthy' >&2; fi; fi
   if ((status != 0)) && [[ "$phase" != done ]]; then
@@ -361,6 +366,18 @@ bash "$ROOT/scripts/migrate.sh" --operator
 # mislead: every phone loads its copy again (reload_all RESTORED). After the migrations, which create the function on an older backup.
 phase='sync log'
 db_psql -d postgres -c "SELECT warehouse_sync.rotate_log('RESTORED')" >/dev/null
+# WH-759 (owner, 2026-12-22): nobody stays signed in over a restore. The backup's sessions would let in again a phone that was signed out
+# since, and a code that was open at the backup is a sign-in of its own: the same four things scripts/rotate-auth.sql ends, after the
+# migrations and before any service answers. The replaced database keeps its sessions for the way back.
+phase='sign everybody out'
+db_psql -d postgres >/dev/null <<'SQL'
+BEGIN;
+DELETE FROM warehouse_security.refresh_sessions;
+UPDATE public.otp_verifications SET verified=true, otp_code_hash=NULL WHERE NOT verified;
+DELETE FROM warehouse_security.break_glass_codes;
+UPDATE warehouse_security.pairing_codes SET revoked_at=now(), secret=NULL WHERE used_at IS NULL AND revoked_at IS NULL;
+COMMIT;
+SQL
 # public/release.json and public/app-compat.json describe this checkout, which after a rollback is not the release that wrote them.
 phase='release files'
 WAREHOUSE_STATE_DIR="$state" bash "$ROOT/scripts/release-info.sh"
@@ -425,3 +442,9 @@ Rollback if needed: bash stop.sh, remove data/db and data/storage (sudo may be
 required because PostgreSQL files belong to the container's postgres user), move
 the kept directories back to data/db and data/storage, then bash start.sh.
 MSG
+# The last words of a restore: whom to switch off again. restore-host.sh says it as its last step (it replaced no database).
+if [[ "$relocated" != true ]]; then
+  printf '\nLast step, for the administrator: '
+  restore_users_text "$backup"
+  restore_users_compare "$old_db" "$scratch"
+fi

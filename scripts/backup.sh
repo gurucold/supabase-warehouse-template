@@ -346,7 +346,11 @@ if [[ -n "$gateway_id" && "$(docker inspect --format '{{.State.Running}}' "$gate
 if [[ "$gateway_running" == yes ]]; then
   if [[ ! -e "$maintenance_marker" && ! -L "$maintenance_marker" ]]; then
     api_closed=yes
-    if ! bash "$ROOT/scripts/maintenance.sh" on; then
+    maintenance_rc=0
+    bash "$ROOT/scripts/maintenance.sh" on || maintenance_rc=$?
+    if ((maintenance_rc != 0)); then
+      # 3: Docker did not answer and nothing was closed, so there is nothing to open again.
+      ((maintenance_rc != 3)) || api_closed=no
       echo 'Refusing: the API could not be put in maintenance mode (message above). Nothing was stopped.' >&2
       exit 1
     fi
@@ -361,13 +365,17 @@ else
 fi
 stopped=$SECONDS
 if [[ "$lan_stopped" == yes ]]; then compose --profile lan stop gateway-lan; fi
-for service in "${restart[@]}"; do compose stop "$service"; done
+# One command for all of them: they stop side by side, so the API is closed for the slowest one and not for the sum.
+if ((${#restart[@]})); then compose stop "${restart[@]}"; fi
 
 echo 'Creating transaction-consistent logical database dumps.'
 # Owners are kept so scripts/restore.sh can replay the dump in place with the
 # original ownership; scripts/verify-restore.sh still restores it with --no-owner.
+# zstd instead of gzip: the API is closed while the dump is written, and gzip needs about four times as long for the same rows. pg_restore
+# of every release reads it (all of them run the PostgreSQL 18 image of Debian packages, built with zstd), and a gzip dump of an older
+# backup is still read: the method is written in the dump itself.
 compose exec -T db pg_dump -U supabase_admin -d postgres \
-  --format=custom --compress=6 > "$stage/database.dump"
+  --format=custom --compress=zstd:3 > "$stage/database.dump"
 # The pooler's _supabase database is not dumped: it holds only the pooler's own metadata, and the pooler writes its
 # tenant again at every start (volumes/pooler/pooler.exs). Backups from before this change carry _supabase.dump;
 # restore.sh and verify-restore.sh skip it.

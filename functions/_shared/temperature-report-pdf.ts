@@ -6,7 +6,8 @@
 // the content policy stays default-src 'none'). The server key is used only after the read, for the warehouse name and the private
 // upload. The answer has the shape of the other PDFs: { success, pdf_url, expires_in, document }.
 import { restClient } from './supabase-rest.ts';
-import { validateUserAccess, createAuthErrorResponse, requestId } from './auth-helpers.ts';
+import { createAuthErrorResponse, requestId } from './auth-helpers.ts';
+import { countedPdf } from './pdf-limit.ts';
 import { securityHeaders } from './security-headers.ts';
 import { createFooterHtml, renderDocumentPdf } from './pdf-renderer-client.ts';
 import { escapeHtml } from './document-html.ts';
@@ -47,9 +48,12 @@ export interface TemperatureReport {
 
 // ---- India time and number text -------------------------------------------------------------------------------------------------
 const IST = 'Asia/Kolkata';
-const parts = (value: string | number) => Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+// Prepared once: a report prints thousands of times.
+const indiaClock = new Intl.DateTimeFormat('en-GB', {
   timeZone: IST, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-}).formatToParts(new Date(value)).map(part => [part.type, part.value]));
+});
+const indianNumber = new Intl.NumberFormat('en-IN');
+const parts = (value: string | number) => Object.fromEntries(indiaClock.formatToParts(new Date(value)).map(part => [part.type, part.value]));
 const valid = (value: unknown) => typeof value === 'string' && !Number.isNaN(new Date(value).getTime());
 /** 11-11-2026 14:05 on India's clock. */
 export const timeText = (value: string): string => { if (!valid(value)) return String(value ?? ''); const p = parts(value); return `${p.day}-${p.month}-${p.year} ${p.hour}:${p.minute}`; };
@@ -60,7 +64,7 @@ const isoDayText = (value: string) => isoDay.test(value) ? `${value.slice(8, 10)
 const toNumber = (value: unknown): number | null => { if (value === null || value === undefined || value === '') return null; const n = Number(value); return Number.isFinite(n) ? n : null; };
 const temp = (value: unknown) => { const n = toNumber(value); return n === null ? '—' : `${n.toFixed(1)} °C`; };
 const humid = (value: unknown) => { const n = toNumber(value); return n === null ? '—' : `${n.toFixed(1)} %`; };
-const count = (value: unknown) => { const n = toNumber(value); return n === null ? '' : new Intl.NumberFormat('en-IN').format(n); };
+const count = (value: unknown) => { const n = toNumber(value); return n === null ? '' : indianNumber.format(n); };
 /** 1 h 10 min / 2 d 3 h / 40 min. */
 export function lengthText(seconds: number): string {
   const total = Math.max(0, Math.round(seconds / 60));
@@ -197,7 +201,7 @@ export function periodText(report: TemperatureReport): string {
   return `${timeText(report.period.from)} to ${end}, India time`;
 }
 
-export function temperatureReportHtml(report: TemperatureReport, company: string, letterhead?: string): string {
+export function temperatureReportHtml(report: TemperatureReport, company: string, letterhead?: string, rows: string[][] = stretchRows(report)): string {
   const image = isLetterheadUri(letterhead) ? letterhead : '';
   const upgrade = dayText(report.record_started_at);
   const s = report.summary;
@@ -215,7 +219,6 @@ export function temperatureReportHtml(report: TemperatureReport, company: string
   for (const change of report.limits.changes) limitLines.push(`${timeText(change.at)}: changed to ${limitText(change.min, change.max).toLowerCase()}${change.by ? `, by ${change.by}` : ''}`);
   if (report.limits.not_recorded_before) limitLines.push(`Limits before ${isoDayText(report.limits.not_recorded_before)} were not recorded.`);
 
-  const rows = stretchRows(report);
   const anyBeforeUpgrade = report.stretches.some(r => r.before_upgrade);
   const anyHourly = report.stretches.some(r => r.source === 'hourly');
   const table = rows.length === 0
@@ -274,10 +277,8 @@ const REFUSALS: Record<string, string> = {
   NO_READINGS: 'This sensor has no readings in this period.',
 };
 
-export async function temperatureReportPdf(req: Request): Promise<Response> {
+export const temperatureReportPdf = countedPdf(async (req) => {
   try {
-    if (req.method !== 'POST') throw { status: 405, message: 'POST required' };
-    await validateUserAccess(req);
     const body = await documentRequestBody(req) as Record<string, unknown>;
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw { status: 400, message: 'Invalid document request' };
     if (typeof body.device_id !== 'string' || !uuid.test(body.device_id)) throw { status: 400, message: 'device_id must be a UUID' };
@@ -299,13 +300,14 @@ export async function temperatureReportPdf(req: Request): Promise<Response> {
       throw { status: 503, message: 'Temperature report data unavailable' };
     }
     const report = answer.data.data as TemperatureReport;
-    const pages = estimatePages([...stretchRows(report), ...report.changes.map(c => [changeLine(c)])]) + 2;
+    const rows = stretchRows(report);
+    const pages = estimatePages([...rows, ...report.changes.map(c => [changeLine(c)])]) + 2;
     if (pages > MAX_PDF_PAGES) throw { status: 400, message: `Document is too long to print (about ${pages} pages; the limit is ${MAX_PDF_PAGES})` };
 
     const writer = restClient(internal, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
     const company = await writer.from('system_settings').select('value').eq('key', 'app_name').single();
     if (company.error || typeof company.data?.value !== 'string' || !company.data.value.trim()) throw { status: 503, message: 'Warehouse branding unavailable' };
-    const html = temperatureReportHtml(report, company.data.value, Deno.env.get('LETTERHEAD_DATA_URI') || undefined);
+    const html = temperatureReportHtml(report, company.data.value, Deno.env.get('LETTERHEAD_DATA_URI') || undefined, rows);
     const pdf = await renderDocumentPdf(html, { solo: pages > SOLO_PDF_PAGES, requestId: requestId(req),
       footerHtml: createFooterHtml(company.data.value, 'Temperature report', '', footerNote(report)) });
     // Upload uses server authority only after the report read was authorized.
@@ -320,4 +322,4 @@ export async function temperatureReportPdf(req: Request): Promise<Response> {
       headers: { ...securityHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
     });
   } catch (error) { return createAuthErrorResponse(error, securityHeaders, req); }
-}
+});

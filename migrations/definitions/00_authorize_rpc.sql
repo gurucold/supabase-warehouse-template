@@ -63,6 +63,8 @@ BEGIN
   -- Approved document RPCs only; no shared ownership or table-policy change.
   IF role_name = 'staff' AND rpc IN (
     'save_grn','update_grn','check_grn_exists','get_next_grn_number',
+    -- The day's count of register pages read from a photo (migration 288, WH-706): whoever may create a GRN.
+    'register_photo_check','register_photo_take',
     -- A lot's rack and package mark from its row (topic "lot rack and mark change"); a customer account stays refused by the final ELSE.
     'set_lot_rack_and_mark',
     -- Edit GRN by field changes (topic "edit GRN by field changes", WH-303), as update_grn. The replaced-entries list and "mark checked"
@@ -70,7 +72,7 @@ BEGIN
     'apply_grn_changes',
     -- The holding list (topics "hand over held items" and "held outcome seen", WH-304): staff hand over their own refused items and
     -- see their outcome. The list, the item and the decision are for administrators and supervisors (the line above them) and are
-    -- refused to staff and customer accounts by the final ELSE.
+    -- refused to staff and customer accounts by the final ELSE, as get_grn_number_clashes (WH-693, the GRN number clash notices) is.
     'hold_items','mark_held_item_seen',
     -- The photos of a held item (topic "held item photos", WH-304): the body lets only the item's recorder, or the administrator who moved it.
     'register_held_photo_upload','confirm_held_photo_upload','mark_held_photo_missing',
@@ -88,6 +90,8 @@ BEGIN
     'create_customer',
     -- The GRN edit form's version and locks (migration 121); customers stay refused by the final ELSE.
     'get_grn_edit_state','get_grn_item_dispatches',
+    -- The same for all lots of a GRN in one answer (migration 320, WH-766).
+    'get_grn_dispatches',
     'get_grn_prefixes_with_stock','get_all_grn_activity',
     'get_customer_grn_activity','get_customer_grn_items',
     'get_customer_grns_with_stock_dispatch_sorted',
@@ -140,7 +144,7 @@ BEGIN
     -- One sensor (migration 74).
     'get_sensor_device',
     -- The print "View jobs" sheet (migration 123); customers stay refused by the final ELSE.
-    'get_print_jobs','cancel_print_job'
+    'get_print_jobs'
   ) THEN RETURN; END IF;
   -- Photo removal in the edit forms (owner decision, 2026-10-11): a photo of a
   -- receipt or dispatch that staff can open for editing, and that is confirmed
@@ -171,6 +175,9 @@ BEGIN
   -- The GRN list's close names and dropdown (migration 283, WH-652): any signed-in account; the body gives each account only the
   -- customers and items it may see (a customer account its own customers and the items of its own GRNs).
   IF rpc = 'search_grn_names' THEN RETURN; END IF;
+  -- A customer account's own dispatches by page, with search, filter and sort (migration 320, WH-766): the body reads the account's own
+  -- customers only and refuses any other. Staff use get_dispatch_list_with_items and stay refused by the final ELSE.
+  IF rpc = 'get_own_dispatch_list' AND role_name = 'customer' THEN RETURN; END IF;
   -- The temperature report and its sensor chooser (migration 187, WH-157): staff and customer accounts too, for every sensor (owner,
   -- 2026-11-11), with no customer-ownership check. Every other sensor read stays refused to customers by the final ELSE.
   IF rpc IN ('get_temperature_report','get_sensor_report_devices') AND role_name IN ('staff','customer') THEN RETURN; END IF;
@@ -180,7 +187,7 @@ BEGIN
   IF rpc LIKE 'get_customer_%' OR rpc IN ('search_customer_items_for_order','get_or_create_cart',
       'get_stock_aging_report','get_item_wise_stock_list') THEN
     customer := COALESCE(args->>'p_customer_id', args->>'p_customer_uuid')::uuid;
-  ELSIF rpc IN ('get_grn_details','get_grn_item_dispatches','get_grn_item_rates') THEN
+  ELSIF rpc IN ('get_grn_details','get_grn_item_dispatches','get_grn_dispatches','get_grn_item_rates') THEN
     IF args ? 'p_grn_item_id' THEN
       SELECT g.customer_id INTO customer FROM public.goodsreceived_trl t JOIN public.goodsreceived g ON g.id=t.gr_id WHERE t.id=(args->>'p_grn_item_id')::uuid;
     ELSE SELECT customer_id INTO customer FROM public.goodsreceived WHERE id=(args->>'p_grn_id')::uuid; END IF;

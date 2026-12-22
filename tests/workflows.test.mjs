@@ -388,10 +388,10 @@ test('keep-alive: a monthly timestamp commit on its own branch and a call that e
   assert.match(keepAlive, /::error title=Keep-alive push refused::[^\n]*Owner action:[^\n]*bypass actor[^\n]*\n\s+exit 1\n/);
   // The documented enable endpoint is called for every scheduled workflow other than this one, also when the push failed.
   assert.match(keepAlive, /- name: Enable the scheduled workflows\n        [^\n]*\n        if: \$\{\{ !cancelled\(\) \}\}/);
-  assert.match(keepAlive, /for workflow in ci\.yml cft-freshness\.yml dependency-audit\.yml base-images\.yml; do/);
+  assert.match(keepAlive, /for workflow in ci\.yml cft-freshness\.yml dependency-audit\.yml base-images\.yml program-versions\.yml; do/);
   assert.match(keepAlive, /-X PUT[^]*actions\/workflows\/\$workflow\/enable/);
   const scheduled = readdirSync(directory).filter(file => /\n  schedule:\n/.test(readFileSync(new URL(file, directory), 'utf8')) && file !== 'keep-alive.yml');
-  assert.deepEqual(scheduled.sort(), ['base-images.yml', 'cft-freshness.yml', 'ci.yml', 'dependency-audit.yml'], 'every other scheduled workflow is enabled by the call');
+  assert.deepEqual(scheduled.sort(), ['base-images.yml', 'cft-freshness.yml', 'ci.yml', 'dependency-audit.yml', 'program-versions.yml'], 'every other scheduled workflow is enabled by the call');
   // The owner action and the open question are on the dependencies page.
   const dependencies = readFileSync(new URL('../docs/PRODUCTION_DEPENDENCIES.md', import.meta.url), 'utf8');
   assert.match(dependencies, /keep-alive/);
@@ -806,36 +806,38 @@ test('release.yml checks the signature of the tag in the release job, before Nod
   assert.equal(releaseJob.match(/\n {4}permissions:\n(?: {6}[a-z-]+: [a-z]+\n)+/)?.[0], '\n    permissions:\n      contents: read\n      checks: read\n', 'the release job has exactly contents: read and checks: read of its own');
 });
 
-test('release: the end-to-end CI gate runs after setup-node and before anything is installed or tested, with the token only as GH_TOKEN, and names the real jobs of ci.yml', async () => {
+test('release: the end-to-end CI gate runs after setup-node and before anything is installed or tested, with the token only as GH_TOKEN, and names the real jobs of ci.yml (including scale-check, WH-758)', async () => {
   const release = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
   const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
   const job = release.slice(release.indexOf('\n  release:\n'), release.indexOf('\n  publish-images:\n'));
-  const stepName = 'End-to-end CI passed on this commit (operator-install and operator-upgrade)';
+  const stepName = 'End-to-end CI passed on this commit (operator-install, operator-upgrade and scale-check)';
   const at = job.indexOf(`      - name: ${stepName}\n`);
   assert.ok(at > 0, 'the step exists in the release job');
-  assert.match(job.slice(at), /^ {6}- name: [^\n]*\n(?: {8}#[^\n]*\n)+ {8}env:\n {10}GH_TOKEN: \$\{\{ github\.token \}\}\n {8}run: node scripts\/check-release-ci\.mjs\n {6}- run: npm ci\n/);
+  assert.match(job.slice(at), /^ {6}- name: [^\n]*\n(?: {8}#[^\n]*\n)+ {8}env:\n {10}GH_TOKEN: \$\{\{ github\.token \}\}\n {8}run: node scripts\/check-release-ci\.mjs 'Isolated operator installation' 'Upgrade from the previous release' 'Scale check \(5 years of data\)'\n {6}- run: npm ci\n/);
   assert.ok(job.indexOf('actions/setup-node') < at && at < job.indexOf('- run: npm ci') && at < job.indexOf('- run: npm test'), 'after setup-node, before npm ci and the tests');
   assert.match(release, /\npermissions:\n {2}contents: read\n\njobs:\n/, 'the workflow permissions are unchanged');
   assert.match(job, /\n {4}permissions:\n {6}contents: read\n {6}checks: read\n {4}steps:\n/, 'the job adds checks: read and nothing else');
   assert.doesNotMatch(job.slice(at, job.indexOf('- run: npm ci')), /permissions:|continue-on-error|\|\| true/);
-  // The names the script requires are the check-run names of the two jobs; a rename in ci.yml would otherwise fail every release.
+  // The names the release step requires are the exact check-run names of the three jobs in ci.yml; a rename would otherwise fail every release.
   const { REQUIRED_CHECKS } = await import('../scripts/check-release-ci.mjs');
   const jobName = id => ci.slice(ci.indexOf(`\n  ${id}:\n`) + 1).match(/^ {4}name: ([^\n]+)$/m)[1];
   assert.deepEqual(REQUIRED_CHECKS, [jobName('operator-install'), jobName('operator-upgrade')]);
+  const passedArgs = [...job.slice(at, job.indexOf('- run: npm ci')).matchAll(/'([^']+)'/g)].map(m => m[1]);
+  assert.deepEqual(passedArgs, [jobName('operator-install'), jobName('operator-upgrade'), jobName('scale-check')]);
   // The docs name the gate.
   const checklist = readFileSync(new URL('../docs/RELEASE_CHECKLIST.md', import.meta.url), 'utf8');
   assert.match(checklist, /green `operator-install` and `operator-upgrade` on the commit/);
   assert.match(checklist, /scripts\/check-release-ci\.mjs/);
 });
 
-test('scale-check is scheduled only, needs validate, runs the 5-year seed and the check on the operator runner, uploads its timings and always stops the stack', () => {
+test('scale-check is scheduled/manual only, needs validate, runs the 5-year seed with enforced per-RPC budgets on the operator runner, uploads its timings and always stops the stack', () => {
   const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
   const job = ci.slice(ci.indexOf('\n  scale-check:\n') + 1).split(/\n  [a-z-]+:\n/)[0];
   assert.ok(job.length > 500, 'the job exists');
   assert.match(job, /\n    if: github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'\n/, 'never on a push or a pull request');
   assert.match(job, /\n    needs: validate\n/);
   assert.match(job, /\n    runs-on: \$\{\{ github\.event\.pull_request\.head\.repo\.fork && 'ubuntu-latest' \|\| fromJSON\(vars\.OPERATOR_INSTALL_RUNNER \|\| '"ubuntu-latest"'\) \}\}\n/, 'same runner rule (and fork guard) as operator-install');
-  assert.match(job, /\n    timeout-minutes: 60\n/, 'a hung job ends');
+  assert.match(job, /\n    timeout-minutes: 75\n/, 'a hung job ends with headroom for 8 rebuilt images and added RPCs');
   assert.match(job, /bash setup\.sh --operator --state-dir "\$WAREHOUSE_STATE_DIR"/);
   assert.match(job, /--api-url https:\/\/backend-core\.example\.test/, 'a fictional installation');
   assert.match(job, /core-backend-test-[0-9]+/, 'the state name the operator fixtures accept');
@@ -847,7 +849,7 @@ test('scale-check is scheduled only, needs validate, runs the 5-year seed and th
   assert.match(lift, /burst=1000000 nodelay;\/' docker\/nginx\/api-locations\.conf/);
   assert.match(lift, /grep -q 'zone=rest:10m rate=100000r\/s;' docker\/nginx\/api-http\.conf/, 'a pattern that stops matching fails the job');
   assert.ok(job.indexOf('Lift the gateway request limit') < job.indexOf('bash setup.sh --operator'), 'before the gateway image is built');
-  assert.match(job, /SCALE_ENFORCE: '0'/, 'a warning only until the numbers have settled');
+  assert.match(job, /SCALE_ENFORCE: '1'/, 'per-RPC p95 budgets are enforced (WH-758 M28)');
   assert.match(job, /\n        run: node tests\/scale-check\.mjs\n/);
   const upload = /- name: Per-RPC timings[^\n]*\n(?: {8}[^\n]*\n)+/.exec(job)?.[0] ?? '';
   assert.match(upload, /if: always\(\)/, 'the timings are kept when the check fails');
@@ -856,6 +858,36 @@ test('scale-check is scheduled only, needs validate, runs the 5-year seed and th
   assert.match(job, /SCALE_OUTPUT: \$\{\{ runner\.temp \}\}\/scale-check\.json/, 'the file the check writes is the file that is uploaded');
   assert.match(job, /- name: Stop only this checkout's operator project\n {8}if: always\(\)\n {8}run: test ! -f "\$WAREHOUSE_STATE_DIR\/config\/compose\.env" \|\| bash scripts\/compose\.sh --profile '\*' down\n/);
   assert.doesNotMatch(job, /continue-on-error/, 'no step is softened');
+});
+
+test('WH-758 (S17/L50): ci.yml cancels only replaced PR runs, every job across all workflows has timeout-minutes, and program-versions.yml runs daily read-only', () => {
+  const directory = new URL('../.github/workflows/', import.meta.url);
+  const ci = readFileSync(new URL('ci.yml', directory), 'utf8');
+  // L50: PR-only concurrency; push to main/release/**, schedule and workflow_dispatch never cancel.
+  assert.match(ci, /\nconcurrency:\n  group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.event\.pull_request\.number \|\| github\.run_id \}\}\n  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}\n/);
+
+  // L50: every job in every workflow has an explicit numeric timeout-minutes.
+  let totalJobs = 0;
+  for (const file of readdirSync(directory)) {
+    const text = readFileSync(new URL(file, directory), 'utf8');
+    const jobsPart = text.slice(text.indexOf('\njobs:\n') + 7);
+    const jobBlocks = jobsPart.split(/(?=^  [a-z0-9_-]+:\n)/m).filter(b => /^  [a-z0-9_-]+:\n/.test(b));
+    assert.ok(jobBlocks.length >= 1, `${file} has at least one job`);
+    for (const block of jobBlocks) {
+      const id = /^  ([a-z0-9_-]+):/.exec(block)[1];
+      assert.match(block, /\n    timeout-minutes: [1-9]\d*\n/, `${file} job "${id}" must set explicit timeout-minutes`);
+      totalJobs += 1;
+    }
+  }
+  assert.ok(totalJobs >= 18, `checked ${totalJobs} jobs across all workflows`);
+
+  // S17: daily read-only program-versions.yml runs check-program-versions.mjs without silencing exit codes.
+  const pv = readFileSync(new URL('program-versions.yml', directory), 'utf8');
+  assert.match(pv, /\n  schedule:\n    - cron: '[0-9]+ [0-9]+ \* \* \*'\n  workflow_dispatch:\n/, 'runs daily and on demand');
+  assert.match(pv, /\npermissions:\n  contents: read\n\n/, 'read-only permissions');
+  assert.match(pv, /\n          persist-credentials: false\n/);
+  assert.match(pv, /\n        run: node scripts\/check-program-versions\.mjs\n/);
+  assert.doesNotMatch(pv, /continue-on-error|\|\| true|issues:\s*write|contents:\s*write/);
 });
 
 // WH-116: the images are signed keyless in the publishing job, after they are pushed and before the anonymous pull check and the attach.

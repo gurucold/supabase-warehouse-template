@@ -237,6 +237,8 @@ finish() {
   trap - EXIT
   rm -f -- "$BACKUP_OUT" "$DB_ERR"
   [[ -z "$SIGNERS_TMP" ]] || rm -rf -- "$SIGNERS_TMP"
+  # The opened offline bundle (about as large as the file) goes on every way out: setup has used it, and a rerun opens the file again.
+  [[ -z "$BUNDLE_DIR" ]] || rm -rf -- "$BUNDLE_DIR"
   if [[ "$LOGGING" == yes ]]; then
     local result=ok
     ((code == 0)) || result="failed at: $STEP (exit $code)"
@@ -373,7 +375,15 @@ close_api() {
   # Closing recreates the gateways, and a recreated container starts with an empty log: keep the last 48 hours of each service first
   # (best effort, redacted; <state>/diagnostics/pre-upgrade-*). setup.sh saves them again before it recreates the rest.
   node "$ROOT/scripts/service-diagnostics.mjs" save upgrade || true
-  bash "$ROOT/scripts/maintenance.sh" on
+  local code=0
+  bash "$ROOT/scripts/maintenance.sh" on || code=$?
+  # 3: Docker did not answer and nothing was closed (WH-757). The upgrade stops here, before the backup; the record must not say that the API is
+  # closed. A resumed upgrade keeps what the first run did: its API may be closed.
+  if ((code == 3)) && [[ "$RESUME" == no ]]; then
+    MAINTENANCE=none
+    record_write || warn "could not update $RECORD"
+  fi
+  return "$code"
 }
 # Exit status 2 of `off` is "the API is open, but the health check failed": the record then says the API is open (`opened`), not closed, because
 # the report, the checker's alert and the operator read it to know whether phones can reach the facility. Any other failure leaves it closed.
@@ -484,6 +494,14 @@ main() {
   FROM_LABEL="$(git describe --tags --exact-match --match 'v[0-9]*' HEAD 2>/dev/null || git rev-parse --short HEAD)"
   FROM_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null || true)"
   [[ -n "$BUNDLE_FILE" ]] || git remote get-url origin >/dev/null 2>&1 || refuse "this checkout has no remote named origin. Add it: git remote add origin https://github.com/gurucold/supabase-warehouse-template.git"
+
+  # An opened bundle that an earlier upgrade left beside the state (a release before WH-739 left each one; a run that was killed leaves its own)
+  # goes first: the bundle opened next needs the room.
+  if compgen -G "$(dirname "$STATE")/.warehouse-bundle.*" >/dev/null; then
+    local -a CLEAN=(clean "$(dirname "$STATE")")
+    [[ "$DRY" == no ]] || CLEAN+=(--dry-run)
+    bash "$ROOT/scripts/offline-bundle.sh" "${CLEAN[@]}" || warn 'could not look for the opened bundles of earlier upgrades (message above).'
+  fi
 
   if [[ -n "$BUNDLE_FILE" ]]; then
     # WH-146: the bundle is checked against the keys THIS checkout trusts (.github/allowed_signers at HEAD, never the bundle's own copy), then
@@ -715,7 +733,7 @@ main() {
   say '     (setup of the release also recreates the functions container and ends with node scripts/doctor.mjs --local)'
   say "     (before the gateways are closed and again before setup recreates anything, the last 48 hours of each service's log are saved, redacted, in $STATE/diagnostics/pre-upgrade-* and pre-setup-*: new containers start with empty logs)"
   say '  4. print the operator actions of CHANGELOG.md between the two releases'
-  say "  5. append a line to $STATE/config/upgrades.log, remove $RECORD, and remove the pre-* image tags of earlier upgrades"
+  say "  5. append a line to $STATE/config/upgrades.log, remove $RECORD, remove the images of earlier upgrades (all but this release's and pre-$FROM_LABEL), and save copies of the new images"
   say '  The facility is closed for the backup, its verification and the migrations: before step 1 both gateways are put in maintenance mode (phones are told the server is being updated)'
   say '  and after step 3 they are opened again. fas-sync (it writes straight to the database) has to be paused before the real run: nothing may write meanwhile, or the way back would lose it. The real run checks for a psql session and refuses to start while one is open.'
   if [[ "$DRY" == yes ]]; then
@@ -810,16 +828,20 @@ main() {
   # and ends with the local doctor, so nothing of the release's own procedure is left to this script.
   local -a SETUP=(--operator --state-dir "$STATE" --admin-phone "$ADMIN_PHONE" --admin-name "$ADMIN_NAME")
   [[ "$WEBHOOK_OFF" == no ]] || SETUP+=(--alert-webhook-file off)
-  bash "$ROOT/setup.sh" "${SETUP[@]}" "${SETUP_EXTRA[@]+"${SETUP_EXTRA[@]}"}"
+  # The copies of new images for a lost host (<state>/images) are written after the API is open again, below: nothing in the upgrade needs them.
+  WAREHOUSE_IMAGE_SAVE_LATER=yes bash "$ROOT/setup.sh" "${SETUP[@]}" "${SETUP_EXTRA[@]+"${SETUP_EXTRA[@]}"}"
   STAGE=done
   # The release's own scripts open the API: its maintenance.sh runs the health check that setup could not make through a closed gateway.
   open_api
-  # The tags of earlier upgrades go, by exact name (never an image prune); the set of this one stays until the next upgrade succeeds.
+  # The images of earlier upgrades go, by exact name or digest (never an image prune); the set of this one stays until the next upgrade succeeds.
   # scripts/pre-images.sh is the new release's copy by now: it keeps the commands that this script calls. The tag to keep is the one
   # recorded when the images were tagged (the third argument), not one worked out again by the new release's own naming.
   if [[ "$PRE_IMAGES" != none && -f "$ROOT/scripts/pre-images.sh" ]]; then
-    bash "$ROOT/scripts/pre-images.sh" prune "$FROM_LABEL" "$PRE_IMAGES" || warn 'could not remove the image tags of earlier upgrades (message above); they hold disk space until you remove them by hand.'
+    bash "$ROOT/scripts/pre-images.sh" prune "$FROM_LABEL" "$PRE_IMAGES" || warn 'could not remove all images of earlier upgrades (message above); they hold disk space until you remove them by hand or the next upgrade does.'
   fi
+  step 'Save copies of the new images for a lost host (the API is open)'
+  local COPIES=yes
+  bash "$ROOT/scripts/build-images.sh" --save-pending || { COPIES=no; warn "could not write all copies of the new images to $STATE/images (message above). The upgrade itself is done; the next setup or upgrade tries again."; }
 
   step "What $TO_LABEL asks of the operator"
   local CL_TO="$TAG"
@@ -833,5 +855,6 @@ main() {
   say "  - a USB backup drive: sudo bash scripts/backup-usb.sh setup --state \"\$WAREHOUSE_STATE_DIR\"   (it prints your earlier choices; check that line)"
   say '  - the public check: node scripts/doctor.mjs'
   say "  - the operator actions listed above"
+  [[ "$COPIES" == yes ]] || say "  - the copies of the new images for a lost host are not all written (warning above). When the cause is gone: bash scripts/build-images.sh --save-pending"
 }
 main "$@"; exit $?

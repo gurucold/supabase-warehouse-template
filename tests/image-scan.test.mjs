@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, readFileSync, rmSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -12,6 +13,54 @@ const DAY = 24 * 60 * 60 * 1000;
 const date = offset => new Date(Date.now() + offset * DAY).toISOString().slice(0, 10);
 const composeConfig = services => JSON.stringify({ name: 'warehouse-scan-test', services });
 
+function seedLicenceFixture(root, services = ['app']) {
+  copyFileSync(new URL('../scripts/image-licences.mjs', import.meta.url), join(root, 'scripts/image-licences.mjs'));
+  const composeLines = ['services:'];
+  const images = {};
+  for (const service of services) {
+    const recipe = `docker/${service}`;
+    mkdirSync(join(root, recipe, 'licences'), { recursive: true });
+    writeFileSync(join(root, recipe, 'Dockerfile'), 'FROM scratch\nCOPY licences/ /usr/share/licenses/warehouse/\n');
+    writeFileSync(join(root, recipe, 'licences/NOTICE.txt'), `Notices for ${service}\n`);
+    composeLines.push(`  ${service}:`, `    build: ./${service}`);
+    images[service] = {
+      recipe,
+      base: 'Alpine Linux v3.24',
+      packages: 1,
+      parts: [],
+      textsOf: {},
+      licences: { system: { MIT: ['musl'] } },
+      unread: [],
+      noText: [],
+    };
+  }
+  const bridgeDir = join(root, 'docker/sensor-bridge');
+  const archiveName = 'python_kasa-0.12.0.tar.gz';
+  const archiveBody = 'fake source archive for scan test\n';
+  const archiveSum = createHash('sha256').update(archiveBody).digest('hex');
+  mkdirSync(join(bridgeDir, 'licences/source'), { recursive: true });
+  writeFileSync(join(bridgeDir, 'requirements.txt'), `python-kasa==0.12.0 --hash=sha256:${archiveSum}\n`);
+  writeFileSync(join(bridgeDir, 'licences/source', archiveName), archiveBody);
+  writeFileSync(join(bridgeDir, 'licences/source/SHA256SUMS'), `${archiveSum}  ${archiveName}\n`);
+  if (!services.includes('sensor-bridge')) {
+    writeFileSync(join(bridgeDir, 'licences/NOTICE.txt'), `Source kept: ${archiveName}\n`);
+  } else {
+    writeFileSync(join(bridgeDir, 'licences/NOTICE.txt'), `Notices for sensor-bridge; source kept: ${archiveName}\n`);
+  }
+  writeFileSync(join(root, 'docker/docker-compose.yml'), `${composeLines.join('\n')}\n`);
+  writeFileSync(join(root, 'docker/image-licences.json'), JSON.stringify({ about: 'test', reviewed: '2026-12-22', images }, null, 1));
+}
+
+function probeOutput() {
+  const entries = [
+    ['/etc/os-release', 'PRETTY_NAME="Alpine Linux v3.24"\n'],
+    ['/lib/apk/db/installed', 'P:musl\nV:1.2.5\nL:MIT\n\n'],
+    [':texts', '/usr/share/licenses/musl/COPYRIGHT\n/usr/share/licenses/warehouse/NOTICE.txt\n'],
+    [':top', '/etc\n/lib\n/usr\n'],
+  ];
+  return entries.map(([name, body]) => `@@ ${Buffer.byteLength(body)} ${name}\n${body}\n`).join('');
+}
+
 test('image scan fails closed on missing inventory and isolates each report run', () => {
   const root = mkdtempSync(join(tmpdir(), 'warehouse-scan-test-'));
   try {
@@ -21,6 +70,7 @@ test('image scan fails closed on missing inventory and isolates each report run'
     copyFileSync(new URL('../scripts/scan-images.sh', import.meta.url), join(root, 'scripts/scan-images.sh'));
     copyFileSync(new URL('../scripts/validate-image-report.mjs', import.meta.url), join(root, 'scripts/validate-image-report.mjs'));
     copyFileSync(new URL('../scripts/is-main.mjs', import.meta.url), join(root, 'scripts/is-main.mjs'));
+    seedLicenceFixture(root, []);
     writeFileSync(join(root, 'docker/image-exceptions.json'), JSON.stringify({ schemaVersion: 1, exceptions: [] }));
     const scanner = body => writeFileSync(join(root, 'bin/trivy'), `#!/bin/sh\n${body}\n`, { mode: 0o700 });
     scanner('exit 0');
@@ -71,6 +121,9 @@ test('the scan builds without cache, scans each image once, in full, and names e
     copyFileSync(new URL('../scripts/scan-images.sh', import.meta.url), join(root, 'scripts/scan-images.sh'));
     copyFileSync(new URL('../scripts/validate-image-report.mjs', import.meta.url), join(root, 'scripts/validate-image-report.mjs'));
     copyFileSync(new URL('../scripts/is-main.mjs', import.meta.url), join(root, 'scripts/is-main.mjs'));
+    seedLicenceFixture(root, ['app']);
+    writeFileSync(join(root, 'probe.out'), probeOutput());
+    writeFileSync(join(root, 'bin/docker'), `#!/bin/sh\ncat '${join(root, 'probe.out')}'\n`, { mode: 0o700 });
     const log = join(root, 'calls.log');
     // A built service (no image name) and a pulled one; the built image has one
     // HIGH row without a fix, covered only by its recipe's no-fix exception.

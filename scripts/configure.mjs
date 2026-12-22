@@ -295,14 +295,14 @@ export function gatewayPortValue(value) {
   if (!/^[0-9]{4,5}$/.test(String(value)) || Number(value) < 1024 || Number(value) > 65535) throw new Error('--gateway-port must be a whole number from 1024 to 65535.');
   return String(Number(value));
 }
-// --db-memory <GiB>: the database container's memory limit and, from it, PostgreSQL's shared_buffers (a quarter of the limit) and
-// effective_cache_size (half of it). The three lines are read by docker/docker-compose.yml, which keeps the defaults (1G, 128MB, 512MB)
+// --db-memory <GiB>: the database container's memory limit and, from it, PostgreSQL's shared_buffers (a quarter of the limit, from 2 GiB on) and
+// effective_cache_size (half of it). 1 is the default size and gives the three default values (an eighth: 128MB). The three lines are read by docker/docker-compose.yml, which keeps the defaults (1G, 128MB, 512MB)
 // when they are absent or empty.
 export function dbMemoryValues(value) {
   if (value === undefined) return null;
   if (!/^[0-9]{1,3}$/.test(String(value)) || Number(value) < 1 || Number(value) > 256) throw new Error('--db-memory must be a whole number of GiB from 1 to 256.');
   const gib = Number(value);
-  return { DB_MEMORY_LIMIT: `${gib}G`, DB_SHARED_BUFFERS: `${gib * 256}MB`, DB_EFFECTIVE_CACHE_SIZE: `${gib * 512}MB` };
+  return { DB_MEMORY_LIMIT: `${gib}G`, DB_SHARED_BUFFERS: `${gib === 1 ? 128 : gib * 256}MB`, DB_EFFECTIVE_CACHE_SIZE: `${gib * 512}MB` };
 }
 // Test-bind 127.0.0.1:<port> in a child process, so configure() stays synchronous.
 function loopbackPortFree(port) {

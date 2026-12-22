@@ -61,13 +61,15 @@ fresh build and scan before each release instead). Before every release tag:
       running containers would be left on images no recorded build made; the
       scan refuses a project that has containers), run `npm run scan:images`
       (Trivy 0.74.0 or later; record `trivy --version` in the pull request). It builds every Compose image with `--no-cache` and scans
-      each once, in full; it must end with "Container image scan passed". Read its
+      each once, in full, and compares the licences in them with `docker/image-licences.json`; it must end with "Container image scan passed". Read its
       warnings for exceptions that covered nothing, then remove the throwaway
       project's `<project>-*` images.
 - [ ] If it fails on an expired exception or a new row, fix the recipe, or have
       the owner review the entry in `docker/image-exceptions.json` (new
       `reviewed` date, `expires` at most 90 days later, reason updated with the
       scan's counts), in the release pull request.
+- [ ] If it fails on a licence (`FAIL <service>: new: ...`), follow [Licences of the published
+      images](CONTAINER_SECURITY.md#licences-of-the-published-images) in the release pull request.
 - [ ] Record the scan date and the per-image row counts in the pull request, read from the single report
       (`<report_dir>/<image>.json`): fixable rows with
       `jq '[.Results[]?.Vulnerabilities[]? | select((.FixedVersion // "") != "" or .Status == "fixed")] | length' <report_dir>/<image>.json`,
@@ -154,7 +156,8 @@ release" above, run on the runner with Trivy 0.76.0 pinned by checksum in the wo
 expired exception, fails the job before anything is pushed), logs in to `ghcr.io`, pushes each image as
 `ghcr.io/gurucold/supabase-warehouse-template/<service>:<tag>` (`scripts/publish-images.sh`), checks that every image can be read
 without credentials, and attaches `release-images.json` to the GitHub Release (a draft is made when the release does not exist yet).
-Every image carries the labels `org.opencontainers.image.revision` (the commit) and `org.opencontainers.image.version` (the tag), and a facility
+Every image carries the labels `org.opencontainers.image.revision` (the commit) and `org.opencontainers.image.version` (the tag), with its
+source, notices and licences beside them, and a facility
 refuses a pulled image whose revision is not its checkout's commit. Facilities at the tag pull by those digests
 ([OPERATOR_INSTALL.md](OPERATOR_INSTALL.md#rerun-and-upgrade)); a facility that cannot builds from the recipe as before. The manual scan above
 stays as the early check on the release commit: a scan that fails here fails the tag's job.
@@ -273,7 +276,9 @@ title and note and publish it: `gh release edit vX.Y.Z --draft=false --title '<t
 is made a pre-release: add `--prerelease` if you publish one by hand). If you made the release before the job ran, the job only attaches
 the file. Until the release is published a facility cannot fetch the file and builds, which is the old behaviour. Operators read the note,
 so write it for them. Title: `vX.Y.Z`, or `vX.Y.Z Security: <what, in a few words>` for a security fix (the support policy in
-[SECURITY.md](../SECURITY.md) says a fix is announced by a release with "Security" in its title). Template:
+[SECURITY.md](../SECURITY.md) says a fix is announced by a release with "Security" in its title). A release that publishes images, a
+pre-release too, ends with the section that `node scripts/image-licences.mjs note vX.Y.Z` prints, unchanged: it tells whoever downloads an image
+where its licences and the source of its GPL parts are. Template:
 
 ```markdown
 ## Upgrade
@@ -300,6 +305,10 @@ bash upgrade.sh vX.Y.Z            (from vA.B.C or later in the same PostgreSQL m
 - App: <the app release or commit this backend is tested with (MOBILE_REF)>
 - PostgreSQL: <major; if it changed: "upgrade.sh refuses this move: follow Major PostgreSQL upgrade in docs/OPERATOR_INSTALL.md">
 - Supported lines now: X.Y (current) and P.Q (until <date, 6 months after the X.Y.0 release>)
+
+## Licences and source of the images
+
+<the output of: node scripts/image-licences.mjs note vX.Y.Z>
 ```
 
 ## A security fix: which line, which tag

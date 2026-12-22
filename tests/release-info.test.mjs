@@ -106,7 +106,7 @@ test('get-public-config: capabilities.payments follows the database setting (mig
     // Absent or false in the database: false, whatever instance.json says.
     const old = await publicConfig({ INSTANCE_MANIFEST_JSON: JSON.stringify(MANIFEST) });
     assert.equal(old.status, 200);
-    assert.deepEqual(old.body.data.capabilities, { sensors: false, printing: false, payments: false, sync: false });
+    assert.deepEqual(old.body.data.capabilities, { sensors: false, printing: false, payments: false, sync: false, registerPhoto: false });
     const manifestOn = await publicConfig({ INSTANCE_MANIFEST_JSON: JSON.stringify({ ...MANIFEST, capabilities: { ...MANIFEST.capabilities, payments: true } }) });
     assert.equal(manifestOn.body.data.capabilities.payments, false);
     recordPayments = false;
@@ -114,7 +114,7 @@ test('get-public-config: capabilities.payments follows the database setting (mig
     // True in the database: true, also when the manifest predates the key or says false; the other capabilities stay the manifest's.
     recordPayments = true;
     const on = await publicConfig({ INSTANCE_MANIFEST_JSON: JSON.stringify({ ...MANIFEST, capabilities: { ...MANIFEST.capabilities, payments: false } }) });
-    assert.deepEqual(on.body.data.capabilities, { sensors: false, printing: false, payments: true, sync: false });
+    assert.deepEqual(on.body.data.capabilities, { sensors: false, printing: false, payments: true, sync: false, registerPhoto: false });
     assert.equal((await publicConfig({})).body.data.capabilities.payments, true);
     // Only the boolean true counts.
     recordPayments = 'true';
@@ -122,6 +122,16 @@ test('get-public-config: capabilities.payments follows the database setting (mig
   } finally { recordPayments = undefined; }
   // A non-boolean flag in the manifest is still refused.
   assert.equal((await publicConfig({ INSTANCE_MANIFEST_JSON: JSON.stringify({ ...MANIFEST, capabilities: { payments: 'yes' } }) })).status, 503);
+});
+
+test('get-public-config: capabilities.registerPhoto follows REGISTER_PHOTO_READY, never the manifest alone (WH-706)', async () => {
+  // Capability on in manifest, but router says REGISTER_PHOTO_READY is absent or false -> false.
+  const manifestOn = { ...MANIFEST, capabilities: { ...MANIFEST.capabilities, registerPhoto: true } };
+  assert.equal((await publicConfig({ INSTANCE_MANIFEST_JSON: JSON.stringify(manifestOn) })).body.data.capabilities.registerPhoto, false);
+  assert.equal((await publicConfig({ INSTANCE_MANIFEST_JSON: JSON.stringify(manifestOn), REGISTER_PHOTO_READY: 'false' })).body.data.capabilities.registerPhoto, false);
+  // Only the exact string 'true' from the router enables registerPhoto.
+  assert.equal((await publicConfig({ INSTANCE_MANIFEST_JSON: JSON.stringify(manifestOn), REGISTER_PHOTO_READY: '1' })).body.data.capabilities.registerPhoto, false);
+  assert.equal((await publicConfig({ INSTANCE_MANIFEST_JSON: JSON.stringify(MANIFEST), REGISTER_PHOTO_READY: 'true' })).body.data.capabilities.registerPhoto, true);
 });
 
 test('get-config: reports backendRelease', async () => {

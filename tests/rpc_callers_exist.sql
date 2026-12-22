@@ -54,9 +54,18 @@ FROM unnest(ARRAY[
   -- WH-157: the temperature report PDF reads its figures with the caller's token.
   'get_temperature_report',
   -- WH-158: the accountant pack reads its vouchers with the caller's token.
-  'get_accountant_pack']) AS n
+  'get_accountant_pack',
+  -- WH-752: PDF daily rate-limit RPCs called with service_role.
+  'operator_pdf_take','operator_pdf_give_back']) AS n
 WHERE NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = n
   AND has_function_privilege('service_role', p.oid, 'EXECUTE'));
+-- Edge functions (caller token): called with the caller's own JWT (authenticated role), not service_role (WH-706 read-grn-page).
+SELECT pg_temp.rc_assert(count(*) = 0, 'a caller-token edge function calls a function that is gone or not executable by authenticated: ' || string_agg(n, ', ' ORDER BY n))
+FROM unnest(ARRAY[
+  'search_customers','search_items_autocomplete','get_supervisors',
+  'register_photo_check','register_photo_take']) AS n
+WHERE NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = n
+  AND has_function_privilege('authenticated', p.oid, 'EXECUTE'));
 -- The numbering RPCs (migration 127): the app calls them from the build that has the Document numbers screen, with these parameter names, and
 -- a signed-in session may run them (the guard decides who). Also called by the app; listed here with their parameter names.
 -- The rack presets RPCs (migration 131): the app calls them from the build that has the Rack presets screen, with these parameter names.

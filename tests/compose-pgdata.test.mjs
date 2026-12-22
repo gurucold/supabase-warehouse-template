@@ -19,12 +19,9 @@ function run(env) {
 case "$1" in
   ps) printf 'dbdbdbdbdbdb\n' ;;
   inspect)
-    case "$*" in
-      *working_dir*) printf '%s\n' "$FAKE_ROOT/docker" ;;
-      *compose.service*) printf 'db\n' ;;
-      *Mounts*) printf '%s\n' "$FAKE_SOURCE" ;;
-      *Config.Env*) printf '%s' "$FAKE_ENV" ;;
-    esac ;;
+    pgdata=''
+    case "$FAKE_ENV" in *PGDATA=/var/lib/postgresql/data*) pgdata=yes ;; esac
+    printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1fend\n' "$FAKE_ROOT/docker" db "$FAKE_SOURCE" '' "$pgdata" ;;
   compose) printf 'compose-reached\n' ;;
 esac
 `, { mode: 0o700 });

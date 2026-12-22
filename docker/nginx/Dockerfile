@@ -31,6 +31,8 @@ COPY templates/http.conf.template /etc/nginx/templates-lan/http.conf.template
 # refuses to start on a missing or odd value.
 COPY --chmod=0755 docker-entrypoint.d/ /docker-entrypoint.d/
 
+# The licence texts the packages do not bring themselves, and where the source of everything is (scripts/image-licences.mjs).
+COPY licences/ /usr/share/licenses/warehouse/
 # A regular expression on the NAMES of the environment variables; only a name that matches in full is replaced, so
 # $remote_addr, $uri and the other nginx variables in the templates stay as they are. LAN_CIDR, LAN_BIND_IP and LAN_HTTP_PORT are set in
 # the gateway-lan container only (the allow list and the Host pin of the LAN server); the public container has none, so nothing is

@@ -1,6 +1,6 @@
 # Tapo sensor bridge (README.md). GPL-3.0-or-later, see LICENSE in this folder.
-# python:3.15-slim-bookworm (Python 3.15.x), multi-architecture index digest, resolved 2026-10-20.
-FROM python:3.15-slim-bookworm@sha256:2a41267d9de9d358f77a1de356e0f16ecba8d39827855be0ce9ef4792edce402
+# python:3.15-slim-bookworm (Python 3.15.3), multi-architecture index digest, resolved 2026-12-22.
+FROM python:3.15-slim-bookworm@sha256:d774b04182cb28e408cc2857045ca7de23fcd4e813e901ea7c7038c0f43c8017
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -35,6 +35,12 @@ COPY sensor_bridge /app/sensor_bridge
 COPY tests /app/tests
 RUN chmod 0755 /usr/local/bin/sensor-bridge-entrypoint \
     && chmod -R a+rX,go-w /app
+
+# The licence texts the packages do not bring themselves, and where the source of everything is (scripts/image-licences.mjs).
+COPY licences/ /usr/share/licenses/warehouse/
+# The source of python-kasa that goes with the image is the one of the version that runs.
+RUN cd /usr/share/licenses/warehouse/source && sha256sum -c SHA256SUMS \
+    && test -f "python_kasa-$(python -c 'from importlib.metadata import version; print(version("python-kasa"))').tar.gz"
 
 WORKDIR /app
 USER 10001:10001

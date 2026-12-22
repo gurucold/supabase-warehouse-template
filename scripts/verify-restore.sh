@@ -21,7 +21,7 @@
 #   WAREHOUSE_VERIFY_DATA_MB      size of the disposable data directory (default: from the dump sizes, at least 768)
 #   WAREHOUSE_VERIFY_SIZE_FACTOR  restored size estimate per dump byte (default 10)
 #   WAREHOUSE_VERIFY_MEMORY_MB    memory limit of the disposable container
-#   WAREHOUSE_VERIFY_STORAGE      auto (default: memory when it fits, else disk), tmpfs or disk
+#   WAREHOUSE_VERIFY_STORAGE      auto (default: memory when it fits and 2048 MiB stay free for the live services, else disk), tmpfs or disk
 #   WAREHOUSE_VERIFY_SCRATCH_DIR  parent of the disk-backed data directory (default: $WAREHOUSE_STATE_DIR)
 #   WAREHOUSE_DIAGNOSTICS_DIR     where a failed run leaves the container log (default: $WAREHOUSE_STATE_DIR/diagnostics)
 #   TMPDIR                        where the copy of docker/volumes/db/00-bootstrap.sql is made (default /tmp). The container bind-mounts it, so
@@ -240,7 +240,8 @@ available_mb="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo 2>
 scratch_parent="${WAREHOUSE_VERIFY_SCRATCH_DIR:-}"
 if [[ -z "$scratch_parent" && "${WAREHOUSE_STATE_DIR:-}" == /* ]]; then scratch_parent="$WAREHOUSE_STATE_DIR"; fi
 if [[ "$storage" == auto ]]; then
-  if ((tmpfs_memory_mb <= available_mb)); then storage=tmpfs; else storage=disk; fi
+  # The live database and the services run on this machine meanwhile: memory is taken only when this much of it stays free.
+  if ((tmpfs_memory_mb + 2048 <= available_mb)); then storage=tmpfs; else storage=disk; fi
 elif [[ "$storage" == tmpfs ]] && ((tmpfs_memory_mb > available_mb)); then
   echo "Restore verification needs a $data_mb MiB in-memory database ($sized) and $tmpfs_memory_mb MiB of memory, but only $available_mb MiB are available. Use WAREHOUSE_VERIFY_STORAGE=disk, or free memory." >&2
   exit 1
@@ -251,7 +252,7 @@ if [[ "$storage" == tmpfs ]]; then
 else
   memory_mb=1024
   if [[ -z "$scratch_parent" ]]; then
-    echo "Restore verification needs a $data_mb MiB database ($sized); $tmpfs_memory_mb MiB of memory are not available ($available_mb MiB free), and no directory is set for a disk-backed run. Set WAREHOUSE_STATE_DIR or WAREHOUSE_VERIFY_SCRATCH_DIR." >&2
+    echo "Restore verification needs a $data_mb MiB database ($sized); $tmpfs_memory_mb MiB of memory with 2048 MiB left over for the live services are not available ($available_mb MiB free), and no directory is set for a disk-backed run. Set WAREHOUSE_STATE_DIR or WAREHOUSE_VERIFY_SCRATCH_DIR." >&2
     exit 1
   fi
   [[ "$scratch_parent" == /* && -d "$scratch_parent" && -w "$scratch_parent" ]] || { echo "The directory for the disk-backed restore verification is not a writable absolute directory: $scratch_parent" >&2; exit 1; }

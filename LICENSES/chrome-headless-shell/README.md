@@ -2,7 +2,7 @@
 
 The PDF renderer image (`docker/pdf-renderer/Dockerfile`) downloads the `chrome-headless-shell-linux64.zip` archive
 of one Chrome for Testing release at build time (`ARG CHS_VERSION`, checked against `ARG CHS_SHA256`). Nothing from
-it is committed or redistributed in this repository.
+it is committed in this repository; the published `pdf-renderer` image holds the archive's files unchanged.
 
 - Project: Chromium, https://www.chromium.org/ ; build channel: https://googlechromelabs.github.io/chrome-for-testing/
 - Licence: BSD-3-Clause (the Chromium Project licence, `LICENSE` here). The archive also bundles third-party code

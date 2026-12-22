@@ -367,7 +367,10 @@ DO $$ DECLARE outcome jsonb; req uuid; before_global record; after_global record
 
   -- H2. With no ceiling set, nothing is stopped however many attempts were made.
   PERFORM pg_temp.otp_assert(NOT EXISTS (SELECT 1 FROM warehouse_security.auth_config WHERE key='otp_daily_provider_attempt_cap'),'the ceiling is off until the operator sets it');
-  -- H3. The ceiling.
+  -- H3. The ceiling (known phones exercise the full daily ceiling; WH-728 unknown half-cap is checked below once the 24h window slides).
+  INSERT INTO public.user_profiles(auth_user_id,mobile,name,role,active,enrollment_status)
+    SELECT gen_random_uuid(),'9198888888'||n,'Limits Daily Known '||n,'customer',true,'approved'
+    FROM unnest(ARRAY['21','22','23','24']) AS n;
   base := pg_temp.attempts_used();
   INSERT INTO warehouse_security.auth_config(key,value) VALUES ('otp_daily_provider_attempt_cap',(base+2)::text);
   outcome := public.operator_prepare_otp('9888888821','203.0.113.141');
@@ -399,6 +402,14 @@ DO $$ DECLARE outcome jsonb; req uuid; before_global record; after_global record
   UPDATE warehouse_security.otp_provider_attempts SET created_at=created_at-interval '25 hours';
   PERFORM pg_temp.otp_assert(pg_temp.attempts_used()=0 AND public.operator_prepare_otp('9888888824','203.0.113.144')->>'success'='true',
     'attempts older than 24 hours do not count');
+  -- WH-728: unknown numbers get at most half (rounded up) of the daily provider ceiling; known phones keep the rest.
+  UPDATE warehouse_security.auth_config SET value='4' WHERE key='otp_daily_provider_attempt_cap';
+  PERFORM pg_temp.otp_assert(public.operator_prepare_otp('9888888828','203.0.113.148')->>'success'='true'
+    AND public.operator_prepare_otp('9888888829','203.0.113.149')->>'success'='true'
+    AND public.operator_prepare_otp('9888888830','203.0.113.150')->>'code'='rate_limited',
+    'unknown numbers stop at half (rounded up) of the daily provider ceiling (WH-728)');
+  PERFORM pg_temp.otp_assert(public.operator_prepare_otp('9888888821','203.0.113.151')->>'success'='true',
+    'known phone still gets through after unknown half of daily provider ceiling is spent (WH-728)');
   -- Text 0 is the no-send switch; a value that is not a whole number means no ceiling (like an absent one).
   UPDATE warehouse_security.auth_config SET value='0' WHERE key='otp_daily_provider_attempt_cap';
   PERFORM pg_temp.otp_assert(public.operator_prepare_otp('9888888825','203.0.113.145')->>'code'='rate_limited','0 blocks every send');

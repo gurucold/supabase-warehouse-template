@@ -172,6 +172,8 @@ BEGIN
         = (a.attname IN ('discount_reason', 'discount_set_by', 'discount_set_at',
                          'zero_charge_reason', 'zero_charge_set_by', 'zero_charge_set_at',
                          'updated_at', 'cancelled_by',
+                         -- WH-764 (migration 315): staff audit ids revoked from authenticated
+                         'created_by', 'deleted_by',
                          -- the charging rule stored on each invoice (migration 164, WH-137): read through the RPCs only
                          'charge_step_days', 'charge_minimum_days', 'total_rounding'));
 

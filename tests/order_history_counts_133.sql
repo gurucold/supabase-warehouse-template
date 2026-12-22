@@ -223,6 +223,8 @@ INSERT INTO public.order_revisions(order_id,changed_at,changed_by,action,entry) 
  jsonb_build_object('action','dispatch_deleted','timestamp','yesterday-ish','by',:'admin_profile','dispatch_id','00000000-0000-4000-8000-0000000000c4','dispatch_no','CNTBAD4',
    'restored_items',jsonb_build_array(jsonb_build_object('item_name','Counts Onions','package_mark','X0003','grn_no','CNT3','quantity_restored',5))));
 SELECT pg_temp.och_hist(:'cart_c'::uuid) AS hc \gset
-SELECT pg_temp.och_assert(:'hc' = 'quantity_changed:added:0>20|quantity_reduced_by_dispatch:decreased:20>8:12|dispatch_deleted:30|dispatch_deleted:7|quantity_changed:increased:8>15|dispatch_deleted:5',
- 'old-format and malformed delete entries do not change the chain: '||:'hc');
+-- WH-729 (migration 291): an old-format dispatch_deleted whose reduction lacked previous_quantity leaves the prior balance
+-- uncertain (prev_unsure = true), so the next save (to 15) is not shown with an invented before-quantity ("8>15").
+SELECT pg_temp.och_assert(:'hc' = 'quantity_changed:added:0>20|quantity_reduced_by_dispatch:decreased:20>8:12|dispatch_deleted:30|dispatch_deleted:7|dispatch_deleted:5',
+ 'old-format and malformed delete entries keep the safe chain without inventing a before-quantity: '||:'hc');
 ROLLBACK;

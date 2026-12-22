@@ -78,8 +78,13 @@ Sections: [host prerequisites](#host-prerequisites),
   the backups and the backup key sit only on this host: set up the drive, or record the decision not to keep a copy
   (see "Recovery point and recovery time" under [Backup and restore](#backup-and-restore)).
 - `cloudflared` for the tunnel ([Cloudflare Tunnel ingress](#cloudflare-tunnel-ingress)).
+- **To keep working when the internet is down, the server must run Linux.** Phones then use the
+  [LAN fallback](#lan-fallback-plain-http-on-the-warehouse-network) over the warehouse Wi-Fi. A [Windows host](#windows-host-ubuntu-in-wsl2)
+  does not have it: decide this before choosing Windows. [What it needs](#what-working-without-internet-needs) lists the router and power
+  requirements.
 - **Recommended: a router with dual-WAN or 4G/5G failover.** The Cloudflare Tunnel is the only way in, so an outage of the
-  facility's single internet line stops goods receipt (GRN), dispatch and every other app request, even though the host is fine.
+  facility's single internet line stops goods receipt (GRN), dispatch and every other app request, even though the host is fine (except for phones on the warehouse
+  Wi-Fi that can use the [LAN fallback](#lan-fallback-plain-http-on-the-warehouse-network)).
   A second line (another ISP, or a 4G/5G modem on the router's failover port) lets the tunnel reconnect by itself within a minute
   or two. The tunnel dials out, so no address or port needs to be kept the same. Test it once (step "WAN pulled" of the [Windows acceptance list](#acceptance), which applies to any host).
 
@@ -197,7 +202,7 @@ The operator scripts use only Node's built-in modules; `npm ci` is needed only t
 | Support link file | `--support-link-file` | Optional. Private file (mode 0600, outside the checkout) with the https address of the support desk's check (a second line may hold its "fail" address), or `ask` (ask on the terminal), or `off`. Setup asks once on a terminal when no answer is recorded; there is no default on. Stored as `config/support-link-url`, not in a backup. See [The support link](MONITORING.md#the-support-link). |
 | Central sign-in (members only) | `--central-issuer` with `--central-jwks-url` or `--central-jwks-file`, and `--central-admin-trust yes\|no` | The issuer and the public key set (an address or a file) that the association gives you, and whether a central sign-in alone may open an administrator's profile (default yes); see [Central sign-in](#central-sign-in). Leave out for SMS sign-in only. |
 | PDF letterhead | `--letterhead-file` | A JPEG or PNG banner (at most 2 MiB) that the GRN, dispatch, invoice and customer stock PDFs print at the top, or `off` for plain PDFs. On a first install setup asks for it on a terminal (Enter means plain PDFs) and, with no terminal and without the option, refuses; a rerun without the option asks nothing and keeps what is there. See [Letterhead image](#letterhead-image-optional). |
-| Database memory | `--db-memory` | Whole GiB from 1 to 256 (default: the database container's limit is 1 GiB). Sets the database container's memory limit and, from it, `shared_buffers` (a quarter) and `effective_cache_size` (half) in `config/compose.env` (`DB_MEMORY_LIMIT`, `DB_SHARED_BUFFERS`, `DB_EFFECTIVE_CACHE_SIZE`). Refused while the installation's containers run (`bash stop.sh` first); it applies when the database container is created. A host with 8 GiB of memory can give the database 2 to 4 GiB; leave the rest to the other services. |
+| Database memory | `--db-memory` | Whole GiB from 1 to 256 (default: the database container's limit is 1 GiB). Sets the database container's memory limit and, from it, `shared_buffers` (a quarter from 2 GiB on; 128 MB at 1 GiB) and `effective_cache_size` (half) in `config/compose.env` (`DB_MEMORY_LIMIT`, `DB_SHARED_BUFFERS`, `DB_EFFECTIVE_CACHE_SIZE`). 1 is the default size and writes the same three values as leaving the option out. Refused while the installation's containers run (`bash stop.sh` first); it applies when the database container is created. A host with 8 GiB of memory can give the database 2 to 4 GiB; leave the rest to the other services. |
 
 **State directory.** An empty absolute path outside the checkout, not reached through a symlink, on the persistent
 filesystem, mode 0700 and owned by the installation user. The installer builds the state next to its final path
@@ -321,7 +326,9 @@ anything when no address pool is free), starts only the database, applies the mi
 storage, bootstraps the administrator, starts every service with `--wait` and runs the local doctor. The gateway listens
 on `127.0.0.1:18000` only; the database, CUPS and the sensor bridge are never published.
 
-Optional services are Compose profiles that setup does not start: `printing`, `pooler`, `sensors` and `lan` (the [LAN fallback](#lan-fallback-plain-http-on-the-warehouse-network), switched with `bash scripts/lan.sh on|off|status`; once it is on, setup and start bring it up too, apart from the services they wait for, so that a fault of the fallback is a warning and never stops them). The pooler is off by default and is switched with `bash scripts/pooler.sh on|off|status`, not with `--profile` (see [Pooler (optional)](#pooler-optional)); `sensors` is the Tapo sensor
+Setup also turns on the [LAN fallback](#lan-fallback-plain-http-on-the-warehouse-network) (Compose profile `lan`) on a Linux server, not on Windows (WSL2) or a rented cloud machine, and says so; `bash scripts/lan.sh off` turns it off. Setup and start bring it up apart from the services they wait for, so a fault of the fallback is a warning and never stops them.
+
+Optional services are Compose profiles that setup does not start: `printing`, `pooler` and `sensors`. The pooler is off by default and is switched with `bash scripts/pooler.sh on|off|status`, not with `--profile` (see [Pooler (optional)](#pooler-optional)); `sensors` is the Tapo sensor
 bridge. **Sensors are optional:** without sensors skip all of this; the install is complete without it. If you do have sensor
 details (hub addresses, the Tapo login), set it up as in [SENSORS.md](SENSORS.md#run-it-as-a-profile-of-the-installation), then
 `node scripts/set-capability.mjs sensors on` and a new `db:backup`. The install is then **not done until ingest is verified in the
@@ -382,6 +389,45 @@ Running the same command again is safe: a rerun preserves identity, keys, databa
 ([rerun and upgrade](#rerun-and-upgrade)). Setup refuses an active administrator with a different phone, a state path
 through a symlink or inside the checkout, a running project owned by another checkout, and another operator command
 holding the lock. Private configuration belongs outside the checkout; no source edit is needed.
+
+### Reading GRN register pages from a photo
+
+**Optional and off by default.** Administrators, supervisors and staff can take a photo of a page of the paper GRN register, and the app
+fills in a new GRN from it for them to check and save. The page is read by Claude, a model of the company Anthropic, through the facility's
+own Anthropic account, which pays for each reading. The server needs internet for it; everything else works without.
+
+**Before you switch it on at a facility:** its privacy notice must name Anthropic and say how long it keeps the photos
+([PRIVACY_FOR_OPERATORS.md](PRIVACY_FOR_OPERATORS.md#photos-of-the-grn-register-if-you-switch-them-on)).
+
+1. In the Claude Console (`platform.claude.com`), with the facility's own account: buy credit, leave automatic reload **off** so that the
+   spending stops with the credit, and create an API key for this server only. Other use of the same account draws on the same credit.
+2. Open `<state>/config/compose.env` in an editor and set `ANTHROPIC_API_KEY=` to the key (add the line if the file has none). Do not type
+   the key in a command: it would stay in the shell history. A rerun of `setup.sh` and an upgrade keep the line.
+3. `node scripts/set-capability.mjs registerPhoto on`
+4. `bash scripts/compose.sh up -d functions` (a restart alone does not read `compose.env` again).
+5. `npm run db:backup`: a backup from before the change holds the old `instance.json`.
+
+The app shows the camera only when both the key and the capability are there: `get-public-config` then answers
+`capabilities.registerPhoto` `true`. It does not test the key. A wrong key shows at the first photo: the app says that the page could not
+be read, and the log of `functions` has the line `read-grn-page code=READ_FAILED kind="401 authentication_error"`. Every failed reading
+leaves such a line, with a code and a kind and never the photo, a name, the key or Anthropic's text
+([API_CONTRACT.md](API_CONTRACT.md#a-grn-register-page-read-from-its-photo-wh-706-migration-288-register_photo_count) lists the codes).
+`code=LIMIT_FACILITY` means that the credit or the spend limit of the Anthropic account is used up.
+
+To switch it off: `node scripts/set-capability.mjs registerPhoto off`, then `bash scripts/compose.sh restart functions`.
+
+**The limit of a person.** Each person can have 60 pages read a day (the facility's day). A photo the server refuses is not counted; a
+reading that fails at Anthropic is, because it may have cost money. To change the figure for everyone:
+
+```sql
+-- as supabase_admin: set, or change, the pages a person may have read in a day (0 = nobody)
+INSERT INTO warehouse_security.auth_config(key,value) VALUES ('register_photo_daily_limit','100')
+  ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+-- back to 60
+DELETE FROM warehouse_security.auth_config WHERE key='register_photo_daily_limit';
+```
+
+A value that is not a whole number of at most five digits counts as 60. It takes effect at once.
 
 ### Letterhead image (optional)
 
@@ -493,7 +539,7 @@ The labels are those of the app's customer, item and rate forms. In `rates.csv` 
 - The same customer (name or mobile number), item or rate twice in one file is an **error**.
 - Nothing existing is ever updated or overwritten.
 
-**The answer.** One summary line per file (rows read, would add, skip, conflicts, errors), then one line per problem as `file line N, column X: reason` (a conflict ends with "(conflict)"). The exit status is 1 when there is any error, so a script can stop. The dry run really runs the import in the database and rolls it back, so it meets exactly what `--apply` would meet. Format errors (a bad date, a missing column) are listed first, and the database checks run once the files have none.
+**The answer.** One summary line per file (rows read, would add, skip, conflicts, errors), then one line per problem as `file line N, column X: reason` (a conflict ends with "(conflict)"). The exit status is 1 when there is any error, so a script can stop. The dry run really runs the import in the database and rolls it back, so it meets exactly what `--apply` would meet. Format errors (a bad date, a missing column) are listed first, and the database checks run once the files have none. Saving in the app goes on while a dry run is running.
 
 **`--apply`** saves only when there are no errors, in one transaction, in the order customers, items, rates: it is all or nothing, and a failure leaves nothing behind. Conflicts do not stop it; they are skipped and listed again. Running the same files again adds nothing (everything is skipped). The records are written through the same server functions the app uses, as a service account named `Import` (kept switched off between runs, and not listed in Settings → Users), so the audit log and the price history read "Import". `--apply` refuses unless a backup made and verified today is on record (see "The backup rule" under [Import past years](#import-past-years)).
 
@@ -536,7 +582,11 @@ The server knows nothing of any old program. Turning an old system's data into t
 
 **The backup rule.** `--apply` (this import or the one above) refuses unless the newest backup on record as verified (`config/backups-verified.list` in the state folder) was made today and verified today (India time). The nightly pass records one; to make one by hand: `bash scripts/backup.sh`, then `bash scripts/verify-restore.sh <the new folder under backups/>`, then `node scripts/watch.mjs record-verified <its name>`. That backup is the way back: an imported document cannot be edited or deleted in the app, and there is no "undo import".
 
-**`--apply`** saves everything or nothing, in one transaction, as the `Import` service account. Each imported GRN, dispatch, invoice and payment is marked **Imported** and is read-only in the app; a GRN with stock can still be dispatched from, and an unpaid invoice can still take a payment. The audit log holds one entry per run. Expect a few minutes for five busy years; run it with the app idle: while it runs, a GRN, dispatch or invoice saved in the app waits for it (so that no app number can clash with an imported one), and a save that waits too long is refused and must be made again afterwards. Afterwards the database statistics of the document tables are refreshed.
+**`--apply`** saves everything or nothing, in one transaction, as the `Import` service account. Each imported GRN, dispatch, invoice and payment is marked **Imported** and is read-only in the app; a GRN with stock can still be dispatched from, and an unpaid invoice can still take a payment. The audit log holds one entry per run. When it has saved, it refreshes the database's statistics of the document tables. If only this last step fails, the command says that the import is saved and that the statistics are missing: restore nothing and do not run it again; the database refreshes them by itself.
+
+**How long it takes, and who has to wait.** Measured with invented data, the database having 2 processor cores and 1 GB: about a minute and a half for two busy years (30,000 GRNs, 60,000 dispatches). More years take longer. Your server and your data may differ: the dry run takes about as long as `--apply`, so time it. **Nobody can save while `--apply` runs.** A GRN, dispatch, invoice, payment or customer saved in the app waits for the import (so that no app number can clash with an imported one), is refused after 8 seconds and must be made again afterwards. Run it when the store is closed. **A dry run does not stop saving**, also when it adds new customers. Only the customers named in the files are better left alone until it ends: changing the details of one of them waits for the dry run, may be refused, and holds up other saves for up to 8 seconds.
+
+**If it breaks off.** When the database refuses the files or stops half-way, the command gives the reason and ends with exit status 1; nothing is saved. If the connection is lost at the very moment of saving, it says that it is not certain: run the dry run again, and "already there" means that the import was saved.
 
 **Running it again** adds only what is new: a document equal to one imported before is "already there"; one that differs is an error; a document made in the app is never touched. So a store can import year by year, or add the last weeks before the switch.
 
@@ -603,9 +653,14 @@ second, one phone is not sent more than 30 SMS in 24 hours; third, inside
 those two bounds, a stranger cannot keep a real user from signing in on a
 network that user has signed in from before. A phone is **known** when it has
 an approved, active profile; a **source** is the caller's address
-(Cloudflare's `CF-Connecting-IP`); a source is **trusted** for a known phone
+(Cloudflare's `CF-Connecting-IP`; of an IPv6 address only the first 64 bits
+count, so all addresses of one line are one source, and a phone whose IPv6 address
+changes stays known on its Wi-Fi); a source is **trusted** for a known phone
 when a sign-in for that phone was completed from it in the last 90 days (the
 last five such sources are kept).
+
+Numbers that are not known can use at most half of the facility's SMS an hour
+and half of its SMS a day. The rest is kept for known phones.
 
 | Limit | Value | Applies to | When it is reached |
 | --- | --- | --- | --- |
@@ -616,7 +671,7 @@ last five such sources are kept).
 | Per source, sends | `otp_source_hourly_sends`, default 30 per hour over all phones; `otp_trusted_source_hourly_sends` (default 120) for the addresses you list in `otp_trusted_source_list` ([below](#the-facilitys-own-wi-fi-address)) | every request with a source | 429 "Too many OTP requests. Try again later." |
 | Warehouse cap | `otp_global_hourly_cap`, 60 per hour on a new install (setup stores it), 300 when the key is absent (an installation made before WH-119); text `0` is the no-send switch (below) | every request | same 429 |
 | Provider requests | `otp_daily_provider_attempt_cap`, 300 on a new install (setup stores it), **off while the key is absent** (an installation made before WH-119; set it, below): the most requests made to MSG91 in any 24 hours, a retry counted as a second request, a refused or timed-out one counted too | every request | same 429, and no SMS is sent |
-| Unknown-number share | `otp_unknown_hourly_cap`, default 60 per hour, part of the warehouse cap | phones that are not known | same 429; known phones are still served |
+| Unknown-number share | half of the warehouse cap an hour, and half of the provider requests in any 24 hours, each rounded up: 30 and 150 with 60 and 300. A stored `otp_unknown_hourly_cap` below the warehouse cap replaces the hourly half; one that is not below it is ignored. Without a daily ceiling there is no daily share | phones that are not known | same 429; known phones still get the rest of both |
 | Wrong codes | 5 per issued code in all, from every source together; sources other than the one that requested the code share 2 of the 5 | every verification | 400 "Invalid or expired OTP" |
 | Per source, failed verifications | `otp_source_hourly_failures`, default 20 per hour over all phones | every verification with a source | 429 "Too many OTP requests. Try again later." |
 | New access requests | 3 per source and `enrollment_daily_cap` (default 30) for the warehouse, per 24 hours | a verified number that has no profile yet | No SMS is sent for a number that would exceed it (429 "Too many OTP requests..."); a verification that exceeds it answers 429 "Too many new access requests. Try again tomorrow." |
@@ -648,7 +703,8 @@ What this means in practice:
 - A caller who shares the user's public address (same Wi-Fi, or the same
   mobile-carrier gateway) is the same source and can use up that user's
   attempts, cooldown and trusted allowance, and a flood from many addresses can
-  fill the warehouse cap. If either happens, add a Cloudflare WAF rate rule on
+  use up the share of unknown numbers, and, for a caller who knows many
+  registered numbers, the rest as well. If either happens, add a Cloudflare WAF rate rule on
   `/functions/v1/operator-otp/request` and `/verify`. A facility whose staff
   all sit behind one public address (the yard Wi-Fi) shares the per-source
   limits too: list that address ([below](#the-facilitys-own-wi-fi-address)).
@@ -708,10 +764,22 @@ hour after its first request), or raise `otp_source_hourly_sends` or
   `--sms-daily-ceiling N` for an unattended setup). A rerun of `setup.sh` without the options changes nothing; with them it stores the
   new figures. An installation that already sends codes keeps what it has: **an upgraded installation has no daily ceiling until you
   set it**, with `bash setup.sh --operator <your usual options> --sms-daily-ceiling 300` or the `INSERT` above. Read both back:
-  `SELECT key, value FROM warehouse_security.auth_config WHERE key IN ('otp_global_hourly_cap','otp_daily_provider_attempt_cap');`.
+  `SELECT key, value FROM warehouse_security.auth_config WHERE key IN ('otp_global_hourly_cap','otp_unknown_hourly_cap','otp_daily_provider_attempt_cap');`.
   When either is reached, a code request answers 429 (`rate_limited`) and the monitor posts `sms_ceiling_reached` once a day
   ([MONITORING.md](MONITORING.md#sms-delivery-and-the-clock)). Pick figures from your members: a facility whose people sign in
   within the same hour (a Monday morning) needs an hourly figure above that wave.
+- **Before a day on which many new people sign in for the first time.** A first code always goes to a number the facility does not know, so three limits decide how many new people get in: half of the hourly ceiling (30), half of the daily ceiling (150), and `enrollment_daily_cap` (30 new access requests in 24 hours). Somebody who asks for a second code uses two. Raise them the day before: the hourly ceiling to at least twice the new people you expect in the busiest hour, the daily ceiling to at least twice those of the day, and `enrollment_daily_cap` to at least those of the day. For 100 new people, 50 of them in one hour, with some room:
+
+  ```sql
+  -- as supabase_admin
+  UPDATE warehouse_security.auth_config SET value='150' WHERE key='otp_global_hourly_cap';
+  UPDATE warehouse_security.auth_config SET value='300' WHERE key='otp_daily_provider_attempt_cap';
+  UPDATE warehouse_security.auth_config SET value='120' WHERE key='enrollment_daily_cap';
+  -- a stored share stays as it is: remove it, so that half of the new hourly ceiling applies
+  DELETE FROM warehouse_security.auth_config WHERE key='otp_unknown_hourly_cap';
+  ```
+
+  Set the figures back afterwards. From one address only 3 new people can ask for access in 24 hours, and this cannot be raised: phones on the facility's Wi-Fi share one address, so let new people use mobile data.
 - **No-send switch.** A cap of text `0` is accepted and blocks every send: set
   `otp_global_hourly_cap` to `0` to stop all SMS at once (every request answers
   429 and no code is created), then back to its value (default `300`) to resume.
@@ -736,9 +804,10 @@ hour after its first request), or raise `otp_source_hourly_sends` or
   ```sql
   SELECT count(*) FROM warehouse_security.otp_provider_attempts WHERE status='success_no_id';
   ```
-- While the unknown-number share of the warehouse cap is used up, a known and
-  an unknown number get different answers, so a caller can tell during that
-  time whether a number is registered. A used-up open lane answers the same
+- While the unknown-number share of the hour or of the day is used up, an
+  unknown number is refused with the same words as at every other limit, but a
+  known number still gets its code. So a caller can tell during that time
+  whether a number is registered. A used-up open lane answers the same
   for both.
 - The name typed by a new user is shown in Enrollment Review. Letters of any
   script, digits, spaces and `. , ' & ( ) / -` are kept, cut to 30 characters;
@@ -746,8 +815,9 @@ hour after its first request), or raise `otp_source_hourly_sends` or
 
 Change a cap with, for example,
 `UPDATE warehouse_security.auth_config SET value='500' WHERE key='otp_global_hourly_cap'`
-(as `supabase_admin`). The unknown-number share can never exceed the warehouse
-cap. The trusted reserve can never exceed the per-phone cap; a reserve equal
+(as `supabase_admin`). The unknown-number share is always part of the warehouse
+cap. An installation made before WH-728 has `otp_unknown_hourly_cap` stored as
+60; delete the key to get half of the warehouse cap instead. The trusted reserve can never exceed the per-phone cap; a reserve equal
 to the cap closes the open lane, so only trusted sources get codes.
 
 **Sessions.** The access token lives one hour (`JWT_EXP`); the app renews it
@@ -834,7 +904,8 @@ a person signed in from, which only widen that one phone's allowance).
 Find the address: on a phone on the facility Wi-Fi, open any "what is my IP
 address" page (this is the address the Cloudflare edge sees as
 `CF-Connecting-IP`). If the facility has IPv6, a phone may show an IPv6 address:
-list the range that your provider gave you (usually a /64) as well. Then, as
+list the range that your provider gave you (usually a /64) as well. One IPv6
+address in the list stands for its whole line, the first 64 bits. Then, as
 `supabase_admin`:
 
 ```bash
@@ -1239,6 +1310,9 @@ Changing the address or header later: rerun setup with the new values.
 
 ## Local-only facility: no domain, no internet
 
+**Not tried yet on a machine without internet.** The installation, the nightly proof of a backup, the restore and the upgrade from the offline bundle were built and read, but not yet run
+on such a machine. Do not set up a working facility this way until this note is gone.
+
 A cold storage that works only on its own Wi-Fi. The server, the phones and the backups need no internet, and a stranger on the Wi-Fi cannot
 change records. Product's spec: WH-146. **Needs the signed warehouse network (WH-133, the `lan-signer` service)**: `setup.sh --ingress local-only`
 refuses on a release without it.
@@ -1254,21 +1328,33 @@ were paired with; if it changes, a new pairing code carries the new one); a **ti
 ([USB backup](#backup-and-restore)); Docker 29 or newer (its containerd image store keeps the image digests across `docker save` and `docker load`).
 Android phones only: the app comes as the neutral APK.
 
-**Install from the offline bundle.** On a machine with internet, download the release's bundle `warehouse-bundle-vX.Y.Z.tar` and carry it on a USB drive.
-(A maintainer makes it with `bash scripts/offline-bundle.sh make --tag vX.Y.Z --release-images release-images.json --signing-key <release key> --out warehouse-bundle-vX.Y.Z.tar [--apk neutral.apk]`;
-it holds every image by digest, the tagged source as a git bundle, the neutral APK, `SHA256SUMS` and a signature of that list made with the release key.)
+**Install from the offline bundle.** The bundle is made on demand, not with every release: ask the maintainers for the bundle of the release you need.
+On a machine with internet, download the file `warehouse-bundle-vX.Y.Z.tar` they give you and carry it on a USB drive.
+(The maintainer who holds the release key makes it, by hand and never in the release workflow, because that key is not given to GitHub: `bash scripts/offline-bundle.sh make --tag vX.Y.Z --release-images release-images.json --signing-key <release key> --out warehouse-bundle-vX.Y.Z.tar [--apk neutral.apk]`;
+it holds every image by digest, the official postgres image in which a backup is proved among them, the tagged source as a git bundle, the neutral APK, `SHA256SUMS` and a signature of that list made with the release key.)
 
 1. Check the signature **before** you trust the file, with the key fingerprint published in the README (Security): `tar -xf warehouse-bundle-vX.Y.Z.tar SHA256SUMS SHA256SUMS.sig`, then
    `ssh-keygen -Y verify -f <a file with: release namespaces="warehouse-offline-bundle" <the public key line>> -I release -n warehouse-offline-bundle -s SHA256SUMS.sig < SHA256SUMS`.
-2. Unpack the source: `tar -xf warehouse-bundle-vX.Y.Z.tar source.bundle && git clone --branch vX.Y.Z source.bundle warehouse && cd warehouse`.
-3. `bash setup.sh --operator --state-dir /srv/warehouse/<name> --admin-phone 91XXXXXXXXXX --admin-name NAME --company "NAME" --ingress local-only --from-bundle /path/warehouse-bundle-vX.Y.Z.tar`.
+   It must say `Good "warehouse-offline-bundle" signature for release` with the fingerprint of the README. Anything else: **stop**, do not use the file.
+2. Compare the program file with that signed list, **before** you unpack or run anything of it (step 1 checked only the list, and `setup.sh` comes out of this file, so it
+   cannot check itself): `tar -xf warehouse-bundle-vX.Y.Z.tar source.bundle`, then `grep ' source.bundle$' SHA256SUMS | sha256sum --check`.
+   It must say `source.bundle: OK`. If it says `source.bundle: FAILED`, or anything else: **stop**. The program is not the one that was signed. Clone nothing and run nothing;
+   delete the file, get it again from the maintainers, and start at step 1. If it fails again, tell the maintainers.
+3. Unpack the source you just compared: `git clone --branch vX.Y.Z source.bundle warehouse && cd warehouse`.
+4. `bash setup.sh --operator --state-dir /srv/warehouse/<name> --admin-phone 91XXXXXXXXXX --admin-name NAME --company "NAME" --ingress local-only --from-bundle /path/warehouse-bundle-vX.Y.Z.tar`.
    Setup opens the bundle (file names, every checksum, the signature against `.github/allowed_signers`), refuses a checkout that is not the bundle's commit, loads the images
-   with `docker load`, and goes on as an online setup does. The neutral app is copied to `<state>/public/app/`.
-4. `node scripts/doctor.mjs --local` checks the services and the warehouse network listener. It does not look for a public address, a tunnel, Slack or SMS.
+   with `docker load`, and goes on as an online setup does, but downloads nothing and builds nothing: the bundle's own signature, checked with a key that this checkout lists, takes
+   the place of the online [image signature check](#check-the-image-signatures), so `cosign` is not needed. An image that the signed bundle does not supply, or a checkout that lists
+   no key, stops setup with `Refusing: the offline bundle does not supply these images`. The neutral app is copied to `<state>/public/app/`.
+5. `node scripts/doctor.mjs --local` checks the services and the warehouse network listener. It does not look for a public address, a tunnel, Slack or SMS.
 
-**Upgrade with no internet.** `bash upgrade.sh --from-bundle /path/warehouse-bundle-vX.Y.Z.tar` (add `--dry-run` first). It checks the bundle against the keys of **this** checkout, not the
+**Upgrade with no internet.** `bash upgrade.sh --from-bundle /path/warehouse-bundle-vX.Y.Z.tar` (add `--dry-run` first; a dry run loads no image, so when the release
+brings a new database image it says that the migrations are rehearsed only in the real run, before the API is closed). It checks the bundle against the keys of **this** checkout, not the
 bundle's own copy, takes the tag from the bundle's source, then does what an online upgrade does: the tag's signature check, a refusal to go backward, the maintenance window, a pre-upgrade backup
-that is proved to restore, the images from the bundle, setup of the new release. An older bundle than the installed release is refused.
+that is proved to restore, the images from the bundle, setup of the new release. An older bundle than the installed release is refused. **No part of it needs the internet:** the postgres image in
+which a backup is proved (`scripts/db-image.sh`) is in the bundle and stays on the host, for this proof and for the nightly one. Before the API is closed the preflight looks whether every image is there
+and vouched for, and refuses with "Nothing was changed" when one is not. The bundle is unpacked beside the state (`.warehouse-bundle.<number>`, about as large as the file) and removed when the command
+ends, whatever the end; a folder that an earlier upgrade left there is removed first.
 
 **Signing in: pairing codes.** There is no SMS. An administrator opens Users, the person, **Make sign-in code**; the first administrator gets a code from the host:
 `bash scripts/pairing-code.sh <10-digit mobile>` (a terminal QR; it needs `qrencode`, `sudo apt install qrencode`, and stops before making a code without it). Pairing is **by QR only**: no code is shown or typed. The QR is valid for 10 minutes, once, for that person only (a new one replaces the earlier one; the person needs a profile first, and a customer is added by an administrator in person). The phone scans the QR and sends the code in it over the Wi-Fi; the server proves
@@ -1296,13 +1382,42 @@ An internet outage stops the public path (the Cloudflare Tunnel) and, with it, t
 phones are on the same Wi-Fi. The LAN fallback gives the phones a second address for the same server: the server's own address on the
 warehouse network, over **plain http**. The app is built to try the public address first and to use the LAN address only after the
 public one has failed, and to return to the public address by itself when the internet is back. No
-certificate, no DNS record and no router setting are involved; this is the one case in which the app uses cleartext.
+certificate, no DNS record and no port forwarding are involved; this is the one case in which the app uses cleartext.
+
+**It is on by default on a Linux server.** Setup, and every upgrade, turn it on (`bash scripts/lan.sh default`) and say so; while it is
+in use, what phones send and receive can be read on the Wi-Fi (signed, **not encrypted**: see "The exposure you accept" below). They
+leave it off, and print why:
+
+- where the operator turned it off with `bash scripts/lan.sh off`. This is remembered (`LAN_OPERATOR_OFF=true` in `config/compose.env`)
+  through restarts, upgrades and address changes until `bash scripts/lan.sh on`. An upgrade from an older version also leaves it off
+  where it was turned off there, or where that cannot be told;
+- on Windows (WSL2), where phones on the warehouse Wi-Fi cannot reach the server's address;
+- on a rented cloud or VPS host (below).
+
+If it cannot be turned on (no usable private address, the port taken), setup warns and finishes; `doctor` and the checker (`lan_default_failed`)
+report it until `lan.sh on` or `lan.sh off`, and the next upgrade tries again.
+
+### What working without internet needs
+
+- A **Linux** server. A Windows host (WSL2) does not have the fallback.
+- A **fixed address** for the server, reserved in the router (DHCP reservation). The server follows a changed address (step 1 below),
+  but a phone that was offline since the change does not learn the new one until it has been on the internet again.
+- **Battery backup** for the server, the router and the Wi-Fi access points.
+- **One network**: not a second router behind the first, and phones and server on the same network.
+- **No client isolation** on the Wi-Fi.
+- A Wi-Fi that **does not switch itself off** when the internet is down.
+- The [monitoring units](#setup) installed (`sudo bash scripts/watch-timer.sh install`), or the server cannot follow a changed address.
+
+The server is not announced on the Wi-Fi (no mDNS or other discovery): a phone gets the address from the server itself.
+
+### The listener
+
 
 **The app that uses it ships separately and is not released yet.** Until a version of the app that has it is installed on the phones,
 turning the fallback on only opens the listener: nothing uses it, and the exposure below is not yet incurred, only the listener is there.
 (The app's version number will be named here when it is released.)
 
-- **What it is.** A second nginx container, `gateway-lan` (Compose profile `lan`, off by default), that is **the gateway's own image**
+- **What it is.** A second nginx container, `gateway-lan` (Compose profile `lan`), that is **the gateway's own image**
   (`docker/nginx`; it has no build of its own, so an upgrade that rebuilds the gateway rebuilds this too). It listens on port 8080 inside
   the container and is published on the host's **own private address** only (`LAN_BIND_IP:LAN_HTTP_PORT`). It has the same key check,
   body limits and rate limits as the public gateway, with differences that matter: it takes the client address from the connection,
@@ -1340,6 +1455,14 @@ turning the fallback on only opens the listener: nothing uses it, and the exposu
   and turn the fallback off with `bash scripts/lan.sh off` if the facility does not want this exposure. The full statement is in
   [CONTAINER_SECURITY.md](CONTAINER_SECURITY.md#lan-fallback-gateway-lan).
 
+**A rented server (cloud or VPS) has no warehouse network.** Its private address is the provider's network, which no phone of the
+warehouse is on, and the listener would be open to that network. When the machine shows itself as one (its firmware names the provider,
+for example Amazon EC2, Google Compute Engine, Microsoft Azure, Oracle Cloud, Hetzner or DigitalOcean; `scripts/cloud-host.mjs` lists
+them; nothing is asked over the network), setup and upgrade leave the fallback off and print the reason and the command; `lan.sh status`
+and `doctor --lan` say the same. A virtual machine on the facility's own premises (QEMU/KVM, VMware, VirtualBox, Hyper-V, Proxmox) is not
+taken for one. Where the server really is on the warehouse network (for example over a site-to-site VPN), `bash scripts/lan.sh on
+<address>` turns it on by hand and it stays on.
+
 Steps (the stack must be running; the host needs a private address on the warehouse network):
 
 ```bash
@@ -1370,10 +1493,15 @@ Reserve this address for the host in the router (DHCP reservation). ...
 
 1. **Reserve the address.** Give the host a DHCP reservation in the router, so its address stays the same. If it changes anyway (a power
    cut and a new lease), the container cannot be published on the old one: `compose.sh` leaves the `lan` profile out of the command
-   and says so, the public services start as usual, `bash scripts/lan.sh status` and `doctor` print a warning, and the checker alerts
-   `lan_ip_changed` ([MONITORING.md](MONITORING.md)). Run `bash scripts/lan.sh on auto` again. The phones learn the new address the
-   next time they connect over the internet (the app refreshes it from `get-config`); a phone that has been offline since the change
-   cannot use the fallback until then.
+   and says so, and the public services start as usual. The 5-minute checker then moves the fallback to the new private address of the
+   same interface by itself, **within about 7 minutes** of the change (alert `lan_moved`); a move **pauses the server for a few seconds**
+   (the function runtime is recreated), and a save under way then ends like any lost answer (the app never sends it twice). After a power
+   cut where the router answers late, it starts the listener once the address is there. It never guesses: if it cannot tell which address
+   is the warehouse one, `lan_ip_changed` stays ([MONITORING.md](MONITORING.md#lan-fallback)) and you run `bash scripts/lan.sh on auto`.
+   **Following needs the monitoring units** (`sudo bash scripts/watch-timer.sh install`); without them run that command yourself. It does
+   not follow while `lan.sh off` is in force, an upgrade is unfinished, maintenance mode is on or the stack was stopped by the operator.
+   Phones learn the new address when they next connect over the internet (the app refreshes it from `get-config`); a phone that has been
+   offline since the change cannot use the fallback until then.
 2. **The firewall: there is nothing to add.** ufw does not see the traffic of a port that Docker publishes: Docker accepts it in its own
    rules first, so **no `ufw allow` or `ufw route` rule is needed, and none would have any effect** (that includes
    `ufw default deny routed`). The controls are the bind address (the container is published on that one address, not on every
@@ -1386,13 +1514,13 @@ Reserve this address for the host in the router (DHCP reservation). ...
    a range that no phone is in (a narrow `--cidr`, a Wi-Fi on another subnet than the server's, an interface that is a /31 or /32: they
    warn about a range of fewer than 4 addresses). Look at the Wi-Fi details of one phone: its address must be inside `LAN_CIDR`
    (`bash scripts/lan.sh status` prints it). A phone outside it is answered `403` and never reaches the server. The app is to check the
-   address while the internet is up and show the result in Settings, which is the check that tells before the outage.
+   address while the internet is up and show the result in Help → Connection, which is the check that tells before the outage.
 4. **The server's address is the Host the phones write.** The listener answers only a request whose `Host` header is
    `LAN_BIND_IP` or `LAN_BIND_IP:LAN_HTTP_PORT` (anything else gets `404`), because the app addresses the server by its IP address.
    A browser, a `curl` that names the host by a DNS name, or a phone that was given a name for the server, gets 404: use the address
    `lan.sh status` prints.
 5. **Reading the address.** `bash scripts/lan.sh status` and `node scripts/doctor.mjs --local` print `LAN address for the app: http://<address>:<port>`.
-   The app is given it by the server (a signed-in phone has it after its next successful `get-config`); in Settings it shows the
+   The app is given it by the server (a signed-in phone has it after its next successful `get-config`); in Help → Connection it shows the
    address and the path it is on, "Connected via: warehouse network" or "internet" (the app change ships separately, and the address can be typed there when the saved one is stale).
 6. **Several facilities on one host** each need their own address or port: `--port` (the public gateway ports are loopback).
 7. **Backups and restore.** `compose.env` is in every backup, so a restore brings the LAN lines back. On a new host that does not have
@@ -1600,8 +1728,8 @@ bash rotate-keys.sh --yes
 **Rotation is required** when the host, the state directory, a backup (or the USB drive) that holds `config/compose.env`, or
 a copy of the signing keys is lost, stolen, sold or handed to someone else, and when anyone who should not have it may have read
 the JWT secret or the service key. It is **not** a substitute for the other secrets: see
-[Retire or lose a host](#retire-or-lose-a-host) for the full list. Break-glass sign-in codes that were issued and not used are
-**voided** by a rotation (they are deleted in step 2); issue a new one afterwards if it is still needed.
+[Retire or lose a host](#retire-or-lose-a-host) for the full list. Break-glass sign-in codes and pairing codes that were issued and
+not used are **voided** by a rotation (step 2); issue a new one afterwards if it is still needed.
 
 Without `--yes` the command prints a usage message, changes nothing and exits with status 1. With `--yes` it takes the
 operator lock, requires a healthy database, and then:
@@ -1609,7 +1737,7 @@ operator lock, requires a healthy database, and then:
 1. stages a copy of `config/compose.env` with a new 96-hex `JWT_SECRET` and newly signed `ANON_KEY` and
    `SERVICE_ROLE_KEY` (only those three lines change);
 2. in one database transaction under advisory lock 71042: stores the new secret in `warehouse_security.auth_config`,
-   deletes every refresh session and every unused break-glass code and voids pending OTP challenges. The secret reaches `psql` only on standard input,
+   deletes every refresh session and every unused break-glass code and voids pending OTP challenges and open pairing codes. The secret reaches `psql` only on standard input,
    never as an argument;
 3. renames the staged file over `config/compose.env` (mode 0600);
 4. recreates the running key consumers (`db gateway rest storage functions`, plus `supavisor` when the pooler is on (`POOLER_ENABLED=true` and
@@ -1641,8 +1769,9 @@ one filesystem, which is the normal case (`backups/` of the state).
 > **Recovery point and recovery time**
 >
 > - **Recovery point (RPO), on the host:** about one day, the nightly backup (`backup_missing` fires after 26 hours without one).
->   **Off the host:** the last time the USB drive was plugged in, because the drive is the only copy that survives the loss of this
->   host ([USB backup drive](#usb-backup-drive)). Everything entered since is lost with the host.
+>   **Off the host:** the last copy on the USB drive, because the drive is the only copy that survives the loss of this
+>   host ([USB backup drive](#usb-backup-drive)): about one day while the drive stays plugged in (the daily copy), otherwise the last
+>   time it was plugged in. Everything entered since is lost with the host.
 > - **Recovery time (RTO):** how long a restore takes on this hardware. Every `db:restore` and `restore-host.sh` appends one line
 >   per phase to `<state>/restores.log` (`<utc> <script> phase=<name> seconds=<n>`, phases `verify`, `database`, `storage`, `start`
 >   and `total`), and `bash scripts/verify-restore.sh` prints its own seconds: the `total` of your last restore, or a drill, is your
@@ -1667,9 +1796,12 @@ one filesystem, which is the normal case (`backups/` of the state).
 
 The services are stopped only for the database dump, the catalog queries and the last pass of the file copy, then restarted;
 the first pass of the copy, the checksums and the signing happen while the app is up. The stop does not grow with the size of the
-photos or with how many are new, but it does grow with the number of files: the last pass reads the name, time and attributes of
-every stored file on both sides (twice, the second time as a check that nothing is left to copy), which takes seconds for tens of
-thousands of files, not minutes. `db:backup` prints how long the services were stopped, how long the backup took, and how many files were new
+photos or with how many are new, but **it does grow over the years**, with two things: the rows in the database, because the whole
+database is written out (the audit log, kept for 8 years, is a large part of it), and the number of stored files, because the last pass
+reads the name, time and attributes of every one on both sides (twice, the second time as a check that nothing is left to copy).
+Measured on a test machine with 8 cores: 15,000 stored files took 2.9 seconds in that pass (with the files in memory), and packing 64 MB
+of audit rows 0.2 seconds; so expect a minute or more, not seconds, once there are some hundred thousand files. Stopping the services and starting them again
+comes on top. `stop_seconds=` in `metadata.txt` of the last backups shows how it grows at your facility. `db:backup` prints how long the services were stopped, how long the backup took, and how many files were new
 (`metadata.txt` records `stop_seconds=`, `duration_seconds=`, `storage_files=`, `storage_bytes=`, `storage_new_bytes=` and
 `link_base=`, the backup the files were linked from). The first backup is a full copy. The backup it links from is the newest one whose daily verify passed within the last
 two days; when there is none (nights whose verify fails, so that the last verified backup is older), the newest backup that passes
@@ -1719,7 +1851,7 @@ The directory contains:
 
 | File | Content |
 | --- | --- |
-| `database.dump` | `pg_dump --format=custom` of the `postgres` database **with owners** (needed by the in-place restore). |
+| `database.dump` | `pg_dump --format=custom` of the `postgres` database **with owners** (needed by the in-place restore), packed with zstd; backups of earlier releases are packed with gzip. Every release reads both. |
 | `storage/` | The object storage as it was at the moment of the dump: the same folders and files, with their modes, modification times and **extended attributes** (the Storage service keeps each file's content type and cache control there; without them a restored photo or PDF is served as `application/octet-stream`). Files unchanged since the previous backup are hard links to its copy: never change a file in here, in any backup. |
 | `storage.manifest` | The SHA-256 of every file in `storage/` (`<hash>  <path>`, in byte order). It is listed in `SHA256SUMS`, so the signature covers every file of the tree through it. |
 | `storage_objects.txt` | The `storage.objects` catalog as `<bucket>/<name>/<version>`, byte-ordered. |
@@ -1749,7 +1881,8 @@ this backup either (the bridge's volume holds only readings not yet delivered).
 **`$WAREHOUSE_STATE_DIR/images` is not in a backup; the USB copy carries it beside the archives.** It holds the images this
 installation uses and built or pulled (`db`, `functions`, `storage`, `pdf-renderer`, and any optional one in use) as `docker save` tarballs,
 written by `scripts/build-images.sh` after every successful build or pull, with a copy of the build record. They are what lets a
-lost-host restore run without Debian, npm and Chrome for Testing answering (Docker Hub is still needed for the official postgres image that the restore check runs and for PostgREST, which are pulled, not built; they need about 2.5 GiB of disk;
+lost-host restore run without Debian, npm and Chrome for Testing answering (they need about 2.5 GiB of disk. Two images are pulled, not built, and are not in this folder: the official postgres image that the restore check runs, and PostgREST. A host
+with internet gets them from Docker Hub; a facility without internet gets them from the offline bundle of its release, which holds both: [Local-only facility](#local-only-facility-no-domain-no-internet);
 a save that would leave under 5 GiB free, or less than the size of the newest backup when that is larger, is skipped with a
 warning, and the tarball of that service is removed because the record then names a newer image than it holds; tarballs of
 services the record no longer names are removed too). The folder is **signed like a backup**: `SHA256SUMS` lists every file in it and
@@ -1792,8 +1925,8 @@ refuse the backup even with the flag, because the signature was taken away. Use
 another copy.
 
 The disposable database is sized from the backup: the dump times 10, the same again (up to 1 GiB) for the write-ahead
-log, plus 256 MiB, and never less than 768 MiB. It lives in memory when that much memory is available, otherwise in a
-temporary directory under `$WAREHOUSE_STATE_DIR` that is removed afterwards; the command prints the size and the place it
+log, plus 256 MiB, and never less than 768 MiB. It lives in memory when that much memory is available and 2 GiB more stay
+free for the live database and the services, otherwise in a temporary directory under `$WAREHOUSE_STATE_DIR` that is removed afterwards; the command prints the size and the place it
 chose, checks free space first, and when it does not fit it stops with the numbers. Override when needed:
 
 | Variable | Meaning |
@@ -1886,8 +2019,23 @@ the archives, once and not once per archive, so it needs that much room more ([B
 output says how much the images add now. The run copies the
 folder as soon as it exists (`bash scripts/build-images.sh --save` writes it on an installation that has none).
 
-The operator's only job is to **attach the drive**. `scripts/backup-usb.sh` installs a udev rule and a systemd unit once;
-after that, attaching an **enrolled** drive takes a fresh `db:backup` only if the newest verified backup is 20 hours old or more
+The operator's only job is to **attach the drive and leave it plugged in**. Each night's backup is then copied to it by itself:
+
+- **What the daily copy does.** Once an hour the host looks whether the nightly pass ([Monitoring](MONITORING.md)) has made and proved a
+  backup that the drive has not been given yet. If so, it copies that backup, so once a night, some time within the hour after the pass has ended. **It
+  makes no backup of its own**: no second full backup, the app is not closed a second time, and the 7 backups on the host stay 7
+  different nights. A night whose backup failed or could not be proved copies nothing, and the drive keeps what it has.
+- **It needs the nightly backup**, so install the timer (`sudo bash scripts/watch-timer.sh install --state <state>`).
+- **It is on by default.** To plug the drive in only now and then, switch it off:
+  `sudo bash scripts/backup-usb.sh setup --state <state> --no-daily`. Every later setup and upgrade keeps that; `--daily` switches it on again.
+- **An installation set up before this was the default** changes at its next `backup-usb.sh setup`, which prints a notice, not by an
+  upgrade alone. Only a `--no-daily` typed from this release on is kept: an earlier release did not record whether its "off" was a choice.
+- **When the copies stop** you are warned once the last good one is 2 days old; with the daily copy off, 7 days.
+- A drive that always stays plugged in is lost with the host in a fire or a theft. A second enrolled drive, swapped now and then and
+  kept elsewhere, covers that.
+
+`scripts/backup-usb.sh` installs a udev rule and a systemd unit once;
+after that, attaching an **enrolled** drive by hand takes a fresh `db:backup` only if the newest verified backup is 20 hours old or more
 (write-facing services stop briefly; a drive attached in the morning after the night's backup stops nothing), writes the newest
 verified backup (the daily check's verified list, else the newest signed one) as one archive, checks the signature and every file of
 that backup before a byte is written, reads the archive back from the drive and compares checksums, runs `db:verify-restore` on
@@ -1917,10 +2065,10 @@ that imitates it receives nothing.
    without that script, while USB backup is set up. Setup copies its root helper to
    `/usr/local/libexec/warehouse-usb-backup` and writes `/etc/warehouse-usb-backup.conf`, the enrolled-drive list
    `/etc/warehouse-usb-backup.drives` (root only, mode 0600), `/etc/udev/rules.d/90-warehouse-usb-backup.rules` and the
-   `warehouse-usb-backup@.service` unit. Options: `--daily` for a drive that stays attached (a daily timer starts the same
-   run), `--no-fresh-backup` to copy only existing backups, `--keep N` for how many archives a drive keeps (default 3), and
+   `warehouse-usb-backup@.service` unit. Options: `--no-daily` for a drive that is not left plugged in
+   (above), `--no-fresh-backup` to copy only existing backups, `--keep N` for how many archives a drive keeps (default 3), and
    `--no-encrypt` to write readable archives (not recommended; below). A later setup run that does not name one keeps what
-   you chose; switch one back with `--no-daily`, `--fresh-backup` or `--encrypt`.
+   you chose; switch one back with `--daily`, `--fresh-backup` or `--encrypt`.
    Enroll a second drive for rotation with `sudo bash scripts/backup-usb.sh enroll --device /dev/sdX1`; enrolling needs the
    backup key, so run `bash scripts/backup-key-escrow.sh show` (it creates the key if there is none) or `npm run db:backup` first on an
    installation that has none yet. **Run setup again after updating
@@ -1928,13 +2076,13 @@ that imitates it receives nothing.
    (`status` warns when they do not): the unit has a 6-hour time limit for a run and carries a keep count other than 3 if you chose one;
    both reach an installation only through this rerun. `sudo bash scripts/backup-usb.sh uninstall` removes everything it installed and never
    touches a drive.
-2. From then on: plug the drive in and wait (on a Windows host with the Warehouse USB task, plug it into the same port and wait;
+2. From then on leave the drive plugged in: after each copy the run unmounts it, and the next night's copy mounts it again. If you plug it in by hand, wait (on a Windows host with the Warehouse USB task, plug it into the same port and wait;
    without the task, attach it with `usbipd attach`: [Backups off the host](#backups-off-the-host-windows)). The run takes minutes at first and longer as the photos grow (it reads the backup,
-   writes and reads back one archive, and checks every archive it keeps); when the drive disappears from the file manager
+   writes one archive and reads it back, and reads one of the older archives in full); when the drive disappears from the file manager
    (or `lsblk` shows no mount point for it), it is unmounted and safe to remove. Do not unplug during a copy; an
    interrupted archive is left as a `.partial` file that the next run removes, together with any checksum or signature file
-   left without its archive. The run holds the operator lock from the copy to the end (it hashes every archive it keeps), so
-   `setup.sh`, `upgrade.sh` and the other operator commands wait for it, and the monitoring checker skips its checks meanwhile
+   left without its archive. The run gives way to the live work (low priority for the processor and the disk) and holds the operator lock from the copy to the end, so
+   `setup.sh`, `upgrade.sh` and the other operator commands wait for it, and the monitoring checker keeps only some of its checks going meanwhile, the cold rooms among them
    ([MONITORING.md](MONITORING.md#usb-run-and-the-checker)).
 3. Check the result as the installation user:
 
@@ -1945,16 +2093,20 @@ that imitates it receives nothing.
 
    Until the first run, `journalctl` answers "Failed to add filter for units: No data available"; that only means no run
    has happened yet. The result is also written to `warehouse-backups/<state name>/LAST-RESULT.txt` on the drive, and
-   `npm run doctor` warns when the last run failed, the last successful copy is older than 7 days
-   (`WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS`), or archives are encrypted and the [key copy](#backup-key) is not confirmed.
+   `npm run doctor` warns when the last run failed, the last successful copy is 2 days old or older (7 days with `--no-daily`;
+   another number for both: the line `WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS=<days>` in `config/compose.env`, which `doctor` and the automatic
+   check both read. Set in a shell it holds for that one command only, and a value that is not a number is ignored), or archives are encrypted and the [key copy](#backup-key) is not confirmed.
 
 **What a run deletes, and what it never does.** The `images` folder is replaced whole when the installation's folder changes (the new
 one is written beside it and read back first) and is never pruned; a run deletes no archive to make room for it. After a run that finished without a failure, the drive keeps the newest
 three valid archives of this installation (`--keep N`) and deletes the older ones with their `.sha256` and `.hmac` files. Valid
-means the bytes match the checksum and the signature is one of the current backup key. An archive that is damaged, has no signature,
+means the bytes match the checksum and the signature is one of the current backup key. To know that, a run reads the archive it wrote in
+full, and **one older archive**, the one whose last full reading is the longest ago; for the others the signature, the size and the
+outcome of their last full reading count (`config/usb-backup.reads`). So a fault in an older archive can go unseen for a few runs. An
+archive that has never been read this way, such as those on the drive when you upgrade to this release, is read in full once. An archive that is damaged, has no signature,
 or was signed with another key (after a key replacement, see [Backup key](#backup-key)) is **reported by name and never counted or
 deleted**; neither is any other file on the drive. An archive without a signature is kept as well, and the run names it **on every run** until you remove it yourself. The newest valid archive is
-never deleted. A run that fails deletes nothing, with
+never deleted, and before a run deletes the last archive but one to make room, it reads the one that stays in full. A run that fails deletes nothing, with
 one exception: if the new archive will not fit, it deletes the oldest valid archives, one at a time while more than one remains, until
 it does; it deletes nothing at all when even all of them would not make room, and if it still will not fit the run fails with
 `drive too small: needs X, has Y`; use a larger drive, because the drive must hold the new archive next to the newest one it already has.
@@ -2022,7 +2174,9 @@ bash scripts/data-fingerprint.sh > ~/fingerprint-<backup name>.txt
 It prints a row count and a SHA-256 for every business table (customers, items, prices, GRNs, dispatches, invoices, stock
 movements, users, orders with their lines and revisions, and payments), for the three append-only histories (invoice
 discounts, zero charges, item prices), the storage catalog and the stored files. Take both fingerprints to compare on the
-same release: a fingerprint from another release can differ in its lines, so a restore does not print `IDENTICAL` against it; take a new one after upgrading. It holds no secrets; keep a copy off the host (for example next to the archive on the drive). After a restore the same command must
+same release: a fingerprint from another release can differ in its lines, so a restore does not print `IDENTICAL` against it; take a new one after upgrading.
+**From this release on the numbers of the tables are computed another way** (row by row, so that a table of any size needs little memory):
+they differ from the numbers an older release printed for the same data. It holds no secrets; keep a copy off the host (for example next to the archive on the drive). After a restore the same command must
 print identical lines.
 
 ### In-place restore of the same instance
@@ -2044,7 +2198,15 @@ bash setup.sh --operator ...   # only if you use central sign-in: makes the rest
 ```
 
 A restore returns the instance to the moment of the backup: everything recorded
-after it is gone. To rehearse a restore without losing current data, take a
+after it is gone. **The users go back too, so the last step is yours:** somebody who was switched off, given a lower role or taken off a
+customer after the backup has the old rights again. Open the list of users in the app and again switch off, lower or remove whom you
+changed since the time the command names. The command also names the people whose state, role or customers differ from the
+replaced database. That database is your way back, so it is never started or changed: a copy of it is read, in a container without a
+network, and removed again. The copy needs the size of the database and 1 GiB to spare on the disk of `data/`, for a short time. When
+there is no room, or the replaced database had not been shut down in order (a power cut before the restore), the command says that this
+list could not be made, and why; go through the whole list of users then, and look at the state, the role and the customers of each. **Everybody is signed out** by a restore, so nobody is in with a sign-in from before it: each person
+signs in once more (an SMS code each at a facility that sends its own), and open sign-in codes from the backup are ended. What waits unsent
+on a phone is kept there and is sent after the same person signs in. To rehearse a restore without losing current data, take a
 fresh `db:backup` immediately beforehand and restore that one.
 
 The restore refuses, without touching anything, unless all of the following hold:
@@ -2075,7 +2237,7 @@ with `--wait` and runs `doctor --local`. After the services are up the restore l
 has no content type (a v5 backup holds no extended attributes, and neither does a v6 backup of files that had lost theirs) it runs `npm run storage:retag`, which sets each file's
 content type and cache control again from the catalog (the bytes are intact either way; a failure there is a warning). Role passwords always come from the active `compose.env`; the backup never
 contains them. Pass `--restore-config` only when the keys in the backup are the ones the restored data was signed with,
-that is, when `rotate-keys.sh` ran after the backup and the restored sessions must match the old keys.
+that is, when `rotate-keys.sh` ran after the backup.
 
 **Rollback.** The pre-restore directories are kept until the operator removes
 them. If the restore fails or the restored instance is rejected:
@@ -2129,6 +2291,20 @@ saved to `catalog.tsv`, and list the files read-only with `(cd STORAGE_DIR && fi
 `bash scripts/storage-file-check.sh --catalog catalog.tsv --files files.txt`. Run it on the source before a copy and on the target
 after. A layout that has no `public.goodsreceived` or `dispatch` tables needs the query's last two columns trimmed.
 
+### Count the photo files that nothing uses (`npm run storage:unused`)
+
+When a GRN is deleted, the phone removes its photo files. If the phone is offline at that moment, the files stay in the store and in every backup.
+This command counts such files and their size. It only reads: nothing is deleted, moved or changed, and it prints numbers only.
+
+```bash
+export WAREHOUSE_STATE_DIR=/absolute/path/to/this/warehouse
+npm run storage:unused
+```
+
+It counts the photo files that no GRN, no dispatch and no held item names, and says how many of them belonged to a deleted paper, how many were
+taken off a paper that is still there, and how many were sent more than 30 days ago. Files sent in the last 24 hours and files that only a stored
+link names are shown apart. The size is the one in the catalog. Exit status 2 means it could not read (never a count of none).
+
 ### Content types of stored files (`npm run storage:retag`)
 
 The Storage service reads each stored file's content type and cache control from extended attributes of the file. A file
@@ -2160,7 +2336,8 @@ provider cannot read it. It sits beside the USB drive and follows the same rule 
 ([Backup key](#backup-key)) the setting is refused and uploads stop**, because the copy cannot be opened without it.
 
 **What you need.** A bucket on any S3-compatible service (AWS S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO), kept **private**, and an access key
-that may write, read, list and delete in that bucket only. **`rclone` (1.60 or newer) on the host** (`sudo apt install rclone`): it only moves
+that may write, read, list and delete in that bucket only. **Choose a service that keeps deleted files for about 30 days, and a key that cannot
+change that**: see [If somebody takes over the server](#if-somebody-takes-over-the-server), before you make the bucket. **`rclone` (1.60 or newer) on the host** (`sudo apt install rclone`): it only moves
 bytes, and is the one extra program this needs. Put the key in a file of two lines, mode 0600, anywhere outside the repository:
 
 ```
@@ -2190,17 +2367,32 @@ is removed by the next run.
 
 **Each night**, after the backup, its verify, the pruning and the retention (so none of them waits for it), `watch-daily.sh` sends the backup
 that was just verified. A file the earlier night already sent is not sent again, so only new photos and the database dump travel. `--max-rate`
-caps the speed. The upload has 2 hours (`WAREHOUSE_WATCH_OFFSITE_SECS`); one that does not finish continues the next night. After an upload the
-script checks it: every object the backup needs is listed with its size, and each object sent that night, the backup's list, and a seventh of
-all objects (a different seventh each weekday, so each object is read back once a week) are downloaded, decrypted and compared with their own
-name. `bash scripts/offsite.sh verify --deep` reads back everything.
+caps the speed. The upload has 2 hours (`WAREHOUSE_WATCH_OFFSITE_SECS`); one that does not finish goes on the next night where it stopped.
+
+A photo that has not changed is not even packed again: the installation keeps a signed record of what it sent (`config/offsite.index`), and the
+signed list of the backup says that the photo is the same. In any doubt the file is packed and compared as before; without the record (deleted, or
+a new backup key) that is done once for every file, and nothing that is already in the bucket is sent again. A copy made before this record
+existed stays as it is and needs no new upload: the first night packs every file once to make the record. The record goes by the time a file
+was made, among other things. ext4, XFS and Btrfs keep that time; on a disk format that does not, every file is packed each night, as in any doubt.
+
+**A long upload is in nobody's way.** It holds the lock of the operator commands only for the moment in which it chooses its backup. The nightly
+backup, an upgrade and the checker's repairs run beside a first upload of many hours, and the backup being sent is not pruned until the upload has
+ended. The night's own upload is left out while an earlier one still runs. `offsite.sh status` says when one is running.
+
+**After an upload the script checks it.** Every object the backup needs is listed with its size; the backup's list and each object that was sent are
+downloaded, decrypted and compared with their own name. Then old objects are read back the same way, those read longest ago first: a seventh of all
+each night, for at most 30 minutes; the next night goes on after them. **Within 30 days every file of the newest backup has been read back once**; when one
+has not, `offsite_upload_failed` says how many. More time a night: `WAREHOUSE_OFFSITE_READ_SECS=3600` (seconds) as a line in `config/compose.env`;
+all that is late at once: `WAREHOUSE_OFFSITE_READ_SECS=36000 bash scripts/offsite.sh run`. A damaged object fails the run and is sent again by the
+next one. `bash scripts/offsite.sh verify --deep` reads back everything (it changes nothing, the record included).
 
 **What the provider sees.** Encrypted objects with random-looking names, a list per backup, and the dates of the backups. Not file names, photos or
 the database. The files sit under `warehouse-offsite/k-<fingerprint of the backup key>/` in the bucket.
 
 **Retention in the bucket.** The last 14 backups and the first backup of each of the last 12 months. The script removes the others, then the stored
-files that no kept backup uses (and are older than 2 days). It removes nothing unless it could read every backup it keeps. Do not set your own
-lifecycle rules on this folder.
+files that no kept backup uses (and are older than 2 days). It removes nothing unless it could read every backup it keeps. Do not set a
+lifecycle rule that removes or moves the *current* files of this folder: a photo sent years ago is still needed. The one rule to set removes what was
+already deleted or replaced, after 30 days ([If somebody takes over the server](#if-somebody-takes-over-the-server)).
 
 **If the key is replaced** (rotation of the backup key), new uploads go to a new folder named for the new key and send everything once; the old
 folder stays, is not touched and needs the **old** key (keep its copy as the rotation steps say); delete it yourself when you no longer need it.
@@ -2216,6 +2408,31 @@ drive is set up, a checked upload from the last 2 days also satisfies `offhost_c
 USB drive is set up, its own checks (a failed, old or missing copy, saved images not copied) are said as before, whatever the bucket holds, because
 the saved images are on the drive only. `doctor` agrees.
 
+#### If somebody takes over the server
+
+Whoever takes over the server (a break-in, blackmail software) has the backups on it and the bucket's access key as well, and that key may delete,
+because the retention needs it. **On a bucket that does not keep deleted files, the off-site copy can be deleted for good together with
+the server, and nothing brings it back**; then only a USB drive that was unplugged is left. Two things together prevent that:
+
+1. **The bucket keeps deleted and replaced files for 30 days.** At most services: switch on *versioning*, and add one lifecycle rule that removes
+   *noncurrent* (earlier) versions after 30 days. A delete then only hides the file. You pay for the hidden files during those days.
+2. **The server's key cannot undo that:** it may list, read, write and delete, but not delete a *version* and not change the bucket's versioning or
+   lifecycle settings. Make the bucket and its settings with your own account, never keep that account's password or key on the server, and protect it
+   with a second factor.
+
+It helps only when the break-in is noticed within those 30 days. Then make a new key, delete the old one, and bring the files back in the provider's own console
+(remove the delete markers, or make the earlier version current again) before you restore.
+
+What the makers' own pages say, read on 2026-12-22 (nothing was tried on a real bucket; `offsite.sh on` tells you at once when a key may too little):
+
+| Service | Keeps deleted files | A key that cannot change that |
+|---|---|---|
+| **AWS S3** | Yes: versioning; a delete without a version adds a delete marker. Lifecycle rule: `NoncurrentVersionExpiration`, `NoncurrentDays` 30, with removal of expired delete markers ([delete](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeletingObjectVersions.html), [lifecycle](https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-rules.html)) | Yes: an IAM user allowed only `s3:ListBucket` on the bucket and `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` on its objects. Removing a version needs `s3:DeleteObjectVersion` ([permissions](https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html)): leave it out, and every permission on the bucket's versioning, lifecycle and policy |
+| **Backblaze B2** | Yes, and by default for ever. Set the bucket's lifecycle to keep prior versions for 30 days (`daysFromHidingToDeleting` 30) ([lifecycle](https://www.backblaze.com/docs/cloud-storage-lifecycle-rules)) | Yes by its page: deleting by name needs `writeFiles`, deleting a version needs `deleteFiles` ([keys](https://www.backblaze.com/docs/cloud-storage-s3-compatible-app-keys)). Give the key `listFiles`, `readFiles` and `writeFiles` (and `listAllBucketNames`, which the page asks for on a key restricted to one bucket), and neither `deleteFiles` nor `writeBucketLifecycleRules`. The same page advises both `writeFiles` and `deleteFiles` as a general rule, and does not say what the console's "Read and Write" key holds: check the key's capabilities |
+| **Wasabi** | Yes: versioning with delete markers; a lifecycle rule removes noncurrent versions after a number of days ([lifecycle](https://docs.wasabi.com/docs/life-cycle-delete-markers)) | Probably: its policies know `s3:DeleteObject` and `s3:DeleteObjectVersion` as two actions ([examples](https://docs.wasabi.com/docs/examples-of-using-the-policy-generator)), so a policy as for AWS. No page was found that states what a key without the second one can still do: ask Wasabi, or try it on a test file |
+| **MinIO** | Yes: versioning with delete markers, and a rule with `--noncurrent-expire-days 30` ([delete](https://docs.min.io/aistor/administration/objects-and-versioning/object-delete/)) | Yes by the pages of its present product (AIStor): deleting a version needs `s3:DeleteObjectVersion`. Older releases were not checked. A MinIO on this server, or one the same person can reach, protects nothing |
+| **Cloudflare R2** | **No.** Versioning is not offered ([API](https://developers.cloudflare.com/r2/api/s3/api/)), and its pages name no way to get a deleted file back. Its [bucket locks](https://developers.cloudflare.com/r2/buckets/bucket-locks/) forbid deleting for a time, which would also stop this script's own clean-up | A token with "Object Read & Write" cannot change the bucket's settings, but what it deletes is gone. **Take another service if you want this protection**, or keep a USB drive away from the building |
+
 #### Recover a lost host from the off-site copy
 
 As [Recover a lost host from the USB drive](#recover-a-lost-host-from-the-usb-drive), with the bucket instead of the drive: you need the new host
@@ -2229,7 +2446,9 @@ npm run db:restore-host -- --state-dir /srv/warehouse/<name> --backup-key ~/back
 ```
 
 Without `--backup` the newest backup is used; a wrong name lists what the bucket holds. The backup is rebuilt next to the new state and then moved
-into it (about twice its size plus 1 GiB free is needed, checked before anything is downloaded), every object is checked against its name, and then the restore is exactly the USB one: the signed file list and the
+into it (about twice its size plus 1 GiB free is needed, checked before anything is downloaded). Many files are fetched at the same time. **If the line
+breaks or the window is closed, run the same command again: only what is missing is fetched** (what is done waits in
+`.restore-host-offsite.<name>` next to the new state; delete that folder if you give up, it holds the facility's data). Every object is checked against its name, and then the restore is exactly the USB one: the signed file list and the
 storage tree are checked against the backup key before anything is restored, so a changed or swapped object in the bucket is refused. The saved
 images are not in the bucket (`--images` as in the USB recovery; otherwise they are pulled or built). Everything after step 2 is unchanged.
 
@@ -2262,8 +2481,10 @@ JSON, or the dashboard token file). If this facility's central sign-in reads its
 keys from a file, backups carry that file too
 (`central-jwks.json`); keep the key set the association sent
 you as well (step 7). The drive carries the old host's saved images beside the archive (`warehouse-backups/<state name>/images`,
-[Backup and restore](#backup-and-restore)), so **no Debian, npm or Chrome for Testing mirror has to answer** to rebuild the images of a lost host. **Docker Hub is still needed:** the restore
-check runs the official postgres image (`scripts/db-image.sh`) and Compose pulls PostgREST from it, and neither is in the saved images. If the drive has no such folder, bring a copy of the old host's `images` folder if you have one (step 3). Without
+[Backup and restore](#backup-and-restore)), so **no Debian, npm or Chrome for Testing mirror has to answer** to rebuild the images of a lost host. **Two images are not in the saved ones:** the official postgres
+image that the restore check runs (`scripts/db-image.sh`) and PostgREST. A host with internet gets them from Docker Hub. A facility without internet gets them from the offline bundle of the release you clone in step 1, which holds both:
+check and clone it as in [Local-only facility](#local-only-facility-no-domain-no-internet), steps 1 to 3, and before step 3 below run, in the checkout, `bash scripts/offline-bundle.sh open /path/warehouse-bundle-vX.Y.Z.tar "$HOME/bundle-open"`,
+`bash scripts/offline-bundle.sh load "$HOME/bundle-open"` and `export WAREHOUSE_OFFLINE_BUNDLE="$HOME/bundle-open"` (the images that the drive does not have then come from the bundle too); remove the folder after the restore. If the drive has no such folder, bring a copy of the old host's `images` folder if you have one (step 3). Without
 saved images, a checkout that is exactly at a release tag pulls the images the release published for its recipes (`restore-host` runs
 `build-images.sh --from-release` before the restore, which needs GitHub and `ghcr.io`) and builds the rest; any other checkout builds them all
 (the fallback below). **Do not run `setup.sh` before the restore**: on the new host it
@@ -2353,10 +2574,12 @@ one rerun with both sets of options does.
    bash scripts/data-fingerprint.sh | diff ~/fingerprint-warehouse-<utc>.txt - && echo IDENTICAL
    ```
 
-   A fingerprint recorded by another release can differ in its lines (see above); take a new fingerprint after upgrading.
+   A fingerprint recorded by another release can differ in its lines (see above); take a new fingerprint after upgrading. (One taken with
+   `--all` also differs in the sign-in tables: a restore signs everybody out.)
 
    Otherwise sign in to the app and check the latest GRNs, dispatches and
-   invoices you remember. Record the result.
+   invoices you remember. Record the result. Then go through the list of users: they are as they were at the time of the backup, so again
+   switch off, lower or remove whom you changed since (the last step the command prints).
 6. **Bring the public address back.** If the backup carried the tunnel
    credential, `db:restore-host` put it in `config/tunnel/` and says so; then:
 
@@ -2430,7 +2653,8 @@ Do these, in this order, from another machine when the host is gone (the install
 
 `rotate-keys.sh` replaces the JWT secret and the two API keys derived from it. `compose.env`, and so every unencrypted
 backup, holds more. After a backup medium was exposed, these stay valid until you change them by hand. Except
-`SENSOR_INGEST_KEY`, which posts sensor readings through the tunnel and so must be replaced at once, none of them is usable
+`SENSOR_INGEST_KEY`, which posts sensor readings through the tunnel, and `ANTHROPIC_API_KEY`, which spends the facility's credit
+from anywhere, and so must both be replaced at once, none of them is usable
 from the internet through the tunnel: they matter to someone who also reaches the host or its network.
 
 | Secret | What it opens | How to replace it |
@@ -2443,6 +2667,7 @@ from the internet through the tunnel: they matter to someone who also reaches th
 | `POSTGRES_PASSWORD` | The superuser login (`supabase_admin`), from inside the Compose network or the host. | `npm run db:rotate-passwords -- --yes --superuser`; see [Rotating the database passwords](#rotating-the-database-passwords). |
 | `DB_PASSWORD_AUTHENTICATOR`, `DB_PASSWORD_STORAGE` (every install), `DB_PASSWORD_POOLER` (only after `pooler.sh on`) | Each one database login of one service (PostgREST, Storage, the pooler's pool user), from inside the Compose network. | `npm run db:rotate-passwords -- --yes`; see [Rotating the database passwords](#rotating-the-database-passwords). |
 | The MSG91 key (`MSG91_AUTH_KEY` in `compose.env`, with the template, PE and sender ids) | Sending SMS from the facility's MSG91 account, at the facility's cost, by anyone who holds the key. | Create a new key in the MSG91 account and delete the old one there, then rerun `setup.sh --operator` with your usual inputs and `--provider-env` (a private file holding the new key); see "MSG91 provider file" in the setup options table above. |
+| The Anthropic key (`ANTHROPIC_API_KEY` in `compose.env`, only where register pages are read from photos) | Using Claude from the facility's Anthropic account, at the facility's cost, from anywhere, by anyone who holds the key. | Create a new key in the Claude Console and delete the old one there, set the new value in `compose.env`, then `bash scripts/compose.sh up -d functions`. |
 | The backup key (`config/backup.key`, and every copy of it) | Signing backups (a leaked key lets someone forge a backup that a restore accepts) and opening the USB archives, which are encrypted with it (with a copy of a drive, a leaked key reads the whole database and the photos). | Replace it, with the steps under [Backup key](#backup-key) ("If the key itself may have been disclosed"): move it aside, take a new backup, store and confirm the new copy, re-sign the saved images and enrol each USB drive again. |
 | The Cloudflare Tunnel credential (`~/.cloudflared/<id>.json` or the tunnel token, and `cert.pem`) | Running a connector for this facility's hostname: whoever holds it can answer requests for the public address. | Delete the tunnel in Cloudflare (Zero Trust, Networks, Tunnels) and create a new one with `scripts/tunnel.sh create`; see [Cloudflare Tunnel ingress](#cloudflare-tunnel-ingress). |
 | The heartbeat URL (`config/heartbeat-url`) | Pinging the dead-man switch, by anyone who holds the URL. | Create a new check in the monitoring service, delete the old one, and rerun `setup.sh --operator` with `--heartbeat-url-file`. |
@@ -2640,7 +2865,7 @@ tag, whatever branch it was on; that is expected.
 
 *While it upgrades.* An upgrade is a planned downtime. From before the backup to the end of the setup of the release nothing may write to the
 database, or the way back (an in-place restore of that backup) would lose it without a trace. So after the preflight, and before the backup,
-`upgrade.sh` closes the API to phones (**maintenance mode**, `bash scripts/maintenance.sh on`), and it opens it again after the setup of the new
+`upgrade.sh` closes the API to phones (**maintenance mode**, `bash scripts/maintenance.sh on`; when Docker does not answer it says that the API was not closed, and the upgrade stops before it changes anything), and it opens it again after the setup of the new
 release (`off`, which also runs the health check).
 
 - **How long, and when.** The facility is closed for the backup, the proof that it restores, and the setup (building the images the release
@@ -2720,7 +2945,9 @@ connection leaves it too). A failed step prints the same facts, then both ways o
   image that was not in the saved set is still built; that needs the network). Because setup then finds nothing to build, it also saves
   nothing, and `<state>/images`, the signed copy of the images that a lost-host restore loads first, would still hold the new release's
   images: `bash scripts/build-images.sh --save` after the old release's setup writes the images that now run, and their build record, there
-  again (it builds nothing). After a successful upgrade only the newest `pre-` set is kept (older tags are removed by exact name; `docker image prune` is never run);
+  again (it builds nothing). After a successful upgrade only the images of the running release and the newest `pre-` set are kept: older tags are removed by exact name, and the images of earlier
+  releases that were pulled from `ghcr.io/gurucold/supabase-warehouse-template` by exact digest, once the API is open and healthy (`docker image prune` is never run). An image stays when a container uses it, when it
+  has another tag, or when it is not certain that it is one of these; the small base images of other projects (PostgREST, PostgreSQL) of earlier releases stay too;
   remove the last one with `docker image rm <project>-<service>:pre-<release>` once the upgrade is accepted. Add `--alert-webhook-file off` to the setup line when the facility has
   no Slack webhook (the printed line does).
 
@@ -2740,13 +2967,14 @@ A dropped connection, an HTTP 408, 429 or 5xx is retried after a short, growing 
 finished file. If the download still fails, `setup.sh` goes on with the warning `cosign could not be installed ..., so the release images will NOT be signature-checked`:
 the images are then built on this host (an unsigned local build), or used as they are if you passed `--unsigned`. To check them later, once the cause is fixed, run `bash scripts/install-cosign.sh "$WAREHOUSE_STATE_DIR"` from the checkout you ran `setup.sh` in, then `setup.sh` again with the same options; it checks every release image before using it. During an upgrade the install is the printed command (`git show vX.Y.Z:scripts/install-cosign.sh | bash -s -- "$WAREHOUSE_STATE_DIR"`): if it fails, run that same command again, not `upgrade.sh`. The refusal names what failed (for example `HTTP 404 from github.com`, a stalled connection, or a write error that points at the disk space or permissions of the state folder).
 
-- `Image signature of <image>: verified` is the normal answer.
+- `Image signature of <image>: verified` is the normal answer. `covered by the signature of the offline bundle` is the normal answer with `--from-bundle`: no `cosign` and no internet are needed.
 - `Refusing: cosign is not installed, so the signatures ... cannot be checked`: the **first** upgrade into the signed era, on a host whose setup has not installed cosign yet.
   Nothing was changed. Install it with the command the message prints (`git show vX.Y.Z:scripts/install-cosign.sh | bash -s -- "$WAREHOUSE_STATE_DIR"`) and run the
   upgrade again. Or, knowing the images are then not verified, skip the check. **Which form works depends on the `upgrade.sh` you run**, which is the installed one, not the release's: an
   installation on v0.7.0 or v0.8.0-rc.1 has an `upgrade.sh` from before the option and rejects `--unsigned` ("Unknown option"), so put the variable before the command:
   `WAREHOUSE_UNSIGNED=yes bash upgrade.sh vX.Y.Z`. From the first release that has the option, `bash upgrade.sh --unsigned vX.Y.Z` does the same (the refusal names the form
   that fits the `upgrade.sh` that is running). Both print a warning and add a line to `config/upgrades.log`.
+  With either, setup does not download `cosign` while the facility is closed; it prints the command to run once the upgrade has finished.
 - `NOT VERIFIED` (or `Refusing: the signature of the image ... did not check`): nothing was changed, and `--unsigned` does not override it. Do not use that image. Check the network (the check
   reaches Sigstore's public services), run the upgrade again, and if it still fails, stop and report it to the maintainers with the image name: it
   may be a release that was not published correctly or an image that was replaced. Building locally (a checkout that is not at the tag) is the fallback, and its images are unsigned.
@@ -2827,7 +3055,7 @@ sudo bash scripts/backup-usb.sh setup --state "$WAREHOUSE_STATE_DIR"   # only if
 7. The public `node scripts/doctor.mjs`, which `upgrade.sh` leaves to you.
 8. A line in `upgrades.log`, the record renamed to `config/upgrade-last`, and the `pre-` image tags of earlier upgrades removed.
 
-The last manual line keeps the USB choices of your earlier setup (`--no-encrypt` if you typed it, `--daily`, `--no-fresh-backup`, `--keep`); it prints them, so
+The last manual line keeps the USB choices of your earlier setup (`--no-encrypt` or `--no-daily` if you typed it, `--no-fresh-backup`, `--keep`); it prints them, so
 check that line. Database migrations need no separate step: setup applies them. If setup prints a
 `sudo bash scripts/watch-timer.sh install …` command, run it.
 
@@ -2847,14 +3075,17 @@ start then replaces only the containers whose image changed. What to expect:
   rebuild." and need no network.
 - **An upgrade pulls the release's images before it closes the API.** The preflight of the release you move to
   (`scripts/upgrade-prepull.sh`, after the rehearsal of the migrations) downloads that release's `release-images.json` the same way,
-  checks it against the release's commit, and runs `docker pull` of every image it lists by digest, and of the Docker Hub images that
-  `docker/docker-compose.yml` of the release names by digest (PostgREST, for example), while the facility still serves. It prints
+  checks it against the release's commit, and runs `docker pull` by digest of the images in it that changed and that this facility uses (not an optional
+  service that has no container here), and of the Docker Hub images that `docker/docker-compose.yml` of the release names by digest (PostgREST, for example), while the
+  facility still serves. What is on the host already is not pulled again. It prints
   `Pre-pull of images: done (N image(s) of vX.Y.Z, M base image(s))`. It only pulls: it tags nothing, so the images that run now stay
-  what they are until setup, and the way back still puts the old ones back. Setup then finds the images on the host and does not need
-  the registry during the downtime. A download or a pull that fails, or an image of another digest or commit, refuses the upgrade with
+  what they are until setup, and the way back still puts the old ones back. Setup then finds the images on the host, with the checked list and the
+  result of the signature check (`config/prepull-<commit>.json` and `.verified` in the state, removed once the images are in use), and asks neither GitHub nor the registry during the downtime;
+  it still checks the digest and the commit of each image. Only what is missing there is fetched or built as described below. A download or a pull that fails, or an image of another digest or commit, refuses the upgrade with
   "Nothing was changed"; run the command again when the network answers. `--ref` and a host that is not x86-64 pull nothing, and
   `--dry-run` only downloads and checks the list. A release that published no `release-images.json` (the download answers 404) is not
-refused: the preflight says so in one warning and setup pulls or builds inside the downtime, as before. The pull runs under the same
+refused: the preflight says so in one warning and setup pulls or builds inside the downtime, as before. With `--from-bundle` nothing is downloaded:
+the images were loaded from the bundle, and the preflight checks that all are there and that the bundle's signature covers them. The pull runs under the same
 operator lock as the rest of the upgrade; if a later check refuses, or you stop, the pulled images stay on the host (they are not tagged
 and cost only disk; `docker image rm <ref>` removes one).
 - **At a release tag, an image that needs building is pulled when the release published it.** A checkout exactly at a tag
@@ -2875,7 +3106,8 @@ and cost only disk; `docker image rm <ref>` removes one).
   digest pins the content, the file and the images come from the maintainer's account over TLS, and nothing new is installed on the host.
 - After a build or a pull, every image is also written to `$WAREHOUSE_STATE_DIR/images/<service>.tar` (an older tarball of
   that service is replaced) and the folder is signed with the backup key. See [Backup and restore](#backup-and-restore) for what
-  they are for; the USB backup copies the folder to the drive. A save that fails is a warning, not a failed build.
+  they are for; the USB backup copies the folder to the drive. A save that fails is a warning, not a failed build. During an upgrade the
+  copies are written after the API is open again (`bash scripts/build-images.sh --save-pending`, run by `upgrade.sh`); if the upgrade stopped before that, or a copy or the signature could not be written (the upgrade says so and goes on), the next setup or upgrade tries again.
 - A build, or a pull, needs the network when a recipe changed. If a build fails, setup stops
   before it starts or stops anything and records nothing as built. Running
   services stay as they are. Run setup again when the network is back rather
@@ -3062,7 +3294,8 @@ console session signed in at all, a physical re-plug of the drive, a USB run tha
 - **Windows 11 (Pro, Enterprise or Home), x64, is the supported host.** Windows 10 is at your own risk: the steps below were
   verified on Windows 10 22H2, which is out of Microsoft's support, and not yet on Windows 11. Home has no Group Policy editor, so
   the "no auto-restart" policy of [Windows Update](#windows-update) is set in the registry there. This route has the Cloudflare tunnel only,
-  with no LAN fallback ([Ingress and the LAN](#ingress-and-the-lan)).
+  with no LAN fallback ([Ingress and the LAN](#ingress-and-the-lan)). **Working without internet needs a Linux server**: a facility that
+  needs it should not use Windows.
 - **Full-disk encryption is recommended**: BitLocker (Pro, Enterprise) or device encryption (Home) on the drive that holds the
   distro's virtual disk, because the whole installation, its keys included, is one file on it. `doctor` cannot see this from
   inside Ubuntu and stays silent. Check from PowerShell [PS-admin]: `manage-bde -status C:` should say `Protection On`
@@ -3300,7 +3533,8 @@ nothing is published to the Windows network.
   per-source sign-in limits, and all other clients share one.
 - The [LAN fallback](#lan-fallback-plain-http-on-the-warehouse-network) is not available on a WSL2 host with the default NAT
   networking: `lan.sh` binds an address of the distro's private network, which phones cannot reach. Windows 11 mirrored
-  networking (`networkingMode=mirrored` in `.wslconfig`) is not verified. A facility on this route has no fallback if the
+  networking (`networkingMode=mirrored` in `.wslconfig`) is not verified. Setup and upgrade therefore do not turn the
+  fallback on under WSL2 and print the reason, so phones are given no local address. A facility on this route has no fallback if the
   internet or Cloudflare is down.
 - The external doctor runs inside the distro, on the install host ([External doctor](#external-doctor)).
 - Because there is no LAN fallback here, an internet outage stops the facility. Put the host behind a **dual-WAN or 4G/5G-failover
@@ -3427,8 +3661,8 @@ this order:
    The script reads the task back and prints `usbipd list` for the bus id; with the stick in, its state
    should be **Attached** within 2 minutes once the distro is up. It re-attached the drive after a host restart and after `wsl --shutdown`; whether it does so with no console session signed in is not verified.
 4. [Ubuntu] Inside the distro, `lsblk` shows the drive as `usb` and `exfat`. Then set up USB backup as written in
-   [USB backup drive](#usb-backup-drive), with `--daily` now that the drive stays attached:
-   `sudo bash scripts/backup-usb.sh setup --state "$WAREHOUSE_STATE_DIR" --daily --enroll /dev/sdX1`. Every re-attach (after a
+   [USB backup drive](#usb-backup-drive); the drive stays attached, which the daily copy (on by default) needs:
+   `sudo bash scripts/backup-usb.sh setup --state "$WAREHOUSE_STATE_DIR" --enroll /dev/sdX1`. Every re-attach (after a
    restart, a WSL update or a re-plug) also starts a USB run through the udev rule, as a plug-in does on Linux.
    Setup copies nothing to a drive that is already attached. Make the first copy with [PS] `usbipd detach --busid <id>`: the task's loop
    attaches it again within seconds and the run starts (the usbipd-win behaviour; not tested here). Check with
@@ -3441,8 +3675,8 @@ has to reach the distro (run from an elevated PowerShell in the test; the usbipd
 **Without the task the attach does not survive a restart.** After a host reboot the drive was listed as Shared, not Attached
 (verified); it is also expected to detach whenever the distro stops (`wsl --shutdown`, a WSL update; not read back in the test), and
 every plug-in on Windows needs an attach too. The "Warehouse USB" task is the answer to that: it was run through a host restart and a
-`wsl --shutdown`. Still check `usbipd list` for "Attached" after every restart and use the manual attach if it says "Shared". If nobody does, the `offhost_copy_missing` alert and `npm run doctor` warn once the last copy is over 7 days old
-(the default of `WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS`). Printing over USB has the same limits
+`wsl --shutdown`. Still check `usbipd list` for "Attached" after every restart and use the manual attach if it says "Shared". If nobody does, the `offhost_copy_missing` alert and `npm run doctor` warn once the last copy is 2 days old
+(7 days with `--no-daily`; `WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS` in `config/compose.env` sets another number). Printing over USB has the same limits
 ([PRINTING.md](PRINTING.md)), and is not verified on this route. Copying files to a Windows drive through `/mnt/<drive>` loses the
 extended attributes and ownership that a restore needs from the stored photos, so it is not a substitute.
 

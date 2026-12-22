@@ -4,7 +4,18 @@ This document records role decisions, grouped by topic; inside a topic the secti
 [Roles after migration 45](#roles-after-migration-45) is current; later sections add migrations 46–90 and 69.
 Where an earlier section says otherwise, a note marks it as superseded.
 
-**Direct reads (migration 123):** app roles can read directly only 12 tables (`customers`, `dispatch`, `dispatch_images`, `dispatch_trl`, `feature_flags`, `goodsreceived`, `goodsreceived_trl`, `grn_images`, `invoice`, `invoice_trl`, `items`, `user_profiles`); `orders`, `order_items`, `order_revisions`, `payments`, `print_jobs`, `printer_status`, `stock_movements` and 11 more have no app-role read, so where a section below says staff or customers "read" such a table (for example `order_revisions`), they now read it through the RPCs only. Also dropped: `restore_customer`, `safe_delete_customer`, `get_open_invoices_for_customer`. View jobs (`get_print_jobs`, `cancel_print_job`) is open to administrator, supervisor and staff. `tests/role_allowlist.sql` is the list.
+**Direct reads (migration 123):** app roles can read directly only 12 tables (`customers`, `dispatch`, `dispatch_images`, `dispatch_trl`, `feature_flags`, `goodsreceived`, `goodsreceived_trl`, `grn_images`, `invoice`, `invoice_trl`, `items`, `user_profiles`); `orders`, `order_items`, `order_revisions`, `payments`, `print_jobs`, `printer_status`, `stock_movements` and 11 more have no app-role read, so where a section below says staff or customers "read" such a table (for example `order_revisions`), they now read it through the RPCs only. Also dropped: `restore_customer`, `safe_delete_customer`, `get_open_invoices_for_customer`. View jobs (`get_print_jobs`; `cancel_print_job` refuses everybody since migration 302) is open to administrator, supervisor and staff. `tests/role_allowlist.sql` is the list.
+
+**What a customer account reads from these tables (migration 315, WH-764).** All roles share one database role, so columns are given to
+everybody or to nobody. `dispatch` and `invoice` are granted by column, without the internal numbers of the staff who made, changed, accepted
+or deleted the document. `grn_images` and `dispatch_images` give a customer account no row; its photos come with `get_grn_details` and
+`get_dispatch_details`, and it still downloads the files (`warehouse_security.customer_photo_file`). `goodsreceived` and `customers` are still
+granted as a whole, because the apps in use read them with `*` on the screens of staff and managers: a customer account can still see those
+numbers (never a name or a mobile number) in its own rows of these two. Staff, supervisors and administrators read the same rows as before.
+
+**Names (migration 315, WH-764).** A changed `name` or `display_name` of a profile is cleaned by the rule of the sign-up
+(`warehouse_security.clean_person_name`: letters of any script, digits and simple punctuation, at least one letter, 30 characters), whatever way
+the change comes. An empty or not allowed one is refused (`22023`). Names stored earlier stay as they are.
 
 **Removed in migration 123 (2026-10-21):** `create_item_storage_price`, `update_item_storage_price`, `delete_item_storage_price`,
 `find_or_create_item_storage_price`, `get_item_grn_rates(p_item_id)`, `get_cart_dispatches`, `update_order_metadata`, `save_invoice(jsonb)`
@@ -50,8 +61,11 @@ helper uses the existing authorized GRN detail summary instead of a direct
 dispatch-table read. Missing or malformed history fails closed. No application
 RPC signature changed.
 
-Administrators and supervisors can delete an image object only when no image row or document header column still
-names it (`scripts/configure-storage.sql`, run by every setup).
+Administrators and supervisors can delete an image object only when no image row, document header column or held-item photo still
+names it. The file of a saved photo cannot be overwritten, moved or renamed by anybody signed in, administrators included, and no file can be put
+where a saved photo's file is missing; to change a photo, delete it and add a new one. A photo still on its way may be sent again. Nobody signed
+in gets a signed upload address, and only a plain upload is let in: a resumable or S3 upload, a copy inside the store, and a request whose kind
+Storage does not name are refused (`scripts/configure-storage.sql`, run by every setup).
 
 **Topics:** [Roles: who may do what](#roles-who-may-do-what); [Orders and dispatches](#orders-and-dispatches); [Invoices, zero charge and item pricing](#invoices-zero-charge-and-item-pricing); [Documents: lock order, input rules and retries](#documents-lock-order-input-rules-and-retries); [Direct table access, images and storage](#direct-table-access-images-and-storage).
 
@@ -82,11 +96,13 @@ The current role table comes first; the sections after it record how each role's
 | Sensors | yes | yes | **yes** | no |
 | Customers and items: create, edit, delete (items also `get_item_usage`); staff add a customer or an item only as in the rows that say so | yes | yes | no | no |
 | Add a customer from the GRN's Select sender (`create_customer`, migration 280): every field of the form, with the same name, mobile and duplicate checks for all three roles; staff still cannot edit, deactivate, delete or assign a customer | yes | yes | yes | **no** (`Staff access required`) |
-| User list and details | yes | yes, without administrators | no | no |
+| User list and details | yes | yes, without administrators (since migration 316 also in the table `user_profiles`) | no | no |
 | Change role, status, customer assignments | yes | **yes**, not of an administrator or the own profile, never to administrator; only for a profile whose access request is approved (migration 47). Customer assignments are for the Customer role only (`ROLE_NOT_CUSTOMER`, migration 116) | no | no |
 | Reactivate a user; change a rejected or disabled profile | yes | no (migration 47) | no | no |
 | Change a rejected profile (any change, by anyone) | **no one** until an administrator uses "Review again" (`review_enrollment_again`); the call answers `ENROLLMENT_REJECTED` | no | no | no |
-| Colleagues' mobile numbers in the supervisor picker | yes | yes | no (migration 47) | no |
+| Colleagues' mobile numbers in the supervisor picker | yes | yes, not of an administrator (migration 316) | no (migration 47) | no |
+| An administrator's mobile number, in any list, document or phone copy (migration 316, WH-764); name and role are shown. The contact in Help and under "No customer linked" is an administrator's number on purpose | yes | **no** | as before: in the details of a GRN or dispatch | no |
+| Paid and pending amounts and payments in the reports (`get_customer_invoice_summary`, `get_customer_activity_detail`; owner, 2026-12-22). The invoice list and the phone's copy show staff no payments | yes | yes | **yes** | its own customers |
 | Review enrollment requests | yes | no | no | no |
 | Put a rejected access request back to pending (`review_enrollment_again`, migration 113) | yes | no (`PERMISSION_DENIED`) | no | no |
 | Disconnect a service account (`update_user_status(false)` on a service account) | yes | **no** (`PERMISSION_DENIED`, migration 113) | no | no |
@@ -96,6 +112,8 @@ The current role table comes first; the sections after it record how each role's
 | The next GRN, dispatch or invoice number under the facility's numbering rule (`suggest_document_number`, migration 127) | yes | yes | yes | **no** (`Staff access required`) |
 | Read the numbering rules (`get_document_numbering`, migration 127) | yes | yes | **no** (`Staff access required`) | no |
 | Change a numbering rule (`set_document_numbering`, migration 127) | yes | **no** (`Administrator required`) | no | no |
+| The numbering rule in the phone's copy (sync `settings` row `numbering`, migration 287, WH-693) | every rule | every rule | **the GRN rule** (no `updated_at`, `updated_by`); of dispatch and invoice only whether the server issues the number | no |
+| GRN number clash notices (`get_grn_number_clashes`, migration 287, WH-693): read only | yes | yes | **no** (`Staff access required`) | no |
 | Read or change the charging rule (`get_charging_rule`, `set_charging_rule`, migration 164) | yes | **no** (`Administrator required`) | no | no |
 | The order effect of a dispatch or GRN save before it is made (`preview_create_dispatch`, `preview_update_dispatch`, `preview_update_grn`, migration 128) | yes | yes | yes | **no** (`Staff access required`) |
 | The order effect of a GRN delete before it is made (`preview_delete_grn`, migration 128) | yes | yes | **no** (`Staff access required`) | no |
@@ -292,14 +310,16 @@ several customers calls once per customer.
 - **Supervisor contact details.** `get_grn_details` and `get_dispatch_details`
   return `supervisor_details` to a customer account with `id`, `name` and
   `display_name` only. `mobile` (which is also that person's sign-in
-  identifier) and `role` go to administrators, supervisors and staff. There was
+  identifier) and `role` go to administrators, supervisors and staff (since
+  migration 316 a supervisor gets no `mobile` of an administrator). There was
   no owner decision on this; it is the privacy-safe default and the owner can
   reverse it (the app then shows the Call action to customers again). Since the
   migration "deleted participant flag" (WH-493) the object also has `is_deleted`
   (boolean) for every role, a customer account included.
 - **Supervisor picker.** `get_supervisors` lists active profiles only. Since
   migration 47 each row is `id`, `name`, `display_name` and `role`; `phone` is
-  added for administrators and supervisors only. Staff, who pick a colleague by
+  added for administrators and supervisors only (for a supervisor not on an
+  administrator's row, since migration 316). Staff, who pick a colleague by
   name, no longer receive every colleague's mobile number.
 - **Role from the database.** `get_customer_dispatch_activity`,
   `get_customer_stock_summary`, `get_operations_dashboard` and
@@ -371,7 +391,7 @@ changes for each role:
   order or dispatch function refuses it. Only a new GRN for it is refused (`save_grn`; `update_grn` when it moves the GRN to a deactivated
   customer), as in migrations 80 to 84.
 - **GRN history (D12).** Edits and deletes of a GRN and of its lines are recorded in `audit_log` for every role (the service key included,
-  with no user).
+  with no user). Since migration 305 also the GRN's own rates (new, changed, removed) and its deleted photos, and a dispatch's deleted photos.
 
 ## Invoices, zero charge and item pricing
 
@@ -419,7 +439,9 @@ The owner decided that item pricing is for administrators and supervisors only
 - **Rates typed on the GRN sheet.** A staff call of `save_grn` or `update_grn`
   that carries `p_rates` (any value that is not NULL, `[]` included) is answered
   `{success: false, error_code: 'RATES_MANAGER_ONLY'}` before anything is written.
-  The same calls without `p_rates` work for staff as before.
+  The same calls without `p_rates` work for staff as before. The holding list is no way around it (migration 308, WH-751): rates in a held new
+  GRN of a person who was not an administrator or a supervisor from its recorded time to its hand-over are dropped when it is accepted, and
+  the history log says so.
 - **`get_grn_details`** answers `grn.rates` = `[]` to staff, as it does to customers;
   administrators, supervisors and the service role get the rates as before.
 - **What staff keep:** `get_grn_item_rates` (the rate each line of a GRN is
@@ -506,9 +528,13 @@ five tables takes lock 71040 before it locks any row.** That is `save_grn`,
 wrappers (in the body they share), `update_dispatch_smart`,
 `delete_dispatch_with_order_cleanup`, both `save_invoice` functions,
 `update_invoice`, `delete_invoice`, `create_customer`, `update_customer`,
-`restore_customer` and `safe_delete_customer`. Document writes were already
-serialized by that lock from their first write to their commit; they are now
-serialized from their start. `tests/document_write_consistency.sql` fails for a
+`restore_customer` and `safe_delete_customer`. One exception (migration 299):
+in a trial run of the operator's import, whose rows are all rolled back,
+`create_customer` leaves the lock out. The import says so with the setting
+`warehouse.import_trial`, which counts only for a superuser's login. Document
+writes were already serialized by that lock from their first write to their
+commit; they are now serialized from their start.
+`tests/document_write_consistency.sql` fails for a
 granted function that writes one of the tables without taking the lock, and
 `tests/grn_edit_lock_order.sh` runs three two-session cases on real rows (a
 receipt edit against a lock holder, a dispatch being created against a receipt
@@ -549,8 +575,9 @@ These are the rules the app's forms already apply; the server did not.
 #### Other changes of migration 46
 
 - `delete_grn_safe` removes the cart lines of the receipt's lots, as before, and
-  now records them in the order history: one `order_revisions` entry with the
-  action `grn_deleted` per order, the removed lines at quantity 0.
+  now records them: one `order_revisions` entry with the action `grn_deleted`
+  per order, the removed lines at quantity 0. The order history in the app
+  (`get_order_change_log`) does not show this entry.
 - `delete_dispatch_with_order_cleanup` asks `is_admin_or_supervisor_strict()` in
   its body. It used the helper that also admits staff and, failing that, let
   through anyone assigned to the dispatch's customer; only the guard in front
@@ -695,6 +722,8 @@ What that means for each entry point:
   granted API) attach a file that is already in the document's folder. Only
   administrators and supervisors can put a file there without a registered
   row, so staff have nothing to attach through it.
+- A file belongs to its photo from the confirm on: see the rule on saved
+  photos at the top of this page (WH-774).
 - A row inserted without a status is `pending`. Customers read confirmed image
   rows only; the row of a pending upload, with its upload token, is no longer
   visible to the document's customer.

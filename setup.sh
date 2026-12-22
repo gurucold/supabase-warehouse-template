@@ -256,8 +256,16 @@ bash "$ROOT/scripts/db-version-preflight.sh"
 # release workflow built and scanned (by digest) where the recipe is the released one, and builds the rest here.
 # A release with signed images (docker/images-signed) is checked with cosign: install the pinned one into the state when the host has none.
 # Not being able to is a warning; build-images.sh then builds the images here (unsigned) unless the operator accepted unsigned images.
+# Nothing is downloaded that would not be used: the signature of an offline bundle vouches for its images (build-images.sh checks that), and with
+# --unsigned (upgrade.sh, which has closed the API by now) the operator has said that this host goes on without cosign.
 if [[ -f "$ROOT/docker/images-signed" ]] && ! command -v cosign >/dev/null && [[ ! -x "$STATE/bin/cosign" ]]; then
-  bash "$ROOT/scripts/install-cosign.sh" "$STATE" || echo "Warning: cosign could not be installed (message above), so the release images will NOT be signature-checked. Setup goes on: images whose signature cannot be checked are built on this host (an unsigned local build), or used as they are if you passed --unsigned. To check them later, once the cause above is fixed: bash scripts/install-cosign.sh \"$STATE\" (from the checkout you ran setup.sh in), then run setup.sh again with the same options (it checks every release image before using it); or check one image with bash scripts/verify-image-signature.sh <repository>@sha256:<digest>." >&2
+  if [[ -n "${WAREHOUSE_OFFLINE_BUNDLE:-}" ]]; then
+    echo 'Note: cosign is not on this host. With an offline bundle nothing is downloaded: the signature of the bundle itself is checked instead.'
+  elif [[ "${WAREHOUSE_UNSIGNED:-}" == yes ]]; then
+    echo "Note: unsigned images were accepted (--unsigned), so cosign is not downloaded now (about 146 MB). To have the images of later releases checked, run this in this checkout once this command has finished: bash scripts/install-cosign.sh \"$STATE\"" >&2
+  else
+    bash "$ROOT/scripts/install-cosign.sh" "$STATE" || echo "Warning: cosign could not be installed (message above), so the release images will NOT be signature-checked. Setup goes on: images whose signature cannot be checked are built on this host (an unsigned local build), or used as they are if you passed --unsigned. To check them later, once the cause above is fixed: bash scripts/install-cosign.sh \"$STATE\" (from the checkout you ran setup.sh in), then run setup.sh again with the same options (it checks every release image before using it); or check one image with bash scripts/verify-image-signature.sh <repository>@sha256:<digest>." >&2
+  fi
 fi
 if [[ -n "${WAREHOUSE_OFFLINE_BUNDLE:-}" && -z "${WAREHOUSE_OFFLINE_BUNDLE_LOADED:-}" ]]; then
   bash "$ROOT/scripts/offline-bundle.sh" load "$WAREHOUSE_OFFLINE_BUNDLE"
@@ -298,8 +306,8 @@ bash "$ROOT/scripts/compose.sh" exec -T db psql -X -q -U supabase_admin -d postg
 bash "$ROOT/scripts/compose.sh" exec -T db psql -X -q -U supabase_admin -d postgres -v ON_ERROR_STOP=1 < "$ROOT/scripts/configure-sms.sql"
 # The way requests reach this installation (WH-146), for the pairing functions of migration 170.
 bash "$ROOT/scripts/compose.sh" exec -T db psql -X -q -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -v ingress_mode="$INGRESS_NOW" < "$ROOT/scripts/configure-ingress.sql"
-# The SMS spending ceilings: a given value is stored; a new install without one gets 60 an hour and 300 a day; a facility that already
-# sent codes keeps what it has (scripts/configure-sms-ceiling.sql).
+# The SMS spending ceilings: a given value is stored; a new facility without one gets 60 an hour and 300 a day; an existing one keeps
+# what it has (scripts/configure-sms-ceiling.sql says how it tells them apart).
 bash "$ROOT/scripts/compose.sh" exec -T db psql -X -q -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -v sms_hourly="$SMS_HOURLY" -v sms_daily="$SMS_DAILY" < "$ROOT/scripts/configure-sms-ceiling.sql"
 # Storage owns its schema upgrades; wait for them before creating private buckets
 # and access policies. This starts only storage and its internal dependencies.
@@ -328,7 +336,9 @@ if [[ -n "$LOCAL_ONLY" ]]; then
     bash "$ROOT/scripts/lan.sh" start
   fi
 else
-  bash "$ROOT/scripts/lan.sh" start || echo 'Warning: the LAN fallback was not started (message above). The public services are up.' >&2
+  # On by default (WH-700), on a new install and at every upgrade, unless the operator turned it off or the host is Windows (WSL2); started
+  # when it is on. A fault is a warning.
+  bash "$ROOT/scripts/lan.sh" default || echo 'Warning: the LAN fallback was not started (message above). The public services are up.' >&2
 fi
 # Optional services (printing, sensors, pooler) are not part of that start; the LAN fallback was started by lan.sh above.
 # Replace the running ones whose image or configuration changed.

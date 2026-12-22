@@ -254,7 +254,10 @@ three-argument path does not range-check the submitted header `total`, `labour`
 and `tax_amount` any more (migration 120): they are the phone's estimates, the
 server discards them and stores its own figures, so an estimate is never a
 reason to refuse a save (an amount that does not fit its stored column is still
-refused). The discount keeps its range check. Every save validates line ownership,
+refused). The discount keeps its range check (a number from -99999999 to
+99999999), at the first save and at every edit (`Invalid invoice data`; WH-727,
+migration 289), and the table refuses a discount, total, tax or labour that is
+not a number (`invoice_amounts_are_numbers`). Every save validates line ownership,
 GRN/customer consistency and dispatch references and rolls the whole save back
 on a missing, duplicate or unrelated line. The mobile client computes the same
 numbers for display; the stored values are authoritative.
@@ -265,6 +268,15 @@ and a line that is on another invoice (`A dispatch line is already on another
 invoice`); `update_invoice` refuses to move an invoice onto an invoiced receipt
 or to take a line from another invoice. Two saves for the same receipt run one
 after the other, so the second is refused even under a new invoice number.
+An edit may move an invoice to another receipt, with two limits (WH-726,
+migration 290): an invoice with a payment stays with its customer, so it goes
+only to another receipt of the same customer (`INVOICE_HAS_PAYMENTS`), and one of
+the two live documents of a GST pair does not change its receipt at all
+(`INVOICE_PAIR_OTHER_GRN`). A paid invoice that belongs to another customer is
+put right by deleting the payment, moving the invoice and recording the payment
+again; that is also the way for one moved by mistake before this rule.
+A payment form that was open while the invoice was moved to another customer is
+refused (`INVOICE_OTHER_CUSTOMER`, WH-775, migration 297).
 `cancel_invoice` (migration 134; administrators and supervisors; it replaced the removal of an invoice) keeps the invoice, its number and its lines,
 marks it cancelled with who, when and why, and frees the receipt, after which it can be invoiced again under a new number; it refuses an invoice that
 payments refer to (`INVOICE_HAS_PAYMENTS`). `delete_invoice` (migration 146; administrators and supervisors) removes a live or a cancelled invoice and its lines for good, after the screen's one confirmation: it refuses an invoice that payments refer to ("Cannot delete an invoice that has payments") and, when it is sent the version the screen read, an invoice someone else changed since (`STALE_RECORD`); the audit log keeps the deleted rows. A cancelled invoice can not be edited, is in no total
@@ -316,6 +328,9 @@ total check agree with the save. Each document rounds its own header (the chargi
 and address, and each line's treatment. An edit keeps them (the customer's are taken again only when the edit moves the invoice to another
 customer); a line the edit adds takes its item's treatment, and the type follows the lines. An edit whose lines would need two documents is
 refused (`EDIT_NEEDS_TWO_DOCUMENTS`). The edit form does not offer the lines of the invoice's other document.
+The customer's name ("Bill to") and the GRN number follow the same rule for every invoice, also one of doc_type `invoice` (migration 306,
+WH-749): the server reads them from the customer and the GRN at the save, an edit keeps the saved name while the customer stays and the saved
+number while the GRN stays, and `customer_name` and `gr_no` in the request are ignored.
 
 **Tax split** (tax invoice and invoice-cum-bill of supply). The customer's state is the first two digits of a valid GSTIN, else
 `customers.state_code`; the place of supply is the customer's state, else the facility's. The same state as the facility (or none): CGST
@@ -330,7 +345,8 @@ rounding `none` a tax of 10.87 splits 5.44 and 5.43.
 **Lost answer**: the kept answer of a two-document save is replayed, and `get_submission_result` finds it, only while both documents
 exist. The two documents are deleted together or not at all: `delete_invoice` refuses one of a pair (`INVOICE_PAIR`) and
 `delete_invoice_pair` deletes both in one transaction (a refusal of either, such as `INVOICE_HAS_PAYMENTS`, deletes neither). Cancelling
-one leaves the other as it is.
+one leaves the other as it is. While both are live and in the same financial year, neither moves to another GRN, paid or not
+(`INVOICE_PAIR_OTHER_GRN`, WH-726), as their date stays in one financial year.
 
 **Printed documents.** The PDF of a GST document prints the title (TAX INVOICE, BILL OF SUPPLY, INVOICE-CUM-BILL OF SUPPLY, BILL), the
 facility's legal name, address, GSTIN and state, the customer's name, address ("Not given" when there is none), GSTIN and state, the place
@@ -338,11 +354,19 @@ of supply and "Whether tax is payable on reverse charge: No" (tax documents), ea
 labour rate, taxable value and CGST/SGST or IGST, the totals by head, "Exempt supply, no GST charged" on a bill of supply, and "For <legal
 name>, Authorised signatory". The pre-printed form prints no title, and in its state field the facility's state the invoice was made with (GUJARAT, as before, for an
 `invoice` or a bill of an unregistered facility); on a document made with the GST details saved, a GRN reference longer than its 10 characters keeps its end and starts with "..." (an `invoice` cuts its end, as before). It prints half the tax in SGST and CGST for an `invoice` (as always), the stored
-CGST and SGST for a tax invoice or invoice-cum-bill of supply, and blank SGST, CGST and tax total for a bill or bill of supply. An IGST
+CGST and SGST for a tax invoice or invoice-cum-bill of supply, and blank SGST, CGST and tax total for a bill or bill of supply. The form
+prints the customer's GSTIN and address saved with the document (without the PIN code, which the form has never printed) and today's mobile
+number, so a later print is the same paper after a change of the customer; an `invoice` prints the customer's record of today. A GSTIN that
+was not valid when the document was made is not saved with it and stays off the paper: the GSTIN field is then empty, as in the PDF. An IGST
 invoice is not printed on the form ("IGST invoices print on plain paper."). On a document made with the GST details saved (any type but
 `invoice`), a value longer than its field on the form (an amount, quantity, the state, weight, rate or months, the address, the amount in
 words, the customer's GSTIN) is never cut: that invoice is not printed and is named in `skipped` with `reason` `does_not_fit` and the field;
-the rest of the range prints. An `invoice` (made before the GST details) prints exactly as before: such values are cut to their fields. When every invoice of the range is skipped (cancelled, IGST
+the rest of the range prints. An `invoice` (made before the GST details) prints exactly as before: such values are cut to their fields. Two
+values are never cut, on any invoice (WH-756). A discount or surcharge prints on the last page, left of the amounts and above the total, in the
+words of the PDF ("Discount 500.00", "Surcharge 500.00"); longer than 18 characters (a discount from 1000000.00, a surcharge from 100000.00) it
+keeps the invoice off the form with the field `discount`. The amount in words names the paise ("Nine Thousand Eight Hundred Eighty Four and
+Fifty Paise only") and is printed in narrower letters when it is longer than 74 characters. The printed amounts add up to the printed total
+except for the rounding of the total, which the form has no line for (the PDF says "Rounded off"). When every invoice of the range is skipped (cancelled, IGST
 or not fitting) the answer is HTTP 422 with `code` `ALL_SKIPPED`, the message and the `skipped` list.
 
 ## Internal columns
@@ -467,7 +491,7 @@ reserves its number, as above; a deleted invoice's row is gone and `unique_inv_n
 An administrator may set a prefix of up to 8 characters (`A-Z`, `0-9`, `/`, `-`; lowercase is turned into capitals) with `set_document_numbering('invoice', {scheme, start, prefix})`; empty (the default) means none. A rule that leaves `prefix` out keeps the stored one. The number stays a whole number: counting, the suggestion and uniqueness per financial year read the digits only. The full number is prefix + digits with no space (at most 8 + 8 = 16 characters), for example `SRT/12`.
 
 - The prefix cannot change while any invoice row (live, cancelled or soft-deleted) exists in the current financial year: `{success:false, error_code:'WH409', reason:'NUMBERING_PREFIX_MID_YEAR'}`. From 1 April until the first invoice of the year it can change.
-- Each invoice stores the prefix it was saved with (`invoice.inv_prefix`, set on insert from the prefix the invoice's financial year already holds, else the rule's) and keeps it. All invoices of a financial year carry one prefix: an invoice that `update_invoice` moves to another financial year (a new date) takes that year's prefix, and no other change of the stored prefix is allowed.
+- Each invoice stores the prefix it was saved with (`invoice.inv_prefix`, set on insert from the prefix the invoice's financial year already holds, else the rule's) and keeps it. All invoices of a financial year carry one prefix: an invoice that `update_invoice` moves to another financial year (a new date) takes that year's prefix, and no other change of the stored prefix is allowed. The year's prefix is that of its highest number the app gave (migration 306; imported invoices do not count), also if a change by hand in the database left two prefixes in one year.
 - Reads add `inv_prefix` and `invoice_label` (the full number) beside the unchanged `inv_no` / `invoice_number` digits: invoice list items, `get_invoice_detail` and the `get_invoice_data` header (and their `linked_invoice`), the answers of save (also each of `documents`), update, cancel, delete and `delete_invoice_pair` (and their refusals), the `invoice` object of `record_payment`, `update_payment` and `delete_payment`, the print range, and `suggest_document_number('invoice')` (`prefix`). The GRN, dispatch and customer reads and the reports carry `invoice_label` too (`invoice_labels` beside `invoice_numbers`), and every message that names an invoice uses the full number. `get_invoices_list` searches the full number (`SRT/12` and `12` both match, any case).
 - Both documents of a two-document GST save carry the same prefix (they are in one financial year).
 - The PDF prints the full number; the pre-printed form never cuts it: a number longer than the 12-character field moves the GSTIN right (one space after the number), and an invoice whose GSTIN would then run into the state is printed on plain paper instead (WH-151's fit check).

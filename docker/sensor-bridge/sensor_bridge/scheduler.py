@@ -7,7 +7,7 @@ Per hub:
   POLLING --poll fails--> retried at the poll interval on the same connection
   any state --3rd failure in a row--> OFFLINE (online=false queued, connection closed)
   OFFLINE --connect+poll ok--> POLLING (online=true queued)
-  POLLING --reboot cron matches--> reboot, REBOOTING: reconnect after 2 min, retried at most a
+  POLLING --a planned reboot has come (REBOOT_LATE)--> reboot, REBOOTING: reconnect after 2 min, retried at most a
           minute apart; failures in the first 5 min do not count
 OFFLINE --relocate interval elapsed--> the runner asks the locator for a sweep (a background task; the
           runner keeps retrying meanwhile) and reads the result on a later step; when the hub is found at
@@ -35,6 +35,9 @@ DISCONNECTED, POLLING, OFFLINE, REBOOTING = "DISCONNECTED", "POLLING", "OFFLINE"
 OFFLINE_AFTER = 3
 CONNECT_FIRST, CONNECT_MAX = 5, 300
 REBOOT_WAIT, REBOOT_GRACE, REBOOT_RETRY_MAX = 120, 300, 60
+# A runner looks at the plan only when a poll is due, minutes or an hour apart, or later when the hub was offline: the reboot planned
+# for a minute is done at the first look within this time after it, once.
+REBOOT_LATE = 6 * 3600
 QUEUE_MAX_AGE = 29 * 86400  # the backend refuses readings older than 30 days
 PRUNE_EVERY = 3600
 
@@ -126,8 +129,9 @@ class HubRunner:
             return
         if now < self.next_at:
             return
-        if self.state == POLLING and self._reboot_due(now):
-            await self._reboot(now)
+        planned = self._reboot_due(now) if self.state == POLLING else None
+        if planned:
+            await self._reboot(now, planned)
             return
         try:
             if self.state != POLLING:
@@ -266,14 +270,18 @@ class HubRunner:
         self.connect_wait = CONNECT_FIRST if not self.connect_wait else min(ceiling, self.connect_wait * 2)
         self.next_at = now + self.connect_wait
 
-    def _reboot_due(self, now: float) -> bool:
+    def _reboot_due(self, now: float) -> str | None:
+        """The planned minute whose reboot is still to be done, as it is recorded once done; None when there is none."""
         cron = self.config.reboot_cron
-        minute = str(int(now // 60))
+        planned = cron.latest(now, REBOOT_LATE) if cron else None
+        if planned is None:
+            return None
+        minute = str(planned // 60)
         done = (self.detector.get(f"reboot:{self.hub_key}"), self.detector.get(f"reboot:{self.host}"))
-        return bool(cron and cron.matches(now) and minute not in done)
+        return None if minute in done else minute
 
-    async def _reboot(self, now: float) -> None:
-        self.detector.set(f"reboot:{self.hub_key}", str(int(now // 60)))  # first, so a crash cannot repeat it
+    async def _reboot(self, now: float, planned: str) -> None:
+        self.detector.set(f"reboot:{self.hub_key}", planned)  # first, so a crash cannot repeat it
         log.info("event=hub_reboot hub=%s host=%s", self.hub_id, self.host)
         try:
             await self.client.reboot()

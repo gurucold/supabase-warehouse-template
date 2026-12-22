@@ -26,6 +26,7 @@ CREATE FUNCTION pg_temp.gm_as(claims jsonb, statement text) RETURNS jsonb LANGUA
 DECLARE answer jsonb;
 BEGIN
   PERFORM set_config('request.jwt.claims', claims::text, true);
+  PERFORM set_config('storage.operation', 'storage.object.upload', true);
   EXECUTE 'SET LOCAL ROLE authenticated';
   BEGIN EXECUTE statement INTO answer;
   EXCEPTION WHEN OTHERS THEN answer := jsonb_build_object('raised', SQLERRM, 'state', SQLSTATE); END;
@@ -80,6 +81,7 @@ BEGIN
   r := pg_temp.gm_as(claims, format('SELECT public.register_held_photo_upload(%L::uuid, %L, %L, %L, 100, %L, %L)', held, cid, role, cid || '.jpg', 'image/jpeg', line));
   PERFORM pg_temp.gm_assert(r->>'success' = 'true', 'fixture: register ' || cid || ': ' || r::text);
   PERFORM set_config('request.jwt.claims', claims::text, true);
+  PERFORM set_config('storage.operation', 'storage.object.upload', true);
   EXECUTE 'SET LOCAL ROLE authenticated';
   INSERT INTO storage.objects(bucket_id, name) VALUES ('grn-images', r->>'storage_path');
   EXECUTE 'RESET ROLE';

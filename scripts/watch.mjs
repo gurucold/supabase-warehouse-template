@@ -24,7 +24,8 @@
 // pass is tried again after an hour, at most 3 times a day. The daily timer fires at --daily-at and each of the 5 hours
 // after it, and a trigger with nothing to do exits at once. `run` and `daily` write different keys of the state file (under
 // a lock file: withStateLock). While the pass holds the operator lock `run` keeps the checks that do not need the stopped
-// services going (PASS_SAFE_CHECKS) and calls the lock stuck only after the pass's own 4 hours (jobStaleMs).
+// services going (PASS_SAFE_CHECKS) and calls the lock stuck only after the pass's own 4 hours (jobStaleMs). A copy to the USB drive
+// (scripts/backup-usb.sh), which holds the lock after the pass every night, is treated the same way, with its own 6 hours (usbCopyMs).
 // An installation whose checker unit is from before the split (it sets WAREHOUSE_WATCH_DAILY_AT) still has the backup inside
 // `run`: `run` makes it as it always did, and raises daily_timer_legacy at once, naming the command that installs the daily timer.
 // Pruning keeps the newest 7 backup directories of this installation in $STATE/backups; backups made by hand there
@@ -49,17 +50,20 @@
 // once the lock is free again with the record still there, the upgrade did not finish: `upgrade_interrupted` is raised at once and is never muted.
 import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, statfsSync, unlinkSync, writeSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { RECORD_FILE, interruptedUpgradeWarning, readUpgradeRecord } from './upgrade-record.mjs';
 import { centralKeyFault, gatewayPortText, letterheadProblem, readEnv, root as checkoutRoot } from './doctor-common.mjs';
-import { LAN_SERVICE, describeAddresses, hostHasAddress, lanOrigin, lanSettings, probeLanKeys, probeLanSigner, readHostInterfaces } from './lan-common.mjs';
+import {
+  LAN_DEFAULT_FAILED_FILE, LAN_SERVICE, describeAddresses, hostHasAddress, lanDefaultFailure, lanOrigin, lanSettings, probeLanKeys, probeLanSigner, readHostInterfaces,
+} from './lan-common.mjs';
 import { redactServiceLog } from './service-diagnostics.mjs';
 import { MIN_VHDX_DRIVE_FREE_BYTES, MIN_VHDX_DRIVE_FREE_PERCENT, driveSpace, isWsl, statfsWithTimeout, vhdxDrive } from './wsl-host.mjs';
 import { usbBackupWarning, usbRotationNote, offsiteStatus } from './usb-backup-status.mjs';
 import { ageText, sensorCheck, sensorLimitSeconds } from './sensors-check.mjs';
-import { RECORD_ALERT_POSTS_SQL, SENSOR_ALERTS_SQL, droppedFromLog, droppedSummary, refreshStretchesSql, sensorAlertMinutes, sensorAlerts, stretchAlertPosts } from './sensor-alerts.mjs';
+import { ENDED_MAX_AGE_MS, ENDED_PER_POST, ENDED_SINCE_SQL, ENDED_STRETCHES_SQL, RECORD_ALERT_POSTS_SQL, RECORD_ENDED_POSTS_SQL, SENSOR_ALERTS_SQL, droppedFromLog, droppedSummary, endedExcursions,
+  readingsGap, refreshStretchesSql, sensorAlertMinutes, sensorAlerts, settledThrough, stretchAlertPosts } from './sensor-alerts.mjs';
 import { HEARTBEAT_URL_PATTERN, firstUrlLine, postSlackMessage, sensorTestMessage, testMessage } from './alert-webhook.mjs';
 import { fetchGithubJson, releaseLine } from './release-check.mjs';
 import { buildReport, closingLink, readLast, readLog, readSupportLink, removeClosing, sendReport, serialize, statusLine as supportStatusLine } from './support-link.mjs';
@@ -71,7 +75,7 @@ const DAY = 24 * HOUR;
 // Thresholds are those of the Prometheus alert rules this checker replaced (docs/MONITORING.md lists them).
 export const LIMITS = {
   cpuPercent: 80, memoryPercent: 85, diskRootFreePercent: 20, diskOtherFreePercent: 10,
-  dbConnections: 80, txSeconds: 300, lockWaiters: 5, cacheHitRatio: 0.9, cacheMinBlocks: 10000, deadTuples: 100000,
+  dbConnections: 80, txSeconds: 300, lockWaiters: 5, cacheHitRatio: 0.9, cacheMinBlocks: 10000, cacheWindowMs: HOUR - 2 * MIN, deadTuples: 100000,
   containerMemoryRatio: 0.9, restartsPerHour: 3, oomHoldMs: HOUR,
   errorRate: 0.05, latencySeconds: 2, minRequests: 10, backupMaxAgeMs: 26 * HOUR,
   failingRuns: 2, repeatMs: 4 * HOUR, busyGiveUpMs: 2 * HOUR, keepBackups: 7,
@@ -81,8 +85,11 @@ export const LIMITS = {
   // A daily pass in progress older than this is taken as interrupted (the unit stops after 4 h).
   jobStaleMs: 4 * HOUR, dailyWindowMs: 6 * HOUR, dailyAttempts: 3,
   // "An hour" less 2 minutes: the daily timer fires on the hour, and a start a few seconds late must not push a retry
-  // to the trigger after.
+  // to the trigger after. dailyHardMs ends the whole pass: the steps before the off-site copy fit in it (scripts/watch-daily.sh), and that
+  // copy gets only what is left; the daily unit's 4 hours are above it.
   dailyRetryMs: HOUR - 2 * MIN, dailyHardMs: 3 * HOUR + 45 * MIN,
+  // A copy to the USB drive that holds the operator lock longer than this is stuck (its unit's TimeoutStartSec).
+  usbCopyMs: 6 * HOUR,
   futureBackupMs: HOUR,
   // Rate limiting: more than 2% of the gateway's requests in 5 minutes answered 429 (judged from 50 requests up), or more
   // than 20 of them whatever the total. SMS, checked every hour: more than 20% of the last 24 hours' code requests (judged from
@@ -139,11 +146,14 @@ const numOrNull = v => v === null || isNum(v);
 export const statePath = state => join(state, 'config/watch-state.json');
 export const mutesPath = state => join(state, 'config/watch-mutes.json');
 export const freshState = now => ({
-  version: 1, firstRun: now, alerts: {}, containers: {}, cpu: null, lastRunAt: null,
+  version: 1, firstRun: now, alerts: {}, containers: {}, cpu: null, dbCache: null, lastRunAt: null,
   lastDailyRun: {}, releaseCheck: null, dailyAttempt: null, dailyRunning: null, dailySkipped: null, busySince: null, delivery: {},
   memoryNote: null, heal: {}, lastSmsCheck: null, stackRestarts: [], bootId: null, hostRestart: null,
   // The checker's one attempt to reopen the API after a killed backup (reopenAfterBackup): { tag, at, result, message, posted } or null.
   reopen: null,
+  // What the checker has dealt with of the sensors' excursions (WH-713, endedExcursions in sensor-alerts.mjs): { since, through: { <sensor id>: ms }, named: { <sensor id>: ms } }
+  // (named: the stretch its range alert named last; posting, while a run posts for a sensor: { <sensor id>: { by, at } }, see keepEnded), or null until the first run that can tell where to begin (a state file from before this, or a lost one).
+  sensorsEnded: null,
   // Mutes live in their own file (loadMutes) and are filled in from it; they are never part of the run state.
   muteUntil: null, mutes: {},
 });
@@ -162,6 +172,10 @@ function normalizeAlert(id, raw, log) {
     check: fix('check', text, ''), summary: fix('summary', text, ''), detail: fix('detail', text, ''),
   };
   if (!isObj(raw)) log(`alert "${id}" was not an object and was reset`);
+  // Optional: hours between two repeats, for an alert that repeats less often than the others. Kept, because its check does not run in every
+  // run (the daily pass leaves most of them out), and without it the alert would fall back to the 4 hours of the others.
+  if (isNum(a.repeatHours) && a.repeatHours > 0) out.repeatHours = a.repeatHours;
+  else if ('repeatHours' in a) log(`alert "${id}": field "repeatHours" had the wrong type and was reset`);
   // Optional: which audience the alert's start was sent to ('facility' | 'sensors'; 'sensor' in older state files), so its repeat and clear go to the same place.
   if (audienceOf(a.via)) out.via = audienceOf(a.via);
   else if ('via' in a) log(`alert "${id}": field "via" had the wrong type and was reset`);
@@ -218,6 +232,7 @@ export function normalizeState(raw, now, log = () => {}) {
   take('firstRun', isNum);
   for (const key of ['lastRunAt', 'busySince']) take(key, numOrNull);
   take('cpu', v => v === null || (isObj(v) && isNum(v.total) && isNum(v.idle) && isNum(v.at)));
+  take('dbCache', v => v === null || (isObj(v) && isNum(v.hit) && isNum(v.read) && isNum(v.at)));
   take('dailyRunning', v => v === null || (isObj(v) && isNum(v.startedAt)));
   take('dailySkipped', v => v === null || (isObj(v) && isNum(v.at)));
   take('dailyAttempt', v => v === null || (isObj(v) && typeof v.date === 'string' && isNum(v.count) && numOrNull(v.lastAt) && typeof v.done === 'boolean'));
@@ -228,10 +243,14 @@ export function normalizeState(raw, now, log = () => {}) {
   take('hostRestart', v => v === null || (isObj(v) && isNum(v.at)));
   take('reopen', v => v === null || (isObj(v) && typeof v.tag === 'string' && isNum(v.at) && ['opened', 'opened-unhealthy', 'failed'].includes(v.result)
     && typeof v.message === 'string' && typeof v.posted === 'boolean'));
+  take('sensorsEnded', v => v === null || (isObj(v) && isNum(v.since) && [v.through, v.named].every(m => isObj(m) && Object.values(m).every(isNum))
+    && (v.posting === undefined || (isObj(v.posting) && Object.values(v.posting).every(p => isObj(p) && typeof p.by === 'string' && isNum(p.at))))));
   take('stackRestarts', v => Array.isArray(v) && v.every(isNum));   // absent in older state files: the fresh default stays
   take('heal', v => isObj(v) && Object.values(v).every(x => isObj(x) && isNum(x.unhealthyRuns) && numOrNull(x.lastAt) && typeof x.lastAction === 'string'
     && (x.actions === undefined || (Array.isArray(x.actions) && x.actions.every(isNum)))));
   take('releaseCheck', v => v === null || (isObj(v) && typeof v.date === 'string' && (v.line === null || typeof v.line === 'string')));   // the day's release lookup (heartbeat)
+  // The LAN fallback's last follow (lanFollow): { lastAt, result, text, failures }; absent until the checker first acts.
+  take('lanFollow', v => isObj(v) && numOrNull(v.lastAt) && typeof v.result === 'string' && typeof v.text === 'string' && isNum(v.failures));
   take('lastDailyRun', v => isObj(v) && Object.values(v).every(x => isObj(x) && typeof x.date === 'string' && typeof x.result === 'string'));
   if (isObj(raw.alerts)) for (const [id, a] of Object.entries(raw.alerts)) out.alerts[id] = normalizeAlert(id, a, log);
   else if ('alerts' in raw) log('state field "alerts" had the wrong type and was reset');
@@ -321,16 +340,20 @@ export function withOldKeys(persisted) {
   return out;
 }
 export const DAILY_KEYS = ['lastDailyRun', 'dailyAttempt', 'dailyRunning', 'dailySkipped'];
-export function saveState(state, data, api, { daily = false, readText = readFileOrNull, lock = {} } = {}) {
+// `claim(other, ours)` is called under the lock with the state as it is on disk (null when there is none), before `ours` replaces it: it may change
+// `ours`, and `data` in place, so of two runs at the same time only one takes what is to be posted (keepEnded).
+export function saveState(state, data, api, { daily = false, readText = readFileOrNull, lock = {}, claim = null } = {}) {
   const { muteUntil, mutes, ...persisted } = data;
   withStateLock(state, () => {
+    let other = null;
     const onDisk = readText(statePath(state));
     if (onDisk !== null) {
       try {
-        const other = normalizeState(JSON.parse(onDisk), 0, () => {});
+        other = normalizeState(JSON.parse(onDisk), 0, () => {});
         for (const key of Object.keys(persisted)) if (DAILY_KEYS.includes(key) !== daily) persisted[key] = other[key];
       } catch { /* an unreadable file is replaced by ours */ }
     }
+    claim?.(other, persisted);
     writeFileAtomic(statePath(state), `${JSON.stringify(withOldKeys(persisted), null, 2)}\n`, api);
   }, lock);
 }
@@ -417,6 +440,9 @@ const INSPECT_FORMAT = [
 
 export function makeContext(deps, data) {
   const ctx = { ...deps, data, memo: {} };
+  // What this run knows of the sensors' ended excursions on disk (keepEnded): its name, `through` as last read or written, the sensors another run
+  // has changed, and those it holds while it posts.
+  Object.assign(ctx, { runId: randomUUID(), endedOnDisk: { ...data.sensorsEnded?.through }, endedMoved: new Set(), endedPosting: {} });
   // The alert channels of this installation (notify.mjs), read once; their secret addresses; the local record of deliveries.
   ctx.targets = () => (ctx.memo.targets ??= loadTargets(deps.state));
   ctx.secrets = () => secretsOf(ctx.targets());
@@ -538,7 +564,27 @@ const DB_SQL = `SELECT (SELECT count(*) FROM pg_stat_activity WHERE backend_type
   (SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE l.locktype='advisory' AND NOT l.granted AND l.classid=0 AND l.objid=71040 AND l.objsubid=1 AND a.backend_type='client backend')`;
 // The sixth column counts the sessions waiting for advisory lock 71040, the lock that serializes stock-changing work (GRN, dispatch,
 // document numbers): pg_advisory_xact_lock(71040) shows in pg_locks as classid 0, objid 71040, objsubid 1.
-export const databaseReady = ctx => ctx.compose(['exec', '-T', 'db', 'pg_isready', '-U', 'supabase_admin', '-d', 'postgres']).status === 0;
+// Asked once a run: every check that reads the database needs the answer.
+export const databaseReady = ctx => (ctx.memo.databaseReady ??= ctx.compose(['exec', '-T', 'db', 'pg_isready', '-U', 'supabase_admin', '-d', 'postgres']).status === 0);
+// The cache hit ratio of the time since it was last judged: at least an hour, and longer until cacheMinBlocks were read. The counters of
+// PostgreSQL run on over a normal restart, so their total would hide a change for months. Not judged (the alert stays as it is), with a new
+// start of the count: a first run, counters that went back, a database started within that time (its cache was empty), and the time an
+// operator command holds the lock (the backup reads every table from disk once).
+function cacheHit(ctx, hit, read) {
+  const now = ctx.now();
+  const prev = ctx.data.dbCache;
+  const open = result('database', 'db_cache_hit_low', true, 'Cache hit ratio not judged in this run', '', { hold: true });
+  if (lockIsHeld(ctx)) { ctx.data.dbCache = null; return open; }
+  const restarted = prev && Date.parse(ctx.data.containers?.db?.startedAt ?? '') > prev.at;
+  if (!prev || now < prev.at || hit < prev.hit || read < prev.read || restarted) { ctx.data.dbCache = { hit, read, at: now }; return open; }
+  const hits = hit - prev.hit;
+  const blocks = hits + read - prev.read;
+  if (now - prev.at < LIMITS.cacheWindowMs || blocks < LIMITS.cacheMinBlocks) return open;
+  ctx.data.dbCache = { hit, read, at: now };
+  const ratio = hits / blocks;
+  return result('database', 'db_cache_hit_low', !(ratio < LIMITS.cacheHitRatio),
+    `Cache hit ratio ${(ratio * 100).toFixed(1)}% in the last ${ageText((now - prev.at) / 1000)} (limit ${LIMITS.cacheHitRatio * 100}%)`);
+}
 export function checkDatabase(ctx) {
   if (!databaseReady(ctx)) return [result('database', 'postgres_down', false, 'PostgreSQL is not responding', 'pg_isready failed.')];
   const q = ctx.compose(['exec', '-T', '-e', 'PGOPTIONS=-c statement_timeout=10000', 'db', 'psql', '-X', '-qAt', '-F', '|',
@@ -547,16 +593,13 @@ export function checkDatabase(ctx) {
   const v = q.stdout.trim().split('\n').pop().split('|').map(Number);
   if (v.length !== 6 || v.some(Number.isNaN)) throw new Error('unexpected database query output');
   const [conns, txAge, hit, read, dead, waiters] = v;
-  const ratio = hit / (hit + read + 0.001);
-  const cacheBad = hit + read >= LIMITS.cacheMinBlocks && ratio < LIMITS.cacheHitRatio;
   return [
     result('database', 'postgres_down', true, 'PostgreSQL responds'),
     result('database', 'db_connections_high', !(conns > LIMITS.dbConnections), `${conns} client connections (limit ${LIMITS.dbConnections})`),
     // The old stack had a 60 s "slow query" rule and a 300 s "long transaction" rule on the same number. 60 s is
     // normal for a report or a restore tool, so only the 300 s rule is kept: it is the one worth waking someone for.
     result('database', 'db_long_transaction', !(txAge > LIMITS.txSeconds), `Oldest transaction ${txAge} s (limit ${LIMITS.txSeconds} s)`),
-    // Counters start at zero after a restart, so a handful of cold reads would read as a bad ratio: a minimum sample.
-    result('database', 'db_cache_hit_low', !cacheBad, `Cache hit ratio ${(ratio * 100).toFixed(1)}% (limit ${LIMITS.cacheHitRatio * 100}%)`),
+    cacheHit(ctx, hit, read),
     // Stock-changing requests queue behind one transaction that holds the lock for too long: the app then shows slow or timed-out saves.
     result('database', 'db_lock_waiters', !(waiters >= LIMITS.lockWaiters), `${waiters} sessions waiting for the stock lock (limit ${LIMITS.lockWaiters})`, 'Sessions queue behind a transaction that holds advisory lock 71040 (GRN, dispatch and numbering work); see docs/MONITORING.md.'),
     result('database', 'db_dead_tuples_high', !(dead > LIMITS.deadTuples), `${dead} dead tuples (limit ${LIMITS.deadTuples}); consider VACUUM`),
@@ -795,15 +838,19 @@ export async function checkApiPublic(ctx) {
 // header that says the LAN listener answered, and must accept the installation's anon key on the REST route (probeLanKeys: get-public-config
 // has no key check, and a container that was not recreated after a key rotation refuses every REST request of every phone while it is
 // still green) (`lan_http_down`, after two failing runs like the other API checks). Silent while the fallback is off: nothing is returned,
-// so an alert left over from before it was turned off is cleared.
+// so an alert left over from before it was turned off is cleared; except `lan_default_failed` (WH-700, spec step 2): setup or an upgrade
+// could not turn it on by default (scripts/lan.sh default wrote the reason), until `lan.sh on` or `lan.sh off` removes the record.
 export async function checkApiLan(ctx) {
   const lan = lanSettings(ctx.env_());
-  if (!lan.enabled) return [];
+  if (!lan.enabled) {
+    const failed = lanDefaultFailure(ctx.readText(join(ctx.state, LAN_DEFAULT_FAILED_FILE)));
+    return failed ? [result('api_lan', 'lan_default_failed', false, 'The LAN fallback could not be turned on by default', failed)] : [];
+  }
   const interfaces = (ctx.interfaces ?? (() => readHostInterfaces()))();
   if (!hostHasAddress(interfaces, lan.ip)) {
     return [
       result('api_lan', 'lan_ip_changed', false, `The LAN address ${lan.ip} is no longer an address of this host`,
-        `The host has ${describeAddresses(interfaces)}. Phones cannot reach ${lanOrigin(lan)} and the gateway-lan service is not started; the app keeps working over the internet. Run bash scripts/lan.sh on auto (docs/TROUBLESHOOTING.md, "The app says the LAN address is unreachable").`),
+        `The host has ${describeAddresses(interfaces)}. Phones cannot reach ${lanOrigin(lan)} and the gateway-lan service is not started; the app keeps working over the internet. The checker moves the fallback to the new address of the same interface by itself when it can tell which one it is (lan_moved; docs/MONITORING.md, "LAN fallback"); if this alert stays, run bash scripts/lan.sh on auto (docs/TROUBLESHOOTING.md, "The app says the LAN address is unreachable").`),
       result('api_lan', 'lan_http_down', true, 'The LAN listener is not probed (its address is gone)'),
     ];
   }
@@ -1344,6 +1391,8 @@ export function checkRootCopies(ctx) {
 //   db or the sensor-bridge container has run for less than the limit the readings are not judged (nothing is returned, so a standing
 //   alert stays as it is; only a missing container is told). A container that restarted in the last hour gets no grace. A crash-looping bridge never gets past this, which is right: container_restarts and service_down say so.
 //   A bridge run as its own Compose project is not in this project's containers; the db container's age is then the grace.
+//   The same grace holds after a start of the services that take the readings in (readingsFeed), and nothing is judged while the backup keeps
+//   them stopped: the bridge then keeps the readings and sends them later, so the quiet is the backup's, not a hub's (WH-713).
 //   Database: not responding is postgres_down's alone (null: the alert stays as it is); a query that fails is the finding "could not
 //   read the sensor tables", the same text as the doctor's.
 export function checkSensors(ctx) {
@@ -1356,10 +1405,15 @@ export function checkSensors(ctx) {
   const now = ctx.now();
   // No grace for a container that restarted in the last hour (the rule of checkServices), nor for a start time far in the future
   // (the clock moved back; a little skew is allowed).
-  const tracked = track(ctx);
-  const settling = ctx.containers().some(c => ['db', 'sensor-bridge'].includes(c.service) && c.status === 'running'
-    && now - Date.parse(c.startedAt) > -MIN && now - Date.parse(c.startedAt) < limitMs
-    && !((tracked.find(t => t.c.service === c.service)?.st.events.length ?? 0) > 0));
+  // During the daily pass or a copy to the USB drive the history is not touched (an OOM kill or a restart noted now would be forgotten before
+  // its own check runs again): Docker's own restart counter tells a crash then.
+  const partial = ctx.passHolds || ctx.usbHolds;
+  const tracked = partial ? [] : track(ctx);
+  const restarted = c => (partial ? c.restartCount > 0 : (tracked.find(t => t.c.service === c.service)?.st.events.length ?? 0) > 0);
+  const own = ctx.containers().filter(c => ['db', 'sensor-bridge'].includes(c.service) && c.status === 'running');
+  const feed = readingsFeed(ctx);
+  const settling = feed.held || own.some(c => now - Date.parse(c.startedAt) > -MIN && now - Date.parse(c.startedAt) < limitMs && !restarted(c))
+    || (feed.sinceMs !== null && now - feed.sinceMs < limitMs && !own.some(restarted));
   const asResult = r => ({ ok: r.status === 0, output: String(r.stdout ?? '') });
   const { limitSeconds, findings } = sensorCheck({
     env, settling,
@@ -1378,9 +1432,30 @@ export function checkSensors(ctx) {
     'See docs/SENSORS.md, Troubleshooting, and docs/TROUBLESHOOTING.md#sensors-show-no-data. node scripts/doctor.mjs --local names each fault with the command to read the bridge log.')];
 }
 
+// WH-713: whether readings can reach the database now. The bridge posts them to the gateway, which hands them to the functions and those to REST,
+// and the backup stops these for its dump (the gateway then answers 503).
+//   held     the backup of the daily pass has them stopped: maintenance mode is on and the backup.sh that config/maintenance-owner names is alive
+//            (backupProcess). Nothing less counts: the pass goes on for hours after the stop, and a service that is down without a living owner
+//            (it could not be started again, it crashed later, the backup was killed) is a fault and is reported as at any other hour.
+//            The file is missing for some minutes at both ends of a stop: the gateway is closed just before it is written, and `maintenance.sh off`
+//            removes it before the gateway is open again. No silence is reported then either: at the first end the hubs were heard from minutes
+//            ago (the limit is never under 16 minutes), at the other the services have just been started (sinceMs).
+//            Never during a copy to the USB drive (ctx.usbHolds): it stops no service, so a sensor that is quiet then is reported.
+//   sinceMs  when the newest of them, or the database or the bridge, was started; one that Docker restarted after a crash does not count.
+//            null when the containers cannot be listed.
+const FEED_SERVICES = ['gateway', 'functions', 'rest', 'db', 'sensor-bridge'];
+export function readingsFeed(ctx) {
+  const held = Boolean(ctx.passHolds) && maintenanceMarked(ctx.state) && backupProcess(ctx, readBackupOwner(ctx.state)) === 'running';
+  let running;
+  try { running = ctx.containers().filter(c => FEED_SERVICES.includes(c.service) && c.status === 'running'); } catch { return { held, sinceMs: null }; }
+  const starts = running.filter(c => !(c.restartCount > 0)).map(c => Date.parse(c.startedAt)).filter(t => t - ctx.now() < MIN);
+  return { held, sinceMs: starts.length ? Math.max(...starts) : null };
+}
+
 // Per sensor (scripts/sensor-alerts.mjs): outside its temperature limits for 15 minutes, or silent for 30 minutes while its hub is up
 // (facility settings WAREHOUSE_SENSOR_OUT_OF_RANGE_MINUTES and WAREHOUSE_SENSOR_SILENT_MINUTES), one alert id per sensor and kind.
 // The minutes are counted from the readings, so the alerts are immediate; a sensor missing from the list clears its alert.
+// The excursions that were over before a check could see them go to ctx.ended (judgeEnded); runOnce posts them.
 export function checkSensorAlerts(ctx) {
   let manifest = null;
   try { manifest = JSON.parse(ctx.readText(join(ctx.state, 'public/instance.json')) ?? 'null'); } catch { /* no manifest: not on */ }
@@ -1388,35 +1463,158 @@ export function checkSensorAlerts(ctx) {
   if (!databaseReady(ctx)) return null;
   const env = ctx.env_();
   const { outMinutes, silentMinutes } = sensorAlertMinutes(env);
-  refreshStretches(ctx, { silentMinutes, outMinutes });
+  if (!ctx.data.sensorsEnded) beginEnded(ctx);   // before the refresh moves the time it reads
+  ctx.stretchMinutes = { silentMinutes, outMinutes };
+  // The nightly retention refreshes the stretches too and keeps the lock until its deletes are done: the alerts do not wait for it.
+  ctx.stretchesFresh = refreshStretches(ctx, ctx.stretchMinutes, { lockTimeoutMs: 10000 });
   const r = ctx.compose(['exec', '-T', '-e', 'PGOPTIONS=-c statement_timeout=10000', 'db', 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-d', 'postgres', '-c', SENSOR_ALERTS_SQL]);
   if (r.status !== 0) return null;   // sensors_stale already says the sensor tables could not be read
   let devices;
   try { devices = JSON.parse(String(r.stdout ?? '').trim()); } catch { return null; }
   if (!Array.isArray(devices)) return null;
-  return sensorAlerts({ devices, nowMs: ctx.now(), outMinutes, silentMinutes, limitSeconds: sensorLimitSeconds(env) })
-    .map(a => result('sensor_alerts', a.id, false, a.summary, a.detail, { immediate: true, repeatHours: a.repeatHours }));
+  const judged = { nowMs: ctx.now(), limitSeconds: sensorLimitSeconds(env), feed: readingsFeed(ctx) };
+  const alerts = sensorAlerts({ devices, outMinutes, silentMinutes, ...judged });
+  if (ctx.stretchesFresh) judgeEnded(ctx, { outMinutes, alerts, waiting: new Set(devices.filter(d => readingsGap(d, judged)).map(d => d.id)) });
+  return alerts.map(a => (a.hold ? result('sensor_alerts', a.id, true, '', '', { hold: true })
+    : result('sensor_alerts', a.id, false, a.summary, a.detail, { immediate: true, repeatHours: a.repeatHours })));
+}
+
+// WH-713: the excursions that were over before a check could see them. beginEnded finds where to begin (ENDED_SINCE_SQL); judgeEnded puts what is to be
+// posted in ctx.ended ({ sensors }, see endedExcursions). Of a sensor whose readings are held up or still coming in (`waiting`) only
+// what the readings themselves end is over. An answer that cannot be read changes nothing: the next run looks at the same stretches.
+const psqlArgs = (seconds, vars = {}) => ['exec', '-T', '-e', `PGOPTIONS=-c statement_timeout=${seconds * 1000}`, 'db', 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1',
+  '-U', 'supabase_admin', '-d', 'postgres', ...Object.entries(vars).flatMap(([name, value]) => ['-v', `${name}=${value}`])];
+function beginEnded(ctx) {
+  const r = ctx.compose([...psqlArgs(10), '-c', ENDED_SINCE_SQL]);
+  const text = String(r.stdout ?? '').trim();
+  if (r.status === 0 && /^\d{12,14}$/.test(text)) ctx.data.sensorsEnded = { since: Number(text), through: {}, named: {} };
+}
+const rangeStanding = (data, sensor) => { const a = data.alerts[`sensor_range:${sensor}`]; return Boolean(a?.firingSince) && a.lastSent !== null; };
+function judgeEnded(ctx, { outMinutes, alerts, waiting }) {
+  const state = ctx.data.sensorsEnded;
+  if (!state) return;
+  const iso = ms => new Date(ms).toISOString();
+  let answer = null;
+  try {
+    const r = ctx.compose(psqlArgs(30, { since: iso(state.since), out: outMinutes, through: JSON.stringify(Object.fromEntries(Object.entries(state.through).map(([id, ms]) => [id, iso(ms)]))) }),
+      { timeoutMs: 60000, input: `${ENDED_STRETCHES_SQL};\n` });
+    if (r.status === 0) answer = JSON.parse(String(r.stdout ?? '').trim());
+    else (ctx.log ?? stderrLog)(`could not read the ended excursions: ${clip(redact(String(r.stderr ?? '').trim(), ctx.env_(), ctx.secrets()), 200)}`);
+  } catch { /* not an answer */ }
+  const nowMs = Date.parse(answer?.now);
+  if (!Number.isFinite(nowMs) || !Array.isArray(answer.sensors)) return;
+  // A clock that went backwards must not silence the sensors until it is past the old time again.
+  state.since = Math.min(Math.max(state.since, nowMs - ENDED_MAX_AGE_MS), nowMs);
+  for (const [id, ms] of Object.entries(state.through)) {
+    if (ms > nowMs) state.through[id] = nowMs;
+    else if (ms < state.since - ENDED_MAX_AGE_MS) delete state.through[id];   // the query looks no further back than this
+  }
+  const { sensors } = answer;
+  ctx.ended = { sensors: endedExcursions({ sensors, waiting, nowMs, since: state.since, through: state.through, outMinutes,
+    standing: new Map(sensors.map(d => d.id).filter(id => rangeStanding(ctx.data, id)).map(id => [id, state.named[id] ?? null])),
+    live: new Map(alerts.filter(a => !a.hold && a.id.startsWith('sensor_range:')).map(a => [a.id.slice('sensor_range:'.length), a.outSinceAge])) }) };
+  // Kept although the alert may not get out in this run: it can be posted by a run that cannot read the database.
+  for (const id of Object.keys(state.named)) if (!ctx.data.alerts[`sensor_range:${id}`]) delete state.named[id];
+  for (const s of ctx.ended.sensors) if (s.live.length) state.named[s.id] = Date.parse(s.live.at(-1).started_at);
+}
+// What of it this run posts: a muted alert is not told afterwards either; the oldest ENDED_PER_POST of the rest.
+function endedToPost(ctx, now) {
+  const all = (ctx.ended?.sensors ?? []).flatMap(s => s.ended);
+  for (const e of all) if (isMuted(ctx.data, e.id, now)) e.done = true;
+  return all.filter(e => !e.done).sort((a, b) => a.from - b.from).slice(0, ENDED_PER_POST);
+}
+// Two runs at the same time (one started by hand). A run that posts for a sensor holds it (`posting` in the state file) from the save before the
+// post to the save after it, and only that run may change the sensor's `through` then: it can put it back when the post failed, since nobody
+// has built on it. A run that finds a sensor held by another, or its `through` changed since it read it (ctx.endedOnDisk), knows too little of
+// it: it keeps what is on disk, posts nothing of it and leaves it to the next run (ctx.endedMoved). Every save of a run goes through this (`claim` of
+// saveState, under its lock); `change` gets `through` and this run's own holds.
+// A hold older than POSTING_MS is of a run that died (a post takes 10 seconds per channel at most): `through` stays, for the message may be out.
+const POSTING_MS = 10 * MIN;
+const keepEnded = (ctx, change = null) => (other, ours) => {
+  const own = ctx.data.sensorsEnded;
+  if (!own) {   // this run never knew where to begin; the other run may have found it since
+    if (other?.sensorsEnded) ours.sensorsEnded = other.sensorsEnded;
+    return;
+  }
+  const { through } = own;
+  const theirs = {};
+  if (other?.sensorsEnded) {
+    const disk = other.sensorsEnded;
+    for (const [id, p] of Object.entries(disk.posting ?? {})) if (p.by !== ctx.runId && Math.abs(ctx.now() - p.at) < POSTING_MS) theirs[id] = p;
+    for (const id of new Set([...Object.keys(disk.through), ...Object.keys(ctx.endedOnDisk), ...Object.keys(theirs)])) {
+      if (!theirs[id] && disk.through[id] === ctx.endedOnDisk[id]) continue;
+      ctx.endedMoved.add(id);
+      if (id in disk.through) through[id] = disk.through[id]; else delete through[id];
+    }
+  }
+  change?.(through);
+  own.posting = { ...theirs, ...ctx.endedPosting };
+  ctx.endedOnDisk = { ...through };
+};
+// The excursions of a message as postThenKeep takes and settles them. claim: in the save before the post, so that neither a crash nor another run posts
+// one twice; `mine` are then those this run may post. release: in the save after it; when nobody took the message they are given back.
+function endedClaim(ctx, ended) {
+  const before = {};
+  const self = { mine: [],
+    claim: through => {
+      self.mine = ended.filter(e => !ctx.endedMoved.has(e.sensor));
+      for (const e of self.mine) {
+        if (!(e.sensor in before)) before[e.sensor] = through[e.sensor];
+        through[e.sensor] = e.last;   // oldest first, and all of them later than what was dealt with
+        ctx.endedPosting[e.sensor] = { by: ctx.runId, at: ctx.now() };
+      }
+    },
+    release: posted => through => {
+      for (const [id, ms] of Object.entries(before)) {
+        delete ctx.endedPosting[id];
+        if (posted || ctx.endedMoved.has(id)) continue;
+        if (ms === undefined) delete through[id]; else through[id] = ms;
+      }
+    } };
+  return self;
+}
+// Writes the outcome on the stretches, for the temperature report and for a state file that is lost later. Never throws.
+function recordEnded(ctx, ended, { state, via = null }) {
+  if (!ended.length) return;
+  const posts = ended.flatMap(e => e.parts).map(p => ({ ...p, at: new Date(ctx.now()).toISOString(), via, state }));
+  try {
+    const r = ctx.compose(psqlArgs(300, { posts: JSON.stringify(posts) }), { timeoutMs: 330000, input: RECORD_ENDED_POSTS_SQL });
+    if (r.status !== 0) (ctx.log ?? stderrLog)(`could not record the sensor alert posts: ${clip(redact(String(r.stderr ?? '').trim(), ctx.env_(), ctx.secrets()), 200)}`);
+  } catch (error) { (ctx.log ?? stderrLog)(`could not record the sensor alert posts: ${error.message}`); }
+}
+// After the posts: how far each sensor is dealt with (settledThrough). Nothing that was not told is passed over.
+function settleEnded(ctx) {
+  for (const s of ctx.ended?.sensors ?? []) {
+    if (ctx.endedMoved.has(s.id)) continue;   // the other run's, or the next one's
+    const { through } = ctx.data.sensorsEnded;
+    through[s.id] = Math.max(through[s.id] ?? -Infinity, settledThrough(s, rangeStanding(ctx.data, s.id)));
+  }
 }
 
 // WH-157 (migration 186): the out-of-range and no-reading stretches the temperature report lists are brought up to date before the
 // alerts are judged, so a stretch exists when its alert's posting time is written (recordStretchAlerts). The first run after the upgrade
-// derives every stored reading, hence the longer limit. A failure is written to stderr and never stops the check.
-export function refreshStretches(ctx, minutes) {
+// derives every stored reading, hence the longer limit. A failure is written to stderr and never stops the check. Returns whether it worked.
+export function refreshStretches(ctx, minutes, { lockTimeoutMs = 0 } = {}) {
   try {
-    const r = ctx.compose(['exec', '-T', '-e', 'PGOPTIONS=-c statement_timeout=300000', 'db', 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1',
+    const r = ctx.compose(['exec', '-T', '-e', `PGOPTIONS=-c statement_timeout=300000${lockTimeoutMs ? ` -c lock_timeout=${lockTimeoutMs}` : ''}`, 'db', 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1',
       '-U', 'supabase_admin', '-d', 'postgres', '-c', refreshStretchesSql(minutes)], { timeoutMs: 330000 });
-    if (r.status !== 0) (ctx.log ?? stderrLog)(`could not refresh the sensor stretches: ${clip(redact(String(r.stderr ?? '').trim(), ctx.env_(), ctx.secrets()), 200)}`);
+    if (r.status === 0) return true;
+    (ctx.log ?? stderrLog)(`could not refresh the sensor stretches: ${clip(redact(String(r.stderr ?? '').trim(), ctx.env_(), ctx.secrets()), 200)}`);
   } catch (error) { (ctx.log ?? stderrLog)(`could not refresh the sensor stretches: ${error.message}`); }
+  return false;
 }
 
 // WH-157: writes onto the stretches what became of a sensor alert's start: posted (with the audience), 'failed' (no target took it) or
 // 'no_channel' (the audience has no target). Only sensor_range, sensor_silent and sensors_stale count. Never throws.
+// The message is out by now, so this may wait for the nightly retention (it holds the same lock); a refresh that did not wait is made up for first,
+// or the stretch may not exist yet.
 export function recordStretchAlerts(ctx, alerts, outcome) {
   const posts = stretchAlertPosts(alerts.map(a => a.id), ctx.data.alerts, { at: ctx.now(), ...outcome });
   if (!posts.length) return;
+  if (ctx.stretchesFresh === false) ctx.stretchesFresh = refreshStretches(ctx, ctx.stretchMinutes);
   try {
-    const r = ctx.compose(['exec', '-T', '-e', 'PGOPTIONS=-c statement_timeout=30000', 'db', 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
-      '-U', 'supabase_admin', '-d', 'postgres', '-v', `posts=${JSON.stringify(posts)}`], { timeoutMs: 60000, input: `${RECORD_ALERT_POSTS_SQL};\n` });
+    const r = ctx.compose(['exec', '-T', '-e', 'PGOPTIONS=-c statement_timeout=300000', 'db', 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+      '-U', 'supabase_admin', '-d', 'postgres', '-v', `posts=${JSON.stringify(posts)}`], { timeoutMs: 330000, input: `${RECORD_ALERT_POSTS_SQL};\n` });
     if (r.status !== 0) (ctx.log ?? stderrLog)(`could not record the sensor alert posts: ${clip(redact(String(r.stderr ?? '').trim(), ctx.env_(), ctx.secrets()), 200)}`);
   } catch (error) { (ctx.log ?? stderrLog)(`could not record the sensor alert posts: ${error.message}`); }
 }
@@ -1504,6 +1702,7 @@ export async function runChecks(ctx, checks = CHECKS) {
 // Nothing is done at all while config/upgrade-in-progress exists (see the first lines of selfHeal).
 // Every action is reported as the alert service_healed:<name>, held for an hour like an OOM kill.
 export const holdPath = state => join(state, 'config/stopped-by-operator');
+// (lanFollow, below, keeps to the same rules.)
 export const stoppedByOperator = state => lstatSync(holdPath(state), { throwIfNoEntry: false }) !== undefined;
 export function selfHeal(ctx) {
   const now = ctx.now();
@@ -1551,19 +1750,83 @@ export function selfHeal(ctx) {
   return out;
 }
 
+// ---------------------------------------------------------------- the LAN fallback follows the host's address (WH-700)
+// While the fallback is on and the host no longer has its address (the router gave it another), or has it but gateway-lan is not running
+// (the router answered late after a power cut, so the boot's `up` left the lan profile out), the checker runs `bash scripts/lan.sh follow`,
+// which moves the listener to the new private address of the same interface (never a guessed or public one) or starts it. A move recreates
+// the function runtime (a pause of seconds) so that signed-in phones are offered the new address. Each move is the alert lan_moved, held for
+// an hour; a move or start that failed is lan_follow_failed, tried again at the next run, then after 10, 20 and at most 30 minutes. Only while
+// no operator command holds the lock, no upgrade is unfinished, the API is not in maintenance mode and the operator has not stopped the
+// stack (the rules of selfHeal); lan.sh checks the same again. A new address that cannot be told is not taken: lan_ip_changed stays.
+export const LAN_FOLLOW_TIMEOUT_MS = 8 * MIN;
+export function lanFollow(ctx) {
+  const now = ctx.now();
+  const lan = lanSettings(ctx.env_());
+  if (!lan.enabled) return [];
+  const f = ctx.data.lanFollow;
+  const blocked = stoppedByOperator(ctx.state) || upgradeRecordExists(ctx.state) || lstatSync(maintenancePath(ctx.state), { throwIfNoEntry: false }) !== undefined || lockIsHeld(ctx);
+  let needed = false;
+  if (!blocked) {
+    needed = !hostHasAddress((ctx.interfaces ?? (() => readHostInterfaces()))(), lan.ip);
+    if (!needed) {
+      try { needed = !ctx.containers().some(c => c.service === LAN_SERVICE && c.status === 'running'); } catch { needed = false; }   // checkServices says why
+    }
+  }
+  const failures = f?.failures ?? 0;
+  const gap = failures <= 1 ? 0 : Math.min(5 * 2 ** (failures - 1), 30) * MIN - MIN;   // a minute short: the timer's runs are not exactly 5 minutes apart
+  const due = !f?.lastAt || f.lastAt > now || now - f.lastAt >= gap;
+  if (needed && due) {
+    const r = ctx.run('bash', [join(ctx.root, 'scripts/lan.sh'), 'follow'], { timeoutMs: LAN_FOLLOW_TIMEOUT_MS });
+    const line = /^LAN follow: (\w+): ?(.*)$/m.exec([...String(r.stdout ?? '').matchAll(/^LAN follow: .*$/mg)].pop()?.[0] ?? '');
+    const word = r.status === 0 ? line?.[1] : r.status === 75 ? 'skipped' : 'failed';
+    const clean = text => clip(redact(String(text ?? '').trim(), ctx.env_()), 300);
+    if (word === 'moved') ctx.data.lanFollow = { lastAt: now, result: 'moved', text: clean(`The listener moved ${line[2]}`), failures: 0 };
+    else if (word === 'failed') {
+      const lastError = String(r.stderr ?? '').split('\n').map(item => item.trim()).filter(Boolean).pop();
+      const why = [line?.[1] === 'failed' ? line[2] : '', lastError].filter(Boolean).join(' ') || `lan.sh follow ended with status ${r.status}${r.timedOut ? ' (timed out)' : ''}.`;
+      ctx.data.lanFollow = { lastAt: now, result: 'failed', text: clean(why), failures: failures + 1 };
+    } else if (word !== 'skipped' && f) {
+      // started, nothing to do, or waiting for an address: not a failure. A move of the last hour stays reported.
+      ctx.data.lanFollow = f.result === 'moved' ? { ...f, failures: 0 } : { lastAt: f.lastAt, result: word ?? '', text: '', failures: 0 };
+    }
+  }
+  const last = ctx.data.lanFollow;
+  if (last?.result === 'moved' && last.lastAt <= now && now - last.lastAt < HOUR) {
+    return [result('lan_follow', 'lan_moved', false, 'The LAN fallback moved to the host\'s new address',
+      `${last.text} Phones that use the internet learn the new address within minutes; reserve the address for this host in the router (DHCP reservation) so it stays. See docs/MONITORING.md, "LAN fallback".`, { immediate: true })];
+  }
+  if (last?.result === 'failed') {
+    return [result('lan_follow', 'lan_follow_failed', false, 'The LAN fallback could not follow the host\'s new address',
+      `${last.text} The public services are not affected; the checker tries again. Check: bash scripts/lan.sh status (docs/MONITORING.md, "LAN fallback").`, { immediate: true })];
+  }
+  return [];
+}
+
 // ---------------------------------------------------------------- the operator lock
 // True while another process holds the flock on config/operator.lock. /proc/locks is read instead of trying the
 // lock: taking it, even for an instant, could make a real operator command fail.
 export function lockIsHeld(ctx) {
+  return fileIsLocked(join(ctx.state, 'config/operator.lock'), ctx.readText(join(ctx.proc, 'locks'))) === true;
+}
+// true or false, or null when the kernel's list of locks (the text of /proc/locks) could not be read.
+function fileIsLocked(path, locks) {
   let inode;
-  try { inode = statSync(join(ctx.state, 'config/operator.lock')).ino; } catch { return false; }
-  const locks = ctx.readText(join(ctx.proc, 'locks'));
-  if (locks === null) return false;
+  try { inode = statSync(path).ino; } catch { return false; }
+  if (locks === null) return null;
   return locks.split('\n').some(line => {
     if (line.includes('->') || !/\bFLOCK\b/.test(line)) return false;
     const m = line.match(/\s[0-9a-f]+:[0-9a-f]+:(\d+)\s/);
     return Boolean(m) && Number(m[1]) === inode;
   });
+}
+// The off-site upload that is running, or null: { name, daily }, the backup it sends and whether the daily pass started it. scripts/offsite.sh
+// holds config/offsite.lock for its whole run and names the backup in config/offsite.uploading. It gives the operator lock back once it has
+// chosen the backup, so these two say what the operator lock no longer does. A mark without the lock is left by a run that was killed; when
+// the locks cannot be read the mark counts, because a backup removed under an upload is the worse mistake.
+export function offsiteUpload(state, { readText = readFileOrNull, proc = '/proc' } = {}) {
+  const [name, by] = (readText(join(state, 'config/offsite.uploading')) ?? '').split('\n');
+  if (!BACKUP_DIR_PATTERN.test(name)) return null;
+  return fileIsLocked(join(state, 'config/offsite.lock'), readText(join(proc, 'locks'))) === false ? null : { name, daily: by === 'daily' };
 }
 
 // ---------------------------------------------------------------- upgrades and maintenance mode
@@ -1679,8 +1942,9 @@ export function uptimeMs(ctx) {
   const seconds = Number.parseFloat(String(ctx.readText(join(ctx.proc, 'uptime')) ?? '').trim().split(/\s+/)[0]);
   return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : null;
 }
-// 'gone', 'running', or null when it cannot be told (no boot id in the tag or on the host, a process that cannot be read).
-export function backupProcess(ctx, owner) {
+// 'gone', 'running', or null when it cannot be told (no boot id in the tag or on the host, a process that cannot be read). `script`: what the
+// process that wrote the tag runs.
+export function backupProcess(ctx, owner, script = 'backup.sh') {
   if (!owner?.bootId) return null;
   const boot = String(ctx.readText(join(ctx.proc, 'sys/kernel/random/boot_id')) ?? '').trim();
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(boot)) return null;
@@ -1689,7 +1953,14 @@ export function backupProcess(ctx, owner) {
   const cmdline = ctx.readText(join(ctx.proc, String(owner.pid), 'cmdline'));
   if (cmdline === null) return null;
   // The pid was reused by another program in this boot: the backup is gone. Its own process runs `bash .../scripts/backup.sh`.
-  return /(^|\0|\/)backup\.sh(\0|$)/.test(cmdline) ? 'running' : 'gone';
+  return cmdline.split('\0').some(arg => arg.split('/').pop() === script) ? 'running' : 'gone';
+}
+// The copy to the USB drive that holds the operator lock, or null: scripts/backup-usb.sh writes the same tag as backup.sh into
+// config/usb-backup.running once it has the lock, and removes it at its end. A copy that was killed left the file, but its process is gone.
+export const usbRunningPath = state => join(state, 'config/usb-backup.running');
+export function runningUsbCopy(ctx) {
+  const owner = parseOwnerTag(ctx.readText(usbRunningPath(ctx.state)));
+  return owner && backupProcess(ctx, owner, 'backup-usb.sh') === 'running' ? owner : null;
 }
 // { state: 'ready' | 'waiting' | 'no', owner }: 'ready' when every condition but the health of the services holds, 'waiting' when only the
 // wait after the boot is left. The operator lock is judged here too.
@@ -1736,7 +2007,7 @@ export async function reopenAfterBackup(ctx, gate = DAILY_GATE_CHECKS) {
   const result_ = r.status === 0 ? 'opened' : r.status === 2 ? 'opened-unhealthy' : 'failed';
   const why = (String(r.stderr ?? '').trim().split('\n').filter(Boolean).at(-1) ?? `exit status ${r.status}`).replace(/\.$/, '');
   ctx.data.reopen = { tag: candidate.owner.tag, at: ctx.now(), result: result_, message: result_ === 'failed' ? clip(redact(why, ctx.env_(), ctx.secrets()), 200) : '', posted: result_ === 'failed' };
-  delete ctx.memo.containers; delete ctx.memo.expected;
+  delete ctx.memo.containers; delete ctx.memo.expected; delete ctx.memo.databaseReady;
   if (result_ === 'failed') await saveOrWarn(ctx); else await postReopen(ctx);
 }
 
@@ -1765,11 +2036,13 @@ export const NEVER_MUTED = ['backup_missing', 'backup_failed', OFFHOST_ALERT, LE
 const listIds = ids => (ids.length > 1 ? `${ids.slice(0, -1).join(', ')} and ${ids.at(-1)}` : ids.join(''));
 export const isMuted = (data, id, now) => !NEVER_MUTED.includes(id) && Boolean((data.muteUntil && now < data.muteUntil) || (data.mutes?.[id] && now < data.mutes[id]));
 
-// Updates the per-alert counters and returns what to tell Slack. Nothing is marked as sent here.
+// Updates the per-alert counters and returns what to tell Slack. Nothing is marked as sent here. A result with `hold` was not judged: its
+// alert, if there is one, stays as it is.
 export function evaluate(data, results, ran, now) {
   const seen = new Set();
   for (const r of results) {
     seen.add(r.id);
+    if (r.hold) continue;
     let a = data.alerts[r.id];
     if (!r.ok) {
       a ??= data.alerts[r.id] = { failingRuns: 0, firingSince: null, lastSent: null };
@@ -1829,7 +2102,8 @@ export function describe(ctx) {
   return company ? `${company} (${project})` : project || ctx.state;
 }
 // The channel-neutral message for one audience (notify.mjs renders it for each channel; Slack gets the same text as always).
-export function formatAlerts({ start, repeat, clear }, name, env, secrets, audience = 'facility') {
+// `ended` (WH-713): excursions that were over before they could be posted. They are told as cleared, with their detail (from when to when).
+export function formatAlerts({ start, repeat, clear, ended = [] }, name, env, secrets, audience = 'facility') {
   const text = (value, n) => clip(redact(value, env, secrets), n);
   const line = a => `- ${text(a.summary, 200)}${a.detail ? `: ${text(a.detail, 300)}` : ''}`;
   const sections = [];
@@ -1838,7 +2112,7 @@ export function formatAlerts({ start, repeat, clear }, name, env, secrets, audie
   };
   add('FIRING', start, line);
   add('STILL FIRING', repeat, line);
-  add('CLEARED', clear, a => `- ${text(a.summary, 200)}`);
+  add('CLEARED', [...clear, ...ended], a => (ended.includes(a) ? line(a) : `- ${text(a.summary, 200)}`));
   return { audience, kind: 'alerts', name, sections };
 }
 
@@ -1863,8 +2137,8 @@ async function sendAndRecord(ctx, list, message) {
 
 // If the state cannot be saved, say so once an hour (a stateless rule: only the run that starts in the first 5
 // minutes of an hour), then stop the run.
-async function saveOrWarn(ctx) {
-  try { saveState(ctx.state, ctx.data, ctx.fsApi); } catch (error) {
+async function saveOrWarn(ctx, change = null) {
+  try { saveState(ctx.state, ctx.data, ctx.fsApi, { claim: keepEnded(ctx, change) }); } catch (error) {
     const list = targetsOf(ctx.targets(), pickAudience(ctx.targets(), 'facility'));
     if (list.length && new Date(ctx.now()).getMinutes() < 5) {
       const text = redact(`[WATCH] cannot save its state: ${error.message}`, ctx.env_(), ctx.secrets());
@@ -1879,14 +2153,19 @@ async function saveOrWarn(ctx) {
 // (lastError is set by that target's failure and cleared only by its own success), so one channel's failure never hides
 // another's. With several targets for one audience the message counts as delivered when any of them took it (a retry would
 // repeat it to the others); the ones that failed still show their error.
-async function postThenKeep(ctx, list, message, apply, undo) {
+// `ended` (endedClaim): the excursions of the message are claimed in that same save, so when it fails nothing is marked and nothing claimed. What the
+// message says then depends on what was claimed: `message` is a function, and null means there is nothing left to send.
+async function postThenKeep(ctx, list, message, apply, undo, ended = null) {
   const now = ctx.now();
   apply();
-  await saveOrWarn(ctx);
-  const results = await sendAndRecord(ctx, list, message);
-  if (!results.some(r => r.ok)) undo();
+  await saveOrWarn(ctx, ended?.claim);
+  const built = typeof message === 'function' ? message() : message;
+  if (!built) return [];
+  const results = await sendAndRecord(ctx, list, built);
+  const posted = results.some(r => r.ok);
+  if (!posted) undo();
   for (const r of results) deliveryOf(ctx.data, r.target).lastError = r.ok ? null : { at: now, message: r.error };
-  if (results.some(r => !r.ok)) await saveOrWarn(ctx);
+  if (ended?.mine.length || results.some(r => !r.ok)) await saveOrWarn(ctx, ended?.release(posted));
   return results;
 }
 
@@ -1899,20 +2178,31 @@ function audienceFor(ctx, alert, kind) {
   return pickAudience(ctx.targets(), via ?? (isSensorAlert(alert.id) ? 'sensors' : 'facility'));
 }
 async function notify(ctx, plan) {
-  const parts = { facility: { start: [], repeat: [], clear: [] }, sensors: { start: [], repeat: [], clear: [] } };
+  const parts = { facility: { start: [], repeat: [], clear: [], ended: [] }, sensors: { start: [], repeat: [], clear: [], ended: [] } };
   for (const kind of ['start', 'repeat', 'clear']) for (const a of plan[kind]) parts[audienceFor(ctx, a, kind)][kind].push(a);
+  for (const e of plan.ended) parts[audienceFor(ctx, e, 'start')].ended.push(e);
   await notifyTo(ctx, parts.facility, 'facility');
   await notifyTo(ctx, parts.sensors, 'sensors');
 }
 async function notifyTo(ctx, plan, audience) {
   const { start, repeat, clear } = plan;
   const list = targetsOf(ctx.targets(), audience);
-  if (!start.length && !repeat.length && !clear.length) return;
+  if (!start.length && !repeat.length && !clear.length && !plan.ended.length) return;
   // No target for this audience: nothing is posted; a sensor alert's stretch says "no alert channel set up" (WH-157).
-  if (!list.length) { recordStretchAlerts(ctx, start, { state: 'no_channel' }); return; }
+  const told = start.map(a => ({ parts: ctx.ended?.sensors.find(s => a.id === `sensor_range:${s.id}`)?.live ?? [] })).filter(a => a.parts.length);
+  if (!list.length) {
+    recordStretchAlerts(ctx, start, { state: 'no_channel' });
+    recordEnded(ctx, [...told, ...plan.ended], { state: 'no_channel' });
+    for (const e of plan.ended) e.done = true;
+    return;
+  }
   const { data } = ctx;
   const now = ctx.now();
-  const message = formatAlerts(plan, describe(ctx), ctx.env_(), ctx.secrets(), audience);
+  const ended = plan.ended.length ? endedClaim(ctx, plan.ended) : null;
+  const message = () => {
+    const alerts = { start, repeat, clear, ended: ended?.mine ?? [] };
+    return Object.values(alerts).some(of => of.length) ? formatAlerts(alerts, describe(ctx), ctx.env_(), ctx.secrets(), audience) : null;
+  };
   const sent = [...start, ...repeat].map(a => [a.id, data.alerts[a.id].lastSent, data.alerts[a.id].via]);
   const cleared = clear.map(a => [a.id, data.alerts[a.id]]);
   const results = await postThenKeep(ctx, list, message, () => {
@@ -1921,8 +2211,12 @@ async function notifyTo(ctx, plan, audience) {
   }, () => {
     for (const [id, before, viaBefore] of sent) if (data.alerts[id]) { data.alerts[id].lastSent = before; if (viaBefore === undefined) delete data.alerts[id].via; else data.alerts[id].via = viaBefore; }
     for (const [id, entry] of cleared) data.alerts[id] = entry;
-  });
-  recordStretchAlerts(ctx, start, { state: results.some(r => r.ok) ? 'posted' : 'failed', via: audience });
+  }, ended);
+  if (!results.length) return;
+  const outcome = { state: results.some(r => r.ok) ? 'posted' : 'failed', via: audience };
+  recordStretchAlerts(ctx, start, outcome);
+  recordEnded(ctx, [...told, ...(ended?.mine ?? [])], outcome);
+  if (outcome.state === 'posted') for (const e of ended?.mine ?? []) e.done = true;
 }
 
 // A restart of the host (the kernel's boot id changed since the previous run) is remembered once and said once in the daily status
@@ -2119,6 +2413,7 @@ export function pruneBackups(state, { keep = LIMITS.keepBackups, protect = null,
   const protectName = protect ? String(protect).split('/').pop() : null;
   const upgradeName = upgradeBackupName(state);
   const kept = new Set([...ours.slice(0, keep), protectName, newestVerified]);
+  const uploading = offsiteUpload(state)?.name ?? null;   // a first upload can outlast the nights that would remove its backup
   const newestOfState = new Map();   // fingerprint -> newest verified backup that has it (ours is newest first)
   for (const name of ours) {
     if (!verified.has(name)) continue;
@@ -2130,6 +2425,7 @@ export function pruneBackups(state, { keep = LIMITS.keepBackups, protect = null,
   const doomed = ours.filter(name => !kept.has(name));
   const notes = [];
   if (ofEarlierState.length) notes.push(`kept ${ofEarlierState.join(', ')}, the newest verified backup of an earlier migration state (60 days)`);
+  if (uploading && doomed.includes(uploading)) { doomed.splice(doomed.indexOf(uploading), 1); notes.push(`kept ${uploading}, which is being sent to the off-site copy`); }
   if (upgradeName && doomed.includes(upgradeName)) { doomed.splice(doomed.indexOf(upgradeName), 1); notes.push(`kept ${upgradeName}, the backup of the interrupted upgrade (config/upgrade-in-progress)`); }
   const neverVerifiedOlder = name => newestVerified !== null && !verified.has(name) && name < newestVerified;
   const removed = [...doomed.filter(neverVerifiedOlder), ...doomed.filter(name => !neverVerifiedOlder(name))];
@@ -2159,21 +2455,29 @@ function writeJobStatus(ctx, job, ok, message, extra = {}) {
 const lastLine = text => String(text).trim().split('\n').filter(Boolean).pop() ?? '';
 export const dailyResultPath = state => join(state, 'config/watch-daily.result');
 
-// Turns watch-daily.sh's result file into { skipped } or { backup, verify, prune, retention } steps.
+// Turns watch-daily.sh's result file into { skipped } or { backup, verify, prune, retention } steps. A pass that was cut short (no done=1) keeps
+// the results that are in the file: the first step that is missing is the one that was running, and only that one failed; the steps after it
+// did not run. `offsite` is there only when it is that step (else scripts/offsite.sh has recorded its own end).
 export function interpretDaily(ctx, run, fields) {
   const step = (key, fallback = 'skipped') => ({ result: fields[key] ?? fallback, message: fields[`${key}_message`] ?? '' });
   if (fields.lock === 'held' || run.status === 75) return { skipped: 'operator lock is held' };
-  if (fields.done !== '1') {
-    const why = run.timedOut ? 'the daily run timed out' : `the daily run did not finish${lastLine(run.stderr) ? `: ${lastLine(run.stderr)}` : ''}`;
-    return { backup: { result: 'failed', message: why }, verify: step('verify'), prune: step('prune'), retention: fields.retention ? step('retention') : { result: 'skipped', message: 'retention not run: the daily run did not finish' } };
-  }
+  const cut = fields.done !== '1';
+  const why = run.interrupted ? 'the daily run was cut short (a power cut or a kill)' : run.timedOut ? 'the daily run timed out'
+    : `the daily run did not finish${lastLine(run.stderr) ? `: ${lastLine(run.stderr)}` : ''}`;
   if (fields.backup === 'skipped') return { skipped: fields.backup_message || 'the database is not running or not healthy' };
   const backup = { ...step('backup', 'failed'), dir: fields.backup_dir ?? null, warning: fields.backup_warning ?? '' };
+  if (cut && !fields.backup) backup.message = why;
   const dir = backup.dir;
   if (backup.result === 'ok' && !(dir && BACKUP_DIR_PATTERN.test(dir.split('/').pop()) && resolve(dir, '..') === resolve(ctx.state, 'backups'))) {
-    backup.result = 'failed'; backup.message = 'backup finished but its location could not be read';
+    backup.result = 'failed'; backup.message = cut ? why : 'backup finished but its location could not be read';
   }
-  return { backup, verify: step('verify'), prune: { ...step('prune'), pruned: Number(fields.pruned) || 0, verifiedKept: fields.verified_kept ?? '' }, retention: step('retention') };
+  const steps = { backup, verify: step('verify'), prune: { ...step('prune'), pruned: Number(fields.pruned) || 0, verifiedKept: fields.verified_kept ?? '' }, retention: step('retention') };
+  if (!cut) return steps;
+  if (!fields.retention) steps.retention.message = 'retention not run: the daily run did not finish';
+  const sends = fields.verify === 'ok' && offsiteStatus(ctx.state).enabled;
+  const running = ['backup', 'verify', 'prune', 'retention', ...(sends ? ['offsite'] : [])].find(key => !fields[key]);
+  if (running) steps[running] = { ...steps[running], result: 'failed', message: why };
+  return steps;
 }
 
 export async function dailyRunner(ctx) {
@@ -2181,6 +2485,7 @@ export async function dailyRunner(ctx) {
   const env = { ...process.env, WAREHOUSE_STATE_DIR: ctx.state };
   delete env.WAREHOUSE_BACKUP_DIR;
   const launch = ctx.runGroup ?? ((command, args, options) => ctx.run(command, args, options));
+  env.WAREHOUSE_WATCH_PASS_SECS = String(LIMITS.dailyHardMs / 1000);   // the off-site copy gets what the other steps left of it
   const r = await launch('bash', [join(ctx.root, 'scripts/watch-daily.sh'), resultFile], { timeoutMs: LIMITS.dailyHardMs, env });
   return interpretDaily(ctx, r, fieldsOf(ctx.readText(resultFile)));
 }
@@ -2229,11 +2534,39 @@ function recordDaily(ctx, data, outcome, attempt, secrets) {
   return backupOk;
 }
 
+// The off-site copy that was running when the pass was cut short: scripts/offsite.sh could not record its own end, so it is recorded here, as
+// failed (offsite_upload_failed). It goes on the next night. An end that it did record in this pass stands.
+function recordOffsiteCut(ctx, outcome, startedAt) {
+  if (outcome.offsite?.result !== 'failed') return;
+  const last = fieldsOf(ctx.readText(join(ctx.state, 'config/offsite.last')));
+  if ((Number(last.finished_epoch) || 0) * 1000 >= startedAt) return;
+  const r = ctx.run('bash', [join(ctx.root, 'scripts/offsite.sh'), 'mark-failed', `the upload was cut short: ${outcome.offsite.message}; it is tried again the next night`]);
+  if (r.status !== 0) (ctx.log ?? stderrLog)(`the off-site copy that was cut short could not be recorded: ${clip(redact(lastLine(r.stderr), ctx.env_()), 200)}`);
+}
+// A pass that ended without its record (a power cut, a killed unit). When its result file proves that this pass made its backup and that the
+// verify passed, tonight's backup is done: it is recorded now and no second one is made, which would close the app again. In any doubt
+// (another night, no verify=ok, a backup from before this pass or one that is gone) nothing is recorded, and the night is tried again.
+function settleCutPass(ctx, data, secrets) {
+  const { startedAt } = data.dailyRunning;
+  data.dailyRunning = null;
+  const attempt = data.dailyAttempt;
+  const win = dailyWindow(ctx.now(), ctx.dailyAt);
+  if (!attempt || attempt.done || !win.open || attempt.date !== win.date) return;
+  const outcome = interpretDaily(ctx, { status: null, stderr: '', interrupted: true }, fieldsOf(ctx.readText(dailyResultPath(ctx.state))));
+  if (outcome.skipped || outcome.backup.result !== 'ok' || outcome.verify.result !== 'ok') return;
+  if (stampMs(outcome.backup.dir.split('/').pop()) < Math.floor(startedAt / 1000) * 1000) return;
+  if (!lstatSync(join(outcome.backup.dir, 'metadata.txt'), { throwIfNoEntry: false })?.isFile()) return;
+  attempt.count += 1; attempt.lastAt = startedAt;
+  attempt.done = recordDaily(ctx, data, outcome, attempt.count, secrets);
+  recordOffsiteCut(ctx, outcome, startedAt);
+  saveState(ctx.state, data, ctx.fsApi, { daily: true });
+}
+
 export async function runDaily(ctx, data, healthy, runner = dailyRunner, secrets = null) {
   const now = ctx.now();
   if (data.dailyRunning) {
     if (now >= data.dailyRunning.startedAt && now - data.dailyRunning.startedAt < LIMITS.jobStaleMs) return;
-    data.dailyRunning = null;   // an interrupted pass (killed unit, power loss): stale
+    settleCutPass(ctx, data, secrets);   // an interrupted pass (killed unit, power loss): stale
   }
   const win = dailyWindow(now, ctx.dailyAt);
   if (!win.open) return;
@@ -2257,6 +2590,7 @@ export async function runDaily(ctx, data, healthy, runner = dailyRunner, secrets
   data.dailySkipped = null;
   attempt.count += 1; attempt.lastAt = now;
   attempt.done = recordDaily(ctx, data, outcome, attempt.count, secrets);
+  recordOffsiteCut(ctx, outcome, now);
   saveState(ctx.state, data, ctx.fsApi, { daily: true });
 }
 
@@ -2312,10 +2646,14 @@ export async function pingExternalHeartbeat(ctx) {
 // only from what the checker already knows, never blocks the run past a short timeout and never raises an alert at the store.
 const readJson = (ctx, path) => { try { return JSON.parse(ctx.readText(join(ctx.state, path)) ?? 'null'); } catch { return null; } };
 // 'upgrade', 'backup' or 'operator_command' while a command that stops services on purpose runs (its markers: the operator lock, config/upgrade-in-progress,
-// and the maintenance owner tag a live backup.sh writes); null otherwise or when the lock is stuck.
+// and the maintenance owner tag a live backup.sh writes); null otherwise, when the lock is stuck, or when a copy to the USB drive holds it (it stops none).
 export function plannedStop(ctx, { stuck = false, passHolds = false } = {}) {
   if (stuck) return null;
-  if (lockIsHeld(ctx)) return upgradeRecordExists(ctx.state) ? 'upgrade' : passHolds || dailyPassRunning(ctx.data, ctx.now()) ? 'backup' : 'operator_command';
+  if (lockIsHeld(ctx)) {
+    if (upgradeRecordExists(ctx.state)) return 'upgrade';
+    if (runningUsbCopy(ctx)) return null;
+    return passHolds || dailyPassRunning(ctx.data, ctx.now()) ? 'backup' : 'operator_command';
+  }
   if (maintenanceMarked(ctx.state) && !upgradeRecordExists(ctx.state) && backupProcess(ctx, readBackupOwner(ctx.state)) === 'running') return 'backup';
   return null;
 }
@@ -2364,12 +2702,14 @@ export async function sendSupportReport(ctx, { planned = null } = {}) {
 
 // ---------------------------------------------------------------- the run
 // The checks that need none of the services the backup stops (the gateway, functions, rest, storage, the pooler): while the daily pass
-// holds the operator lock these keep running. The others would only report the stop.
-export const PASS_SAFE_CHECKS = ['cpu', 'memory', 'disk', 'database', 'backups', 'break_glass'];
+// holds the operator lock these keep running. The others would only report the stop. The two sensor checks read the database, which the backup
+// never stops, and know when the readings are held up by the stop (readingsFeed), so a cold room is watched all night (WH-713). The same checks
+// go on during a copy to the USB drive: it stops nothing, but it reads and writes for an hour or more, which the others could take for a fault (WH-712).
+export const PASS_SAFE_CHECKS = ['cpu', 'memory', 'disk', 'database', 'backups', 'break_glass', 'sensors_stale', 'sensor_alerts'];
 // A pass the state calls running and younger than jobStaleMs (the daily unit's own limit): the holder of the lock, if it is held.
 const dailyPassRunning = (data, now) => Boolean(data.dailyRunning) && data.dailyRunning.startedAt <= now && now - data.dailyRunning.startedAt < LIMITS.jobStaleMs;
 
-export async function runOnce(deps, { checks = CHECKS, heal = selfHeal, reopen = reopenAfterBackup } = {}) {
+export async function runOnce(deps, { checks = CHECKS, heal = selfHeal, reopen = reopenAfterBackup, follow = lanFollow } = {}) {
   const now = deps.now();
   const data = loadState(deps.state, now, deps.readText, deps.log);
   Object.assign(data, loadMutes(deps.state, deps.readText));
@@ -2379,18 +2719,27 @@ export async function runOnce(deps, { checks = CHECKS, heal = selfHeal, reopen =
   const legacy = Boolean(deps.env?.WAREHOUSE_WATCH_DAILY_AT);
   let stuck = false;
   let passHolds = false;
+  let usbHolds = false;
+  let heldSince = null;
   if (lockIsHeld(ctx)) {
     // Backup, restore, setup and stop stop services on purpose: judge nothing while one runs, unless it hangs. The daily pass
     // is such a command that runs for hours by design: the checks that do not need the stopped services go on, and the lock
-    // is called stuck only after the pass's own limit (jobStaleMs, 4 h, the daily unit's TimeoutStartSec) instead of 2 hours.
+    // is called stuck only after the pass's own limit (jobStaleMs, 4 h, the daily unit's TimeoutStartSec) instead of 2 hours. So is a copy
+    // to the USB drive. It says itself since when it has the lock, so nothing is remembered for it: neither the pass before it nor a command
+    // that follows it is counted together with it when no run saw the lock free between the two.
     // Any other command: after 2 hours, an upgrade after upgradeStuckMs (2 hours at least). Either way a lock cannot stay unnoticed for longer than a day.
-    if (data.busySince === null || data.busySince > now) data.busySince = now;
-    passHolds = dailyPassRunning(data, now);
+    const usbCopy = runningUsbCopy(ctx);
+    usbHolds = usbCopy !== null;
+    if (usbHolds) data.busySince = null;
+    else if (data.busySince === null || data.busySince > now) data.busySince = now;
+    heldSince = usbHolds ? Math.min(usbCopy.startedAt, now) : data.busySince;
+    // A pass that has come to its off-site copy has given the lock back (scripts/offsite.sh): whatever holds it now is another command.
+    passHolds = !usbHolds && dailyPassRunning(data, now) && !offsiteUpload(deps.state, ctx)?.daily;
     // An upgrade holds the lock for a backup, the proof that it restores and the migrations: its limit follows how long those took last time.
-    const limit = passHolds ? LIMITS.jobStaleMs : upgradeRecordExists(deps.state) ? upgradeStuckMs(deps.state) : LIMITS.busyGiveUpMs;
-    if (now - data.busySince >= limit) { stuck = true; passHolds = false; }
-    else if (!passHolds) {
-      saveState(deps.state, data, deps.fsApi);
+    const limit = usbHolds ? LIMITS.usbCopyMs : passHolds ? LIMITS.jobStaleMs : upgradeRecordExists(deps.state) ? upgradeStuckMs(deps.state) : LIMITS.busyGiveUpMs;
+    if (now - heldSince >= limit) { stuck = true; passHolds = false; usbHolds = false; }
+    else if (!passHolds && !usbHolds) {
+      saveState(deps.state, data, deps.fsApi, { claim: keepEnded(ctx) });
       await pingExternalHeartbeat(ctx);   // the checker is alive; it is the operator command that is busy
       await sendSupportReport(ctx, { planned: plannedStop(ctx) });
       return { skipped: 'operator lock is held', data };
@@ -2402,14 +2751,23 @@ export async function runOnce(deps, { checks = CHECKS, heal = selfHeal, reopen =
       try { await reopen(ctx); } catch (error) { (deps.log ?? stderrLog)(`reopening the API after an interrupted backup failed: ${clip(redact(String(error?.message ?? error), ctx.env_()), 200)}`); }
     }
   }
-  const { results, ran } = await runChecks(ctx, passHolds ? checks.filter(([name]) => PASS_SAFE_CHECKS.includes(name)) : checks);
+  ctx.passHolds = passHolds;
+  ctx.usbHolds = usbHolds;
+  const partial = passHolds || usbHolds;   // only the checks that need none of the other services, and no self-healing
+  const { results, ran } = await runChecks(ctx, partial ? checks.filter(([name]) => PASS_SAFE_CHECKS.includes(name)) : checks);
   // Not while an operator command holds the lock (it stops services on purpose), nor while it is stuck.
-  if (heal && !stuck && !passHolds) {
+  if (heal && !stuck && !partial) {
     const healed = await runChecks(ctx, [['self_heal', heal]]);
     results.push(...healed.results);
     for (const name of healed.ran) ran.add(name);
   }
-  const heldHours = stuck ? Math.floor((now - data.busySince) / HOUR) : 0;
+  // The LAN fallback follows a changed address (WH-700), under the same conditions as self-healing.
+  if (follow && !stuck && !partial) {
+    const followed = await runChecks(ctx, [['lan_follow', follow]]);
+    results.push(...followed.results);
+    for (const name of followed.ran) ran.add(name);
+  }
+  const heldHours = stuck ? Math.floor((now - heldSince) / HOUR) : 0;
   results.push(result('operator_lock', 'operator_lock_stuck', !stuck, `An operator command has held the lock for ${heldHours} h or more`, 'Look for a hung setup, backup or restore, or an upgrade.sh waiting at a terminal for Enter after the operator actions (it stops by itself after 30 minutes of no answer): node scripts/watch.mjs status'));
   ran.add('operator_lock');
   // Immediate, and listed among NEVER_MUTED: the backup goes on, but a long pass now holds the 5-minute checks off, and an
@@ -2421,17 +2779,18 @@ export async function runOnce(deps, { checks = CHECKS, heal = selfHeal, reopen =
   ran.add('daily_timer');   // every run, so the alert clears once the unit is replaced
   data.lastRunAt = now;
   noteHostBoot(ctx);
-  const plan = evaluate(data, results, ran, now);
+  const plan = { ...evaluate(data, results, ran, now), ended: endedToPost(ctx, now) };
   syncServerAlerts(ctx, now);
   await notify(ctx, plan);
+  settleEnded(ctx);
   await heartbeat(ctx);
-  saveState(deps.state, data, deps.fsApi);
+  saveState(deps.state, data, deps.fsApi, { claim: keepEnded(ctx) });
   ctx.alertLog().ensure();   // the record exists after the first run, whether or not a channel is set
   await pingExternalHeartbeat(ctx);
   await sendSupportReport(ctx, { planned: plannedStop(ctx, { stuck, passHolds }) });
   // The old unit's pass, as it always ran (the old unit allows it 4 hours): after the checks, the alert and the ping, so none
   // of them waits for it and a crash of the pass loses nothing already saved.
-  if (legacy && !stuck && !passHolds) {
+  if (legacy && !stuck && !partial) {
     await runDaily(ctx, data, dailyHealthy(results), dailyRunner, ctx.secrets());
     saveState(deps.state, data, deps.fsApi, { daily: true });
   }
@@ -2446,8 +2805,9 @@ export async function runDailyCommand(deps, { checks = DAILY_GATE_CHECKS, daily 
   const ctx = makeContext(deps, data);
   // This unit never runs twice at once (systemd does not start an active oneshot), so a pass the state calls running while
   // nothing holds the operator lock was cut off (a power cut, a killed unit): clear the mark now instead of after 4 hours,
-  // or the day's backup waits for the next trigger after that.
-  if (data.dailyRunning && !lockIsHeld(ctx)) data.dailyRunning = null;
+  // or the day's backup waits for the next trigger after that. What it had proved counts (settleCutPass).
+  // A pass started by hand beside this unit may be at its off-site copy, which holds a lock of its own: that one is not cut off.
+  if (data.dailyRunning && !lockIsHeld(ctx) && !offsiteUpload(deps.state, ctx)?.daily) settleCutPass(ctx, data, ctx.secrets());
   await runDaily(ctx, data, async () => dailyHealthy((await runChecks(ctx, checks)).results), daily, ctx.secrets());
   saveState(deps.state, data, deps.fsApi, { daily: true });
   return { data };

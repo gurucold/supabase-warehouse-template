@@ -32,7 +32,7 @@ CREATE TEMP TABLE rw_pol AS
    WHERE (schemaname = 'public' AND tablename IN ('customers','dispatch','dispatch_images','dispatch_trl','feature_flags','goodsreceived',
             'goodsreceived_trl','grn_images','invoice','invoice_trl','items','user_profiles'))
       OR (schemaname = 'storage' AND tablename = 'objects');
-SELECT pg_temp.rw_assert((SELECT count(*) FROM rw_pol WHERE schemaname = 'public') = 32, 'the 12 tables hold their 32 policies');
+SELECT pg_temp.rw_assert((SELECT count(*) FROM rw_pol WHERE schemaname = 'public') = 30, 'the 12 tables hold their 30 policies (WH-764 mig 315 dropped starter_customer on grn_images and dispatch_images)');
 SELECT pg_temp.rw_assert((SELECT count(*) FROM rw_pol WHERE schemaname = 'storage') >= 14, 'the storage policies of configure-storage.sql exist (run this test after it)');
 -- Every helper call must sit directly inside "(SELECT ...)": the count of calls equals the count of wrapped calls.
 CREATE FUNCTION pg_temp.rw_calls(body text, helper text) RETURNS integer LANGUAGE sql IMMUTABLE AS $$
@@ -44,7 +44,7 @@ DECLARE r record; h text; total integer := 0;
 BEGIN
   FOR r IN SELECT * FROM rw_pol LOOP
     -- pg_policies shows public.get_current_user_profile_id and auth.uid() without their schemas (both are on the search path).
-    FOREACH h IN ARRAY ARRAY['warehouse_security.active_role', 'warehouse_security.owns_customer', 'get_current_user_profile_id', 'uid'] LOOP
+    FOREACH h IN ARRAY ARRAY['warehouse_security.active_role', 'warehouse_security.owns_customer', 'warehouse_security.own_customer_ids', 'get_current_user_profile_id', 'uid'] LOOP
       IF pg_temp.rw_calls(r.body, h) <> pg_temp.rw_wrapped(r.body, h) THEN
         RAISE EXCEPTION 'rls wrapped 137: policy % on %.% calls % outside (SELECT ...): %', r.policyname, r.schemaname, r.tablename, h, r.body;
       END IF;
@@ -142,8 +142,10 @@ GRANT ALL ON rw_seen TO PUBLIC;
 -- staff, supervisor and administrator; customer two's only for them and for customer two.
 CREATE TEMP TABLE rw_expect(who text, tbl text, live bigint, deleted bigint, other bigint);
 INSERT INTO rw_expect
- SELECT w.who, t.tbl, t.live * (w.who IN ('customer1', 'staff', 'supervisor', 'admin'))::int,
-        t.deleted * (w.who IN ('staff', 'supervisor', 'admin'))::int, t.other * (w.who IN ('customer2', 'staff', 'supervisor', 'admin'))::int
+ SELECT w.who, t.tbl,
+        t.live * (w.who IN ('staff', 'supervisor', 'admin') OR (w.who = 'customer1' AND t.tbl NOT IN ('grn_images', 'dispatch_images')))::int,
+        t.deleted * (w.who IN ('staff', 'supervisor', 'admin'))::int,
+        t.other * (w.who IN ('staff', 'supervisor', 'admin') OR (w.who = 'customer2' AND t.tbl NOT IN ('grn_images', 'dispatch_images')))::int
    FROM (VALUES ('customer1'), ('customer2'), ('staff'), ('supervisor'), ('admin'), ('ghost')) w(who),
         (VALUES ('goodsreceived', 1, 1, 1), ('goodsreceived_trl', 61, 1, 1), ('grn_images', 1, 1, 1),
                 ('dispatch', 1, 1, 1), ('dispatch_trl', 61, 1, 1), ('dispatch_images', 1, 1, 1),
@@ -209,16 +211,14 @@ DO $$
 DECLARE got text; want text;
 BEGIN
   SELECT string_agg(tbl || '=' || live || '/' || deleted || '/' || other, ',' ORDER BY tbl) INTO got FROM rw_seen WHERE who = 'customer1_open_headers';
-  want := 'dispatch=1/1/0,dispatch_images=1/0/0,dispatch_trl=61/0/0,goodsreceived=1/1/0,goodsreceived_trl=61/0/0,grn_images=1/0/0,invoice=1/1/0,invoice_trl=1/0/0';
-  PERFORM pg_temp.rw_assert(got = want, 'with the document policies open, a customer still reads no line, photo or invoice line of a deleted document (live/deleted/other per table): ' || got);
+  want := 'dispatch=1/1/0,dispatch_images=0/0/0,dispatch_trl=61/0/0,goodsreceived=1/1/0,goodsreceived_trl=61/0/0,grn_images=0/0/0,invoice=1/1/0,invoice_trl=1/0/0';
+  PERFORM pg_temp.rw_assert(got = want, 'with the document policies open, a customer still reads no line or invoice line of a deleted document and no photo rows at all (WH-764): ' || got);
 END $$;
 
--- The same for the files: a customer's storage policies ask for a live document themselves. The policies they read through (the
--- documents and the photo rows) are put back to the old rule too, so that only the storage policy can hide a deleted document's file.
-DROP POLICY starter_customer ON public.grn_images;
-CREATE POLICY starter_customer ON public.grn_images FOR SELECT TO authenticated USING (((status)::text = 'confirmed'::text) AND (EXISTS (SELECT 1 FROM public.goodsreceived g WHERE g.id = grn_images.grn_id AND (SELECT warehouse_security.owns_customer(g.customer_id)))));
-DROP POLICY starter_customer ON public.dispatch_images;
-CREATE POLICY starter_customer ON public.dispatch_images FOR SELECT TO authenticated USING (((status)::text = 'confirmed'::text) AND (EXISTS (SELECT 1 FROM public.dispatch d WHERE d.id = dispatch_images.dispatch_id AND (SELECT warehouse_security.owns_customer(d.customer_id)))));
+-- The same for the files: a customer's storage policies ask warehouse_security.customer_photo_file (WH-764 mig 315), which checks for a live
+-- document itself (starter_customer on grn_images and dispatch_images was dropped in mig 315).
+DROP POLICY IF EXISTS starter_customer ON public.grn_images;
+DROP POLICY IF EXISTS starter_customer ON public.dispatch_images;
 INSERT INTO storage.objects(bucket_id, name) VALUES
  ('grn-images', 'wrap-rule/WRL.jpg'), ('grn-images', 'wrap-rule/WRD.jpg'), ('grn-images', 'wrap-rule/WRB.jpg'),
  ('dispatch-images', 'wrap-rule/WLV.jpg'), ('dispatch-images', 'wrap-rule/WDL.jpg'), ('dispatch-images', 'wrap-rule/WBT.jpg');

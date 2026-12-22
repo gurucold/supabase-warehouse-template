@@ -77,6 +77,9 @@ while IFS=$'\t' read -r image recipe; do
     failed=1
   fi
 done <<< "$images"
+# What the built images hold under which licence, against docker/image-licences.json (docs/CONTAINER_SECURITY.md, "Licences of the published
+# images"): a new image, a new licence or a missing licence text stops the release here, before anything is published.
+node "$ROOT/scripts/image-licences.mjs" check || failed=1
 [[ "$failed" == 0 ]] || exit 1
 # An entry that covered nothing in a complete scan is stale (a fixed tag, a
 # removed package): a warning, so the owner removes it or checks its recipe.

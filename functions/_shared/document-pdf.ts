@@ -1,6 +1,7 @@
 import { documentRequestBody } from './request-body.ts';
 import { restClient } from './supabase-rest.ts';
-import { validateUserAccess, createAuthErrorResponse, requestId } from './auth-helpers.ts';
+import { createAuthErrorResponse, requestId } from './auth-helpers.ts';
+import { countedPdf } from './pdf-limit.ts';
 import { securityHeaders } from './security-headers.ts';
 import { renderDocumentPdf } from './pdf-renderer-client.ts';
 import { cancelledNotice, documentDate, documentHtml, importedNotice, kgEach, withNotice } from './document-html.ts';
@@ -9,7 +10,7 @@ import { gstColumns, gstDocumentHtml, gstRows, isGstDocType } from './gst-docume
 import type { GstInvoice } from './gst-document-html.ts';
 import { publicBaseUrl } from './public-url.ts';
 import { readDocumentLines } from './document-lines.ts';
-import { estimatePages, MAX_PDF_PAGES, SOLO_PDF_PAGES } from './document-pages.ts';
+import { estimatePages, gstWidths, MAX_PDF_PAGES, SOLO_PDF_PAGES } from './document-pages.ts';
 
 type Kind = 'grn' | 'dispatch' | 'invoice' | 'stock';
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -51,10 +52,8 @@ async function fillInvoiceDispatches(reader: ReturnType<typeof restClient>, invo
   }
 }
 
-export const documentPdf = (kind: Kind) => async (req: Request): Promise<Response> => {
+export const documentPdf = (kind: Kind) => countedPdf(async (req) => {
   try {
-    if (req.method !== 'POST') throw { status: 405, message: 'POST required' };
-    await validateUserAccess(req);
     const body = await documentRequestBody(req) as Record<string, unknown>;
     if (!body || Array.isArray(body)) throw { status: 400, message: 'Invalid document request' };
     const internal = Deno.env.get('SUPABASE_URL')!;
@@ -170,7 +169,7 @@ export const documentPdf = (kind: Kind) => async (req: Request): Promise<Respons
     }
     if (details.error || !rows) throw { status: 503, message: 'Document items unavailable' };
     // The renderer's memory, not the number of lines, is the limit: a document of many wrapped rows is as heavy as a longer one of short rows.
-    const pages = estimatePages(rows);
+    const pages = gstInvoice ? estimatePages(rows, gstWidths(columns.length)) : estimatePages(rows);
     if (pages > MAX_PDF_PAGES) throw { status: 400, message: `Document is too long to print (about ${pages} pages; the limit is ${MAX_PDF_PAGES})` };
     const metadata: Record<string,unknown> = { Number: number, Date: documentDate(date), Customer: header.customer_name };
     if (kind === 'invoice') Object.assign(metadata, { 'Financial year': header.inv_fin_year, Labour: header.labour, Tax: header.tax_amount, Discount: header.discount, Total: header.total });
@@ -202,4 +201,4 @@ export const documentPdf = (kind: Kind) => async (req: Request): Promise<Respons
       headers:{...securityHeaders,'Content-Type':'application/json','Cache-Control':'no-store'},
     });
   } catch(error) { return createAuthErrorResponse(error,securityHeaders,req); }
-};
+});

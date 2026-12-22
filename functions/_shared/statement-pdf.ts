@@ -5,7 +5,8 @@
 // worked out here: every amount is printed as the server answered it. The server key is used only after that read, for the warehouse
 // name and the private upload. The answer has the shape of the other PDFs: { success, pdf_url, expires_in, document }.
 import { restClient } from './supabase-rest.ts';
-import { validateUserAccess, createAuthErrorResponse, requestId } from './auth-helpers.ts';
+import { createAuthErrorResponse, requestId } from './auth-helpers.ts';
+import { countedPdf } from './pdf-limit.ts';
 import { securityHeaders } from './security-headers.ts';
 import { createFooterHtml, renderDocumentPdf } from './pdf-renderer-client.ts';
 import { escapeHtml } from './document-html.ts';
@@ -118,10 +119,8 @@ export function statementHtml(statement: Statement, company: string): string {
     </body></html>`;
 }
 
-export async function statementPdf(req: Request): Promise<Response> {
+export const statementPdf = countedPdf(async (req) => {
   try {
-    if (req.method !== 'POST') throw { status: 405, message: 'POST required' };
-    await validateUserAccess(req);
     const body = await documentRequestBody(req) as Record<string, unknown>;
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw { status: 400, message: 'Invalid document request' };
     if (typeof body.customer_id !== 'string' || !uuid.test(body.customer_id)) throw { status: 400, message: 'customer_id must be a UUID' };
@@ -164,4 +163,4 @@ export async function statementPdf(req: Request): Promise<Response> {
       headers: { ...securityHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
     });
   } catch (error) { return createAuthErrorResponse(error, securityHeaders, req); }
-}
+});

@@ -289,8 +289,8 @@ SELECT pg_temp.cc_read('c3', t.label, t.stmt) FROM (VALUES
   ('get_item_wise_stock_list', format('SELECT public.get_item_wise_stock_list(p_customer_id => %L::uuid, p_limit => 2000)', :'north')),
   ('get_stock_aging_report', format('SELECT public.get_stock_aging_report(p_customer_uuid => %L::uuid)', :'north')),
   ('get_customer_grn_activity', format('SELECT public.get_customer_grn_activity(p_customer_uuid => %L::uuid)', :'north')),
-  ('get_customer_dispatch_activity', format('SELECT public.get_customer_dispatch_activity(%L::uuid, NULL, NULL)', :'north')),
-  ('get_customer_activity_detail', format('SELECT public.get_customer_activity_detail(%L::uuid, NULL, NULL)', :'north')),
+  ('get_customer_dispatch_activity', format('SELECT public.get_customer_dispatch_activity(%L::uuid, CURRENT_DATE - 30, CURRENT_DATE)', :'north')),
+  ('get_customer_activity_detail', format('SELECT public.get_customer_activity_detail(%L::uuid, CURRENT_DATE - 30, CURRENT_DATE)', :'north')),
   ('get_customer_statement', format('SELECT public.get_customer_statement(%L::uuid)', :'north'))
 ) t(label, stmt);
 SELECT pg_temp.cc_read('c1', 'get_grn_details', format('SELECT public.get_grn_details(%L::uuid)', :'grn_n1'));

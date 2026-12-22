@@ -492,6 +492,20 @@ if refused=$(plan_of "$ROOT" | seed_psql seed_clash 2>&1); then echo 'A database
 mig_psql -c 'DROP DATABASE seed_clash WITH (FORCE)' >/dev/null
 echo 'The seed loads with its counts; with clashing names the plan refuses at migration 117 and changes nothing.'
 
+# WH-693 (topic "grn_number_clash_notice"): phones that already hold a copy receive the staff's new GRN numbering rule only through the
+# change feed, so applying the migration logs one change of the 'numbering' setting (an upsert), and nothing else.
+clash_migration=$(cd "$ROOT/migrations" && ls -1 *_grn_number_clash_notice.sql)
+before_clash=$(cd "$ROOT/migrations" && ls -1 *.sql | LC_ALL=C sort | awk '/_grn_number_clash_notice\.sql$/ { exit } { last = $0 } END { print last }')
+[[ -n "$clash_migration" && -n "$before_clash" ]] || { echo 'The grn_number_clash_notice migration was not found.' >&2; exit 1; }
+make_probe clash_probe "$before_clash"
+mig_psql -d clash_probe -c 'DELETE FROM warehouse_sync.change_log' >/dev/null
+applied_clash=$(plan_through "$clash_migration" | mig_psql -d clash_probe 2>&1) || { echo "$applied_clash" | tail -n 20 >&2; echo "$clash_migration does not apply." >&2; exit 1; }
+[[ "$applied_clash" == *"Applying: $clash_migration"* ]] || { echo "The probe database did not apply $clash_migration: $applied_clash" >&2; exit 1; }
+clash_log=$(mig_psql -d clash_probe -At -c "SELECT string_agg(concat_ws('|', tbl, row_key, op), ',') FROM warehouse_sync.change_log")
+[[ "$clash_log" == 'settings|numbering|U' ]] || { echo "$clash_migration did not log exactly one upsert of the numbering setting for existing copies: ${clash_log:-nothing}" >&2; exit 1; }
+mig_psql -c 'DROP DATABASE clash_probe WITH (FORCE)' >/dev/null
+echo "$clash_migration sends the numbering setting to the copies that exist."
+
 # WH-550: topic migrations resolve to a single file and rerun idempotently (no error, byte-for-byte identical definitions and grants).
 resolve_one_migration() {
   local matches=("$ROOT"/migrations/*_"$1".sql)
@@ -551,9 +565,9 @@ test_files=(
   "$ROOT/tests/preferred_language.sql" "$ROOT/tests/dispatch_lot_ownership.sql"
   "$ROOT/tests/grn_edit_lines.sql" "$ROOT/tests/grn_qty_invoiced_lock.sql" "$ROOT/tests/invoice_line_rules.sql" "$ROOT/tests/invoice_other_customer_dispatches.sql" "$ROOT/tests/held_photos_after_decision.sql" "$ROOT/tests/dashboard_open_orders_count.sql" "$ROOT/tests/accountant_pack_wider_period_cancellation.sql"
   "$ROOT/tests/direct_write_guard.sql" "$ROOT/tests/image_path_rules.sql"
-  "$ROOT/tests/refresh_reuse.sql" "$ROOT/tests/otp_abuse_limits.sql"
+  "$ROOT/tests/refresh_reuse.sql" "$ROOT/tests/otp_abuse_limits.sql" "$ROOT/tests/otp_unknown_share.sql"
   "$ROOT/tests/admin_guards.sql" "$ROOT/tests/auth_and_access.sql"
-  "$ROOT/tests/role_allowlist.sql" "$ROOT/tests/document_write_consistency.sql"
+  "$ROOT/tests/role_allowlist.sql" "$ROOT/tests/register_photo_count.sql" "$ROOT/tests/document_write_consistency.sql"
   "$ROOT/tests/invoice_number_per_year.sql" "$ROOT/tests/invoice_number_ceiling.sql"
   "$ROOT/tests/zero_charge_reason.sql"
   "$ROOT/tests/item_price_history.sql" "$ROOT/tests/invoice_column_grants.sql"
@@ -585,10 +599,10 @@ test_files=(
   "$ROOT/tests/report_stock_ist_day.sql" "$ROOT/tests/report_dispatch_weight.sql" "$ROOT/tests/report_grn_weight.sql"
   "$ROOT/tests/report_grn_invoices.sql"
   "$ROOT/tests/sessions_sliding.sql" "$ROOT/tests/session_devices_140.sql" "$ROOT/tests/break_glass.sql" "$ROOT/tests/break_glass_workers.sql" "$ROOT/tests/otp_source_limits.sql"
-  "$ROOT/tests/document_numbering.sql" "$ROOT/tests/order_change_log_128.sql" "$ROOT/tests/facility_legal_199.sql" "$ROOT/tests/facility_admin_contact_277.sql"
+  "$ROOT/tests/document_numbering.sql" "$ROOT/tests/order_change_log_128.sql" "$ROOT/tests/order_history_knows_lot.sql" "$ROOT/tests/facility_legal_199.sql" "$ROOT/tests/facility_admin_contact_277.sql"
   "$ROOT/tests/order_effects_128.sql" "$ROOT/tests/empty_orders_128.sql"
   "$ROOT/tests/rate_changes_129.sql"
-  "$ROOT/tests/invoice_checks_129.sql"
+  "$ROOT/tests/invoice_checks_129.sql" "$ROOT/tests/invoice_amounts_are_numbers.sql"
   "$ROOT/tests/rules_130.sql"
   "$ROOT/tests/pending_photos_save.sql"
   "$ROOT/tests/order_history_counts_133.sql"
@@ -620,16 +634,23 @@ test_files=(
   "$ROOT/tests/sensor_hourly_136.sql" "$ROOT/tests/sensor_earliest_reading_from_hourly_54.sql"
   "$ROOT/tests/sensor_record_keeping_185.sql" "$ROOT/tests/sensor_stretches_186.sql" "$ROOT/tests/temperature_report_187.sql"
   "$ROOT/tests/rls_wrapped_137.sql" "$ROOT/tests/customer_rpc_deleted_137.sql" "$ROOT/tests/customer_answers_hide_other_customer_details.sql" "$ROOT/tests/reports_count_dispatches_by_grn_customer.sql" "$ROOT/tests/dispatch_trl_hide_order_columns.sql" "$ROOT/tests/cross_customer_dispatch_order_bookkeeping.sql" "$ROOT/tests/money_marks_for_dispatch_grn_customer.sql" "$ROOT/tests/customer_answers_say_can_open_grn_and_dispatch.sql" "$ROOT/tests/list_clamps_138.sql"
-  "$ROOT/tests/invoice_date_rules_182_184.sql"
+  "$ROOT/tests/invoice_date_rules_182_184.sql" "$ROOT/tests/paid_invoice_keeps_customer.sql"
   "$ROOT/tests/import_past_years_180.sql" "$ROOT/tests/import_other_customer_dispatch_lines.sql" "$ROOT/tests/grn_range_print_186.sql" "$ROOT/tests/dues_and_form_agree_187_188.sql" "$ROOT/tests/dues_subtract_unmatched_578.sql" "$ROOT/tests/item_rate_pick_agreement.sql"
   "$ROOT/tests/dispatch_range_print_189.sql" "$ROOT/tests/invoice_number_taken_190.sql"
   "$ROOT/tests/grn_items_invoice_filter_202.sql" "$ROOT/tests/grn_invoice_state_once_198.sql" "$ROOT/tests/bills_need_gst_details.sql"
   "$ROOT/tests/accountant_pack.sql"
   "$ROOT/tests/offline_number_issued_161.sql" "$ROOT/tests/offline_recorded_time_161.sql"
   "$ROOT/tests/offline_request_id_161.sql" "$ROOT/tests/offline_refusal_codes_161.sql"
+  "$ROOT/tests/grn_number_clash_notice.sql"
   "$ROOT/tests/held_items_hand_over_304.sql" "$ROOT/tests/held_items_reads_decide_304.sql" "$ROOT/tests/held_items_photos_304.sql"
   "$ROOT/tests/grn_missing_photos_385.sql" "$ROOT/tests/import_quiet_log_386.sql" "$ROOT/tests/session_device_name_411.sql" "$ROOT/tests/own_sessions_list_432.sql"
   "$ROOT/tests/orders_list_waiting_440.sql" "$ROOT/tests/dispatch_recent_vehicles_444.sql"
+  "$ROOT/tests/wh740_731_statement_aging_activity.sql" "$ROOT/tests/wh749_invoice_names_and_audit.sql"
+  "$ROOT/tests/wh750_order_once_and_preview.sql" "$ROOT/tests/wh742_delete_grn_dispatch_speed.sql"
+  "$ROOT/tests/wh737_733_751_775_money_stock.sql"
+  "$ROOT/tests/wh745_746_accountant_pack.sql" "$ROOT/tests/wh747_sensor_record_goes_on.sql"
+  "$ROOT/tests/wh748_audit_missing_entries.sql" "$ROOT/tests/wh741_indexes_and_numbering.sql"
+  "$ROOT/tests/wh752_765_766_767_sql.sql" "$ROOT/tests/wh765_l21_item_search.sql"
 )
 for test_sql in "${test_files[@]}"; do
   # WH-205: bills need saved GST details with a GSTIN; every suite starts from a registered store (the suites that test the state set their own).
@@ -822,16 +843,19 @@ op_after=$(op_stamp)
 sleep 1
 op_psql -v company='Test Company' < "$ROOT/scripts/configure-operator.sql" >/dev/null
 [[ "$(op_stamp)" = "$op_after" ]] || { echo 'configure-operator.sql changed the row on a rerun.' >&2; exit 1; }
-# WH-119, scripts/configure-sms-ceiling.sql: the facility-wide SMS ceilings. A given value is stored (and replaces the stored one); a value not
-# given is stored as the default (60 an hour, 300 a day) only when the key is absent AND the database never made a sign-in code; a rerun changes
+# WH-119 / WH-728, scripts/configure-sms-ceiling.sql: the facility-wide SMS ceilings. A given value is stored (and replaces the stored one);
+# a value not given is stored as the default (60 an hour, 300 a day) only for a new facility (no profile, no code ever made, and no daily
+# ceiling stored), where the baseline 300/60 unknown share is also cleared so unknown phones get half of the hourly cap; a rerun changes
 # nothing; a value that is not a whole number in range is refused before anything is written.
 sc_psql() { docker exec -i -e PGPASSWORD=disposable-test-database-only "$container" psql -X -qAt -U supabase_admin -d postgres -v ON_ERROR_STOP=1 "$@"; }
 sc_run() { sc_psql -v sms_hourly="$1" -v sms_daily="$2" < "$ROOT/scripts/configure-sms-ceiling.sql" >/dev/null; }
 sc_values() { sc_psql -c "SELECT COALESCE(max(value) FILTER (WHERE key='otp_global_hourly_cap'),'-') || '/' || COALESCE(max(value) FILTER (WHERE key='otp_daily_provider_attempt_cap'),'-') FROM warehouse_security.auth_config WHERE key IN ('otp_global_hourly_cap','otp_daily_provider_attempt_cap')"; }
+sc_unknown() { sc_psql -c "SELECT COALESCE((SELECT value FROM warehouse_security.auth_config WHERE key='otp_unknown_hourly_cap'),'-')"; }
 sc_expect() { [[ "$(sc_values)" == "$1" ]] || { echo "SMS ceilings: $2 (got $(sc_values), wanted $1)." >&2; exit 1; }; }
-sc_psql -c "DELETE FROM warehouse_security.auth_config WHERE key IN ('otp_global_hourly_cap','otp_daily_provider_attempt_cap'); DELETE FROM public.otp_verifications" >/dev/null
+sc_psql -c "INSERT INTO warehouse_security.auth_config(key,value) VALUES ('otp_global_hourly_cap','300'),('otp_unknown_hourly_cap','60') ON CONFLICT(key) DO UPDATE SET value=excluded.value; DELETE FROM warehouse_security.auth_config WHERE key='otp_daily_provider_attempt_cap'; DELETE FROM public.otp_verifications" >/dev/null
 sc_run '' ''
-sc_expect '60/300' 'a new install (no code ever made) gets the defaults'
+sc_expect '60/300' 'a new install (no profile, no code, no daily cap) replaces the baseline 300 with 60 and sets 300/day'
+[[ "$(sc_unknown)" == '-' ]] || { echo "SMS ceilings: a new install kept the baseline otp_unknown_hourly_cap='60' (got $(sc_unknown))." >&2; exit 1; }
 sc_run '' ''
 sc_expect '60/300' 'a rerun changes nothing'
 sc_run 120 ''
@@ -853,7 +877,13 @@ sc_expect '-/-' 'a facility that has sent codes is not given defaults'
 sc_run 90 ''
 sc_expect '90/-' 'a given value is stored there too, the other stays absent'
 sc_psql -c "DELETE FROM warehouse_security.auth_config WHERE key IN ('otp_global_hourly_cap','otp_daily_provider_attempt_cap'); DELETE FROM public.otp_verifications" >/dev/null
-echo 'SMS ceilings (scripts/configure-sms-ceiling.sql) passed: defaults only for a new install, given values stored, bad values refused, reruns change nothing.'
+# WH-728: a facility that already has a profile (even with no sign-in codes left) is NOT treated as new.
+sc_psql -c "INSERT INTO public.user_profiles(id, auth_user_id, mobile, name, role, active) VALUES ('00000000-0000-4000-8000-000000000728', '00000000-0000-4000-8000-000000000728', '919000000728', 'Existing User', 'staff', true); INSERT INTO warehouse_security.auth_config(key,value) VALUES ('otp_unknown_hourly_cap','60') ON CONFLICT(key) DO UPDATE SET value=excluded.value" >/dev/null
+sc_run '' ''
+sc_expect '-/-' 'a facility with an existing profile and no codes is not given defaults'
+[[ "$(sc_unknown)" == '60' ]] || { echo "SMS ceilings: an existing facility lost otp_unknown_hourly_cap (got $(sc_unknown))." >&2; exit 1; }
+sc_psql -c "DELETE FROM public.user_profiles WHERE id='00000000-0000-4000-8000-000000000728'; DELETE FROM warehouse_security.auth_config WHERE key='otp_unknown_hourly_cap'" >/dev/null
+echo 'SMS ceilings (scripts/configure-sms-ceiling.sql) passed: defaults only for a new install, baseline unknown share cleared, given values stored, bad values refused, reruns change nothing.'
 # TW-BE-003 (migration 92, scripts/configure-auth.sql): the JWT signing secret is not a database setting.
 # Every role reads a database-level setting through current_setting(), so that is checked as anon in a new
 # session. SET ROLE does not apply a role's own settings, so those are read from pg_db_role_setting.

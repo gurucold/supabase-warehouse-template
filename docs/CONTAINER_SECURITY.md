@@ -2,8 +2,9 @@
 
 What is in force today for the images, networks, gateway, logs and database logins of an installation. It states the
 current rules and recipes only; dated history is in [CHANGELOG.md](../CHANGELOG.md). The source and licence inventory is
-in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). No image binaries are published: each operator builds the recipes
-on the installation's host.
+in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). Each release since `v0.7.0-rc.1` publishes the images built from the recipes
+below on `ghcr.io/gurucold/supabase-warehouse-template` (see "Release images"); an installation that does not use them builds the recipes on
+its own host.
 
 ## Images
 
@@ -13,7 +14,7 @@ on the installation's host.
 | `rest` | `postgrest/postgrest:v16.6`, pulled by digest | none; static binary, see "Exceptions" |
 | `storage` | `docker/storage`: `supabase/storage-api` v1.98.5 by digest | Two stages: the locked npm manifest with leaf fixes (`fast-copy` 4.1.2, `glob` 14.0.9, `ip-address` 10.7.4, `minimatch` 11.0.13, `cross-spawn` 7.1.2, `ws` 8.23.2, scoped `overrides`; the publisher's own `@fastify/busboy` 3.2.4) is built on the publisher image, then the patched `/app` is copied onto a clean `node:26.15.1-alpine3.24` (no g++, make or python3; the image is about 550 MB, was 1 GB). That Node has the publisher's major and Alpine and is never older; it is newer when a security fix needs it: `docker/storage/README.md` |
 | `functions` | `docker/edge-runtime`: supabase/edge-runtime v1.79.3 binary on `debian:bookworm-slim` (both by digest) | Full `apt-get upgrade` and a minimum PCRE2 version check |
-| `db` | `docker/postgres`: the official `postgres:18.7-trixie` image (Debian 13), pinned by tag and index digest in the `FROM` line (`scripts/db-image.sh` prints it) | The recipe deletes the base image's `gosu` (a Go binary built with an old toolchain, which Trivy reported) in a layer of its own and copies in `docker/postgres/gosu`, a shell shim over util-linux `setpriv`; the build checks that it drops to `postgres` with the same ids, groups and `HOME`. It also runs `apt-get install --only-upgrade` on Kerberos (`libgssapi-krb5-2`, `libkrb5-3`, `libk5crypto3`, `libkrb5support0`), `zlib1g`, OpenSSL (`libssl3t64`, `openssl`, `openssl-provider-legacy`), `zstd`/`libzstd1`, and the collation-verified `glibc` `2.41-12+deb13u6` security bump (`libc-bin`, `libc-l10n`, `libc6`, `locales`, verified zero `localedata`/`LC_COLLATE` changes in `deb13u5`/`deb13u6`), because Debian fixed them after the base image was built and the scan gate allows no row with a fix; the collation guard pins `2.41-12+deb13u6` right after it. No Go is built or shipped. Operating-system rows with no fix are covered by the ledger entry `db-os-no-fix`. The earlier Supabase database image is no longer used |
+| `db` | `docker/postgres`: the official `postgres:18.7-trixie` image (Debian 13), pinned by tag and index digest in the `FROM` line (`scripts/db-image.sh` prints it) | The recipe deletes the base image's `gosu` (a Go binary built with an old toolchain, which Trivy reported) in a layer of its own and copies in `docker/postgres/gosu`, a shell shim over util-linux `setpriv`; the build checks that it drops to `postgres` with the same ids, groups and `HOME`. It also runs `apt-get install --only-upgrade` on Kerberos (`libgssapi-krb5-2`, `libkrb5-3`, `libk5crypto3`, `libkrb5support0`), `zlib1g`, OpenSSL (`libssl3t64`, `openssl`, `openssl-provider-legacy`), `zstd`/`libzstd1`, shadow (`login.defs`, `passwd`, CVE-2026-150246), and the collation-verified `glibc` `2.41-12+deb13u6` security bump (`libc-bin`, `libc-l10n`, `libc6`, `locales`, verified zero `localedata`/`LC_COLLATE` changes in `deb13u5`/`deb13u6`), because Debian fixed them after the base image was built and the scan gate allows no row with a fix; the collation guard pins `2.41-12+deb13u6` right after it. No Go is built or shipped. Operating-system rows with no fix are covered by the ledger entry `db-os-no-fix`. The earlier Supabase database image is no longer used |
 | `pdf-renderer` | `docker/pdf-renderer`: Node 24 (by digest), chrome-headless-shell from Chrome for Testing, puppeteer-core | Debian `apt-get upgrade` in the runtime stage, plus our own code; see "PDF renderer" |
 | `supavisor` (profile `pooler`) | `docker/supavisor`: 2.10.1 by digest | Debian package upgrade |
 | `cups` (profile `printing`) | `docker/cups`: `ubuntu:22.04` by digest | Ubuntu package upgrade |
@@ -65,7 +66,12 @@ refuse a wrong identity there). `build-images.sh --from-release` and the upgrade
   binary, installed only when its SHA-256 equals the value pinned in the script). An upgrade on a host that has none yet **refuses** at the pre-pull with the
   command that installs it, or the check is skipped on purpose: `bash upgrade.sh --unsigned ...`, or `WAREHOUSE_UNSIGNED=yes bash upgrade.sh ...` (the only form an `upgrade.sh` from
   before the option accepts, as on v0.7.0 or v0.8.0-rc.1: the variable reaches the release's pre-pull through the environment). Either way it is warned on standard error and written to
-  `config/upgrades.log`. Nothing is ever pulled unchecked without that flag.
+  `config/upgrades.log`. Nothing is ever pulled unchecked without that flag;
+- **an offline bundle** (`--from-bundle`): the online check is left out only for an image that the bundle's own signature covers (`scripts/offline-bundle.sh covers`): `SHA256SUMS`
+  is signed by a key of `.github/allowed_signers`, the bundle's two lists are the ones it names, and they name the image by digest. In an upgrade the keys are those of the installed
+  checkout, never those of the release in the bundle. A bundle that was opened with only a warning (a checkout that lists no key) covers nothing, and neither `--unsigned` nor a release tree without
+  `docker/images-signed` (that tree came with the bundle) changes that. The digest and the commit label
+  are checked as always, and an image that is not covered is neither downloaded nor built: the command stops.
 
 A local build is the documented fallback and carries no signature. The release depends on one maintainer account (the workflow runs from this
 repository's tags); a second holder of the release rights is the owner's decision, not part of this mechanism.
@@ -186,7 +192,8 @@ client address and has no hourly window**. Since the gateway became nginx (2026-
 `limit_req_zone ... rate=30r/s` with `limit_req ... burst=1800 nodelay` (`docker/nginx/api-http.conf`, `api-locations.conf`).
 
 - **Whose budget it is.** The gateway limits by `CF-Connecting-IP`, and every phone on the facility network has the same
-  public address, so the number is the budget of the whole facility, not of one phone.
+  public address, so the number is the budget of the whole facility, not of one phone. Of an IPv6 address the first 64 bits count
+  (`$limit_address` in `docker/nginx/api-http.conf`): every phone on such a line has an address of its own, and together they are one line.
 - **The limit.** A leaky bucket that holds a burst of 1800 requests and empties at 30 a second: 1800 a minute on average, which
   is 18 requests a minute for each of 100 phones working in the same minute. Up to 1800 requests may arrive at once; the next
   one is refused (HTTP 429) until the bucket has drained, which it does at 30 a second, so a refused request can be sent again
@@ -255,7 +262,10 @@ code per person), and what the server sends back is encrypted under a key derive
 private address on the warehouse network. The app uses it only after a transport failure of the public https address, and returns to
 the public address when that works again. No other cleartext is allowed: the app still refuses an `http` address anywhere else.
 
-**What runs.** The optional Compose service `gateway-lan` (profile `lan`, switched by `bash scripts/lan.sh on|off`, off by default).
+**What runs.** The optional Compose service `gateway-lan` (profile `lan`, switched by `bash scripts/lan.sh on|off`).
+It is **on by default**: setup and every upgrade turn it on on a Linux server unless the operator turned it off with
+`bash scripts/lan.sh off`, which is remembered; they leave it off on Windows (WSL2) and on a machine that shows itself as a rented cloud
+or VPS host. The checker moves it to the host's new private address when the router changes it.
 It is **the gateway's own image**, not a second build: the image holds the public server in `/etc/nginx/templates` and the LAN server
 (`docker/nginx/lan/gateway-lan.conf.template`) with a copy of the http-level template in `/etc/nginx/templates-lan`, and the
 service tells the image's entrypoint to render that directory (`NGINX_ENVSUBST_TEMPLATE_DIR`). So an upgrade that rebuilds the
@@ -297,7 +307,16 @@ the LAN path". Three parts:
   /functions/v1/operator-otp/break-glass`, and for a local-only facility (WH-146) `POST /functions/v1/pairing-redeem` (its answer has
   its own proof and encryption; the function limits tries per address) and the download page `GET /app` and `GET /app/warehouse.apk`
   (no credential passed on). Request ids are kept in memory: after a restart of the signer a request stamped before the
-  restart is refused. Bodies are held in memory to be hashed (192 MB at most at once, then 503), so the container has 512 MB.
+  restart is refused. So that this holds when the host's clock was set back before the restart, the signer keeps a replay
+  mark in the `lan-signer-state` volume: the latest request time it accepted, written to the disk before the request is passed on (and
+  the clock's time at every health check). It starts its clock at the host's time or a second after the mark, whichever is later, so
+  the clock never goes back across a restart and every request accepted before it is refused; phones follow the signer's clock (every
+  signed answer carries it), so none is locked out. The trade-off: after the host's clock is corrected back, the signer's clock stays
+  ahead of it by that much until the host's clock passes the mark (phones are not affected). A mark that cannot be written refuses the
+  request (503 `lan_state`) and fails the health check; a stored mark that cannot be read stops the signer. What is left: a new or
+  removed volume, or a restore to another host, starts with no mark, so for the first start only a request captured in the last
+  10 minutes before it and stamped after the host's clock at that start could be sent again. To bring the signer back to a host clock
+  that was set far ahead by mistake: `lan.sh off`, `docker volume rm <project>_lan-signer-state`, `lan.sh on auto`. Bodies are held in memory to be hashed (192 MB at most at once, then 503), so the container has 512 MB.
   Its health check (`/__health`, from inside the container only) fails when it cannot read keys, for example with the old service key
   after a rotation; `rotate-keys.sh` and `lan.sh` recreate it with `gateway-lan`. Nothing it logs holds a key, a signature, a token, a
   body or a query string.
@@ -364,7 +383,8 @@ and fail on the gateway's 401. **The app must not end its session on a 401 that 
 fault dangerous (see the note under "Gateway limits and routes").
 
 **The exposure the owner accepted** (decisions of 2026-10-26 and 2026-11-07; stated in full here). The fallback is plain http with
-signatures, not encryption.
+signatures, not encryption. Because it is on by default, a facility carries this exposure without having asked for it;
+`bash scripts/lan.sh off` ends it, and setup and upgrades then leave it off.
 
 *Closed by signing (WH-133):*
 
@@ -486,6 +506,25 @@ issue change, green run); the next week asks again. **Nothing else is neutral.**
 alone, so the age check cannot stop for good without a red run. A run whose script crashes (exit 1 with no FAIL line) fails too
 and never closes the issue as clean.
 
+## Main programs
+
+Trivy lists the packages of an image but none of the five programs that do the real work: Node.js (`docker/storage`,
+`docker/pdf-renderer`), Python (`docker/sensor-bridge`), Deno (inside the edge runtime), chrome-headless-shell and PostgREST. The hole of
+WH-708 (Node.js 26.13.1) was in no check. `node scripts/check-program-versions.mjs`, meant to run once a day, reads the version of each
+from its pin and compares it with the published security repairs (nodejs.org, osv.dev, the GitHub advisories of PostgREST, the Stable
+releases of Chrome). It needs no Docker and no built image.
+
+- **Exit 1**: a newer security repair exists in the program's line (Node.js 26, Python 3.15, Deno 2.1, PostgREST 16; for Chrome: more than
+  14 days behind Stable). The `FAIL` line names program, image, version and repair.
+- **Exit 2**: nothing failed, but something could not be checked (`NOT CHECKED`): a list that did not answer, a new recipe that is not in
+  the script's list, a wrong exceptions file. It never means "good". To notice a list that has changed its form, each run first asks it
+  for a version with a known hole (Node.js 26.13.1, Python 3.15.0, Deno 2.1.4).
+- **Exit 0**: all checked, nothing newer. A `WARN` line changes no exit code: it says how many holes are repaired only in a newer line.
+
+The owner can accept a repair for at most 90 days in [`docker/program-exceptions.json`](../docker/program-exceptions.json). An entry has
+`id`, `program` (`node`, `python`, `deno`, `chrome`, `postgrest`), `image` (as the line prints it), `version` (ours), `repairedIn` (the newest
+repair looked at; a later one fails again; for Chrome also `any`), `owner`, `reason`, `reviewed` and `expires`.
+
 ## Exception ledger and the image scan
 
 Owner decisions: D3, the repository owner `abhiguru` is the named owner of every exception, each for at most 90 days;
@@ -531,8 +570,8 @@ Remove the throwaway project's `<project>-*` images afterwards.
 workflow, the ledger above; a row no valid entry covers, an expired entry or a failed scan fails the job) and only then logs in to the
 registry and pushes the images it just scanned, as `ghcr.io/gurucold/supabase-warehouse-template/<service>:<tag>`
 (`scripts/publish-images.sh`; the services that are pulled, such as `rest`, are not republished). Each image carries the labels
-`org.opencontainers.image.revision` (the commit) and `org.opencontainers.image.version` (the tag), added to the scanned image without
-changing its layers (the script checks that). A final release on the commit of its newest release candidate builds and scans nothing: it
+`org.opencontainers.image.revision` (the commit), `.version` (the tag), `.source`, `.documentation` and `.licenses` (this repository, its
+notices at the tag, and the licences in the image), added to the scanned image without changing its layers (the script checks that). A final release on the commit of its newest release candidate builds and scans nothing: it
 re-tags the candidate's images by digest, so the bytes released are the bytes that were scanned and rehearsed for the candidate
 ([RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md#image-publication)). `release-images.json`, attached to the GitHub Release, lists each image by
 digest next to the fingerprint of its recipe. A facility at that tag pulls an image by that digest when its checkout's recipe has that
@@ -580,6 +619,30 @@ and bumped by Dependabot within major 18 (a new major needs a planned dump and r
 [Major PostgreSQL upgrade](OPERATOR_INSTALL.md#major-postgresql-upgrade)). The data directory is set explicitly (`PGDATA=/var/lib/postgresql/data`, the mount of the `db` service): the official 18 image defaults elsewhere. The cluster uses the `en_US.UTF-8` collation of the image's
 glibc, so a base-image bump that changes glibc or its locale data can change index order. Check the base image's changes
 before moving the digest, and plan a reindex if the collation changed.
+
+### Licences of the published images
+
+A published image hands on other people's software, so its licences are part of the scan. `scripts/scan-images.sh` ends with
+`node scripts/image-licences.mjs check`, which reads every built image (in a throwaway container without a network) and compares it with
+the reviewed list, `docker/image-licences.json`. The release stops, before anything is pushed, when an image has no entry, when it holds a
+licence that is not on its list, a package outside the operating system whose licence asks for its source and that the list does not name,
+a package without a readable licence or without its text, or a program that no package manager installed and nobody listed.
+
+What to do then:
+
+1. Read the new licence and what it asks for. If the image may not be published with it, take the package out.
+2. Add what it asks for. A text the package does not bring goes into `licences/` of the recipe and is named in `textsOf` of the image's entry; the
+   place of its source goes into `licences/NOTICE.txt`; a program that no package manager installed goes into `parts`.
+3. Build again, then `WAREHOUSE_STATE_DIR=<the throwaway state> node scripts/image-licences.mjs renew`. It writes the list and the tables
+   in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md#published-images) with the day's date and prints what is new. Commit both.
+   When an image could not be read or something failed, it says what, writes neither file and does not end with 0.
+
+With a new version of these, one more step, which `node scripts/image-licences.mjs recipes` (no Docker) asks for:
+
+- **python-kasa:** put its source archive (`python_kasa-<version>.tar.gz`, the sdist on PyPI) into `docker/sensor-bridge/licences/source/`
+  in place of the old one, its checksum into `SHA256SUMS`, its name into `licences/NOTICE.txt`, and keep its hash in `requirements.txt`.
+- **The edge runtime or Supavisor:** `node scripts/gather-licence-texts.mjs functions` or `supavisor` (needs the internet) gathers the licences of
+  the packages linked into the program anew; the publisher's image does not name them.
 
 ### Exceptions in detail
 
@@ -698,6 +761,30 @@ golden-PDF job on every change.
 the daily chain (`watch.mjs`, `watch-daily.sh`, `retention.sh apply`, `run_database_retention`); see "Retention" in
 [OPERATOR_INSTALL.md](OPERATOR_INSTALL.md#retention).
 
+Since migration 305 the log also holds: a login's customers (`users_customers_new`: given, taken away, gone with the login), the rates of one
+GRN (`grn_rates`: new, changed, removed) and deleted photos (`grn_images`, `dispatch_images`: file name and document, not the picture).
+
+Since migration 307 one save of an invoice writes one entry for each document and line it made or changed, with the final amounts (before, one
+for each step of the save). An edit stores its lines anew: a changed line is an `UPDATE` of `invoice_trl` whose `old_data` and `new_data` have
+the same `invoice_id` and `disp_trl_id` and different ids; a line that stayed as it was has no entry.
+
+Since migration 308 an entry `held_items` with the action `RATES_DROPPED` says that a held GRN was accepted without rates that staff had put
+into it: `old_data` has the item, its recorder (a profile id) and the rates, `new_data` the GRN, `user_id` the manager who accepted. The app never
+sends such rates, so somebody made that request by hand.
+
+Since migration 309 an `UPDATE` of `orders` is logged only when more than `updated_at` and `updated_by` changed. Who added, changed or removed
+an order line, and what a dispatch took from it, is in `order_revisions`.
+
+**Who did it.** `user_id` is the sign-in id (`user_profiles.auth_user_id`), NULL for the server's own work. Entries of `facility_gst`,
+`facility_legal`, `accountant_export` and of `items` with the action `GST_TREATMENT` written before migration 305 hold the profile id
+(`user_profiles.id`) instead. This finds the name for both kinds (run it on the server; a deleted login shows as "Deleted User"):
+
+```sql
+SELECT a.created_at, a.table_name, a.action, p.name, a.old_data, a.new_data
+  FROM public.audit_log a LEFT JOIN public.user_profiles p ON p.auth_user_id = a.user_id OR p.id = a.user_id
+ WHERE a.table_name = 'facility_gst' ORDER BY a.created_at DESC LIMIT 20;
+```
+
 ## Sensor bridge
 
 The optional `sensor-bridge` service (profile `sensors`, [SENSORS.md](SENSORS.md)) is the one container that talks to
@@ -727,8 +814,11 @@ The functions load nothing from the network when a worker starts.
 - **One vendored file.** `functions/vendor/jose.mjs` (jose 6.2.18) is one self-contained module; the functions import it by
   relative path. `functions/vendor/LICENSES.txt` holds the licence of every package it may contain.
   `functions/_shared/supabase-rest.ts` makes the few REST, RPC and Storage calls the functions need with plain `fetch`, and
-  adds a 60 s timeout to each call (the worker's own wall-clock limit is 60 s, `functions/main/index.ts`). There is no
+  adds a 60 s timeout to each call (the worker's own wall-clock limit is 60 s, `functions/main/index.ts`; more only for those in `functions/main/worker-limits.ts`). There is no
   import map and no standard-library import: the functions call the runtime's own `Deno.serve`.
+- **The Anthropic SDK.** `functions/vendor/anthropic.mjs` (`@anthropic-ai/sdk` 1.22.0) is built the same way and loaded only by
+  `read-grn-page`. It holds the SDK's base client, its Messages resource and its error classes, and imports nothing. The words
+  `import('node:buffer')` in it are part of an error message.
 - **How it is built.** `scripts/vendor-edge-modules.sh` installs the exact packages of
   `scripts/edge-vendor/package-lock.json` (integrity-hashed, without install scripts) into a temporary directory and
   bundles them with esbuild. Two runs give byte-identical files. `functions/vendor/SHA256SUMS` records them, and
@@ -736,7 +826,7 @@ The functions load nothing from the network when a worker starts.
   function imports anything that is not a file of this repository, or when a version in the manifest is not exact.
 - **To change a version:** edit `scripts/edge-vendor/package.json`, run `npm install --package-lock-only --ignore-scripts` in
   that directory, run the script, then start the stack and call `get-public-config`, `operator-otp`, `get-config` and one
-  PDF function before committing. The root `package.json` pins the same jose for the unit tests. Dependabot proposes jose updates like any other (the root `package.json` and `scripts/edge-vendor/package.json` must move together: `tests/edge-imports.test.mjs`); jose 6 is in use since 6.2.12, with no change to the functions' calls (`jwtVerify`, `createLocalJWKSet`, `decodeProtectedHeader`).
+  PDF function before committing (for the Anthropic SDK: `read-grn-page` against a stand-in for the API). The root `package.json` pins the same jose for the unit tests. Dependabot proposes jose updates like any other (the root `package.json` and `scripts/edge-vendor/package.json` must move together: `tests/edge-imports.test.mjs`); jose 6 is in use since 6.2.12, with no change to the functions' calls (`jwtVerify`, `createLocalJWKSet`, `decodeProtectedHeader`).
 - **The image.** `docker/edge-runtime/Dockerfile` is multi-stage: it copies only `/usr/local/bin/edge-runtime` from the
   upstream image (which also holds a 277 MB symbols file and an unused 50 MB ONNX runtime that the binary does not link)
   onto `debian:bookworm-slim` (the same Debian release as upstream, pinned by digest), adds `ca-certificates` and `tzdata`,

@@ -28,6 +28,6 @@ test('every header field the PDF function uses for an invoice is in that list', 
 test('the PDF function takes its header columns from the list and never selects * itself', () => {
   assert.match(source, /reader\.from\(table\)\.select\(headerColumns\(kind\)\)/);
   assert.doesNotMatch(source, /\.select\(\s*['"`]\*['"`]/);
-  assert.equal(headerColumns('grn'), '*');
-  assert.equal(headerColumns('dispatch'), '*');
+  assert.equal(headerColumns('grn'), 'id,customer_name,date');
+  assert.equal(headerColumns('dispatch'), 'id,customer_name,disp_date');
 });

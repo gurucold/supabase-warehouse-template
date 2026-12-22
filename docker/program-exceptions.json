@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "exceptions": [
+    {
+      "id": "edge-runtime-deno-2.1.4",
+      "program": "deno",
+      "image": "docker/edge-runtime/Dockerfile",
+      "version": "2.1.4",
+      "repairedIn": "2.1.13",
+      "owner": "abhiguru",
+      "reason": "The 19 published advisories for Deno 2.1.4 (osv.dev and GitHub, 2026-12-23) were each compared with our function code and none is reachable: no Deno permission is used as a wall, no child process, no WebSocket client, no node:crypto and no node:tls or node:https connection; the newest edge runtime (v1.83.0) still holds Deno 2.1.4.",
+      "reviewed": "2026-12-23",
+      "expires": "2027-03-23"
+    }
+  ]
+}

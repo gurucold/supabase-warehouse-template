@@ -100,8 +100,8 @@ test('on: writes the marker (private) and recreates the gateway with the word; t
     assert.equal(readFileSync(f.marker, 'utf8'), 'upgrading\n');
     assert.equal(statSync(f.marker).mode & 0o777, 0o600);
     assert.deepEqual(readdirNames(join(f.state, 'config')).filter(name => name.startsWith('.maintenance')), [], 'no temporary file is left');
-    // The gateway is recreated (not just restarted), and the command that does it already sees the word: compose.sh read the marker.
-    assert.deepEqual(f.composeCalls().filter(call => call.endsWith(' gateway')), [`upgrading|ps -q gateway`, `upgrading|${UP} 120 gateway`]);
+    // First probes Docker with `ps -aq gateway` before writing the marker (WH-757), then recreates the gateway with the marker set.
+    assert.deepEqual(f.composeCalls().filter(call => call.endsWith(' gateway')), [`unset|ps -aq gateway`, `upgrading|ps -q gateway`, `upgrading|${UP} 120 gateway`]);
     // gateway-lan does not run: it is only asked about; nothing else is started, stopped or recreated.
     assert.deepEqual(f.composeCalls().filter(call => /\|(--profile lan )?(up|stop|restart|rm|down|kill) /.test(call)), [`upgrading|${UP} 120 gateway`]);
     assert.match(r.stdout, /Maintenance mode is on: the API answers 503 "upgrading" \(marker .*\/config\/maintenance\)\. Turn it off with: bash scripts\/maintenance\.sh off/);

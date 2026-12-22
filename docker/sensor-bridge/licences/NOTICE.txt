@@ -1,0 +1,34 @@
+The sensor-bridge image of supabase-warehouse-template: what is in it, under which licence, and where its source is
+
+THIS IMAGE
+  Made by https://github.com/gurucold/supabase-warehouse-template
+  from the folder docker/sensor-bridge. A published image names the commit and the release it was made from in its labels
+  org.opencontainers.image.revision and org.opencontainers.image.version:
+      docker image inspect --format '{{json .Config.Labels}}' IMAGE
+  The recipe, and all source of this project that is in the image, at that commit:
+      https://github.com/gurucold/supabase-warehouse-template/tree/COMMIT/docker/sensor-bridge
+  The page of each release has the whole repository as "Source code" as well. This project's own code is under the MIT licence except the sensor bridge.
+  The licences of everything in the image, package by package: docker/image-licences.json there.
+
+THE BRIDGE (/app)
+  GNU General Public License, version 3 or later: /app/LICENSE. Its complete source is what runs: /app/sensor_bridge, with its tests in
+  /app/tests; the recipe of the image is in the folder above.
+
+PYTHON-KASA (/usr/local/lib/python3.15/site-packages/kasa)
+  GNU General Public License, version 3 or later: the same text. Not changed. Its complete source is in this image, in
+      /usr/share/licenses/warehouse/source/python_kasa-0.12.0.tar.gz
+  It is the archive its makers published on https://pypi.org/project/python-kasa/, unchanged, with its checksum beside it. The same file is
+  in the repository, in the folder docker/sensor-bridge/licences/source, so it stays there when the makers take theirs away.
+
+THE OTHER PYTHON PACKAGES
+  Each has its licence in its folder NAME-VERSION.dist-info in /usr/local/lib/python3.15/site-packages.
+  Their source: https://pypi.org/project/NAME/VERSION/#files
+
+PYTHON
+  /usr/local/lib/python3.15/LICENSE.txt. Source: https://www.python.org/downloads/source/, at the version `python --version` prints.
+
+THE DEBIAN PACKAGES
+  Licence and copyright of each: /usr/share/doc/PACKAGE/copyright, with the full texts in /usr/share/common-licenses.
+  Their list, with the source package and version of each:
+      dpkg-query -W -f '${Package} ${Version} ${source:Package} ${source:Version}\n'
+  Their complete source, in every version Debian has published: https://snapshot.debian.org/package/SOURCE-PACKAGE/SOURCE-VERSION/

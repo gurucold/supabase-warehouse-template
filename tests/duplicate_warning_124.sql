@@ -256,10 +256,10 @@ SELECT pg_temp.dw_assert((SELECT count(*)=4 FROM public.goodsreceived g WHERE g.
   'G5 fixture: A holds four GRNs of the set');
 -- One save_grn (PostgREST must not see two), with the new trailing parameter, owned and granted as before.
 SELECT pg_temp.dw_assert((SELECT count(*)=1 FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname='save_grn'),'G5 exactly one public.save_grn');
-SELECT pg_temp.dw_assert((SELECT pg_get_function_arguments(oid) LIKE '%p_rates jsonb DEFAULT NULL::jsonb, p_warn_duplicate boolean DEFAULT false, p_issue_number boolean DEFAULT false, p_recorded_at timestamp with time zone DEFAULT NULL::timestamp with time zone'
+SELECT pg_temp.dw_assert((SELECT pg_get_function_arguments(oid) LIKE '%p_rates jsonb DEFAULT NULL::jsonb, p_warn_duplicate boolean DEFAULT false, p_issue_number boolean DEFAULT false, p_recorded_at timestamp with time zone DEFAULT NULL::timestamp with time zone, p_keeps_draft boolean DEFAULT false, p_device_name text DEFAULT NULL::text, p_replaces_request_key text DEFAULT NULL::text'
   AND pg_get_function_arguments(oid) NOT LIKE '%p_warn_duplicate%p_warn_duplicate%' FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname='save_grn'),
-  'G5 p_warn_duplicate boolean DEFAULT false follows p_rates, then WH-161 p_issue_number and p_recorded_at close the list (20 arguments)');
-SELECT pg_temp.dw_assert((SELECT pg_get_function_identity_arguments(oid) LIKE 'p_gr_no character varying, p_date timestamp with time zone, p_customer_id uuid, p_customer_name character varying, p_sender_id uuid, p_sender_name character varying, p_supervisor_id uuid, p_supervisor_name character varying, p_registration character varying, p_note character varying, p_leon boolean, p_pricing_mode character varying, p_items jsonb, p_images jsonb, p_idempotency_key text, p_duration_mode character varying, p_rates jsonb, p_warn_duplicate boolean, p_issue_number boolean, p_recorded_at timestamp with time zone'
+  'G5 p_warn_duplicate boolean DEFAULT false follows p_rates, then WH-161 p_issue_number and p_recorded_at, then WH-693 p_keeps_draft, p_device_name and p_replaces_request_key close the list (23 arguments)');
+SELECT pg_temp.dw_assert((SELECT pg_get_function_identity_arguments(oid) LIKE 'p_gr_no character varying, p_date timestamp with time zone, p_customer_id uuid, p_customer_name character varying, p_sender_id uuid, p_sender_name character varying, p_supervisor_id uuid, p_supervisor_name character varying, p_registration character varying, p_note character varying, p_leon boolean, p_pricing_mode character varying, p_items jsonb, p_images jsonb, p_idempotency_key text, p_duration_mode character varying, p_rates jsonb, p_warn_duplicate boolean, p_issue_number boolean, p_recorded_at timestamp with time zone, p_keeps_draft boolean, p_device_name text, p_replaces_request_key text'
     FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname='save_grn'),'G5 every argument of save_grn keeps its name and position (fas-sync calls them by name)');
 SELECT pg_temp.dw_assert((SELECT prosecdef AND pg_get_userbyid(proowner)='supabase_admin'
     AND proconfig @> ARRAY['search_path=pg_catalog, public, extensions, utils, pg_temp','jit=off'] FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname='save_grn'),
@@ -383,9 +383,18 @@ SELECT pg_temp.dw_assert(:'e3'::jsonb->>'success'='true','G7 a soft-deleted GRN 
 SELECT pg_temp.dw_save(:'admin_claims'::jsonb,'DUPE4',:'ce'::uuid,'Dup Customer E','2026-04-01T12:00:00Z',jsonb_build_array(pg_temp.dw_line(:'potatoes','Dup Potatoes','Bag',10,50))) AS e4 \gset
 SELECT pg_temp.dw_assert(:'e4'::jsonb->>'existing_number'='DUPE3','G7 the live GRN warns, not the soft-deleted one: '||:'e4');
 
--- G8. A creator without a name gives null. Customer G: staff saves DUPG1, then the staff profile loses both names.
+-- G8. A creator without a name gives null. Customer G: staff saves DUPG1, then the staff profile loses both names (legacy pre-315 fixture;
+-- WH-764 migration 315's check_changed_name trigger refuses empty/null name changes on live updates).
 SELECT pg_temp.dw_save(:'staff_claims'::jsonb,'DUPG1',:'cg'::uuid,'Dup Customer G','2026-04-01T12:00:00Z',jsonb_build_array(pg_temp.dw_line(:'potatoes','Dup Potatoes','Bag',10,50))) AS g1 \gset
+SELECT set_config('test.g8_staff', :'staff_profile', true);
+DO $$ BEGIN
+  UPDATE public.user_profiles SET name=NULL, display_name=NULL WHERE id=current_setting('test.g8_staff')::uuid;
+  RAISE EXCEPTION 'check_changed_name did not refuse clearing name and display_name';
+EXCEPTION WHEN SQLSTATE '22023' THEN NULL;
+END $$;
+SET LOCAL session_replication_role = replica;
 UPDATE public.user_profiles SET name=NULL, display_name=NULL WHERE id=:'staff_profile'::uuid;
+SET LOCAL session_replication_role = origin;
 SELECT pg_temp.dw_save(:'admin_claims'::jsonb,'DUPG2',:'cg'::uuid,'Dup Customer G','2026-04-01T12:00:00Z',jsonb_build_array(pg_temp.dw_line(:'potatoes','Dup Potatoes','Bag',10,50))) AS g2n \gset
 SELECT pg_temp.dw_assert(:'g2n'::jsonb->>'reason'='POSSIBLE_DUPLICATE' AND :'g2n'::jsonb ? 'existing_created_by' AND jsonb_typeof(:'g2n'::jsonb->'existing_created_by')='null',
   'G8 a creator without a name gives existing_created_by null: '||:'g2n');

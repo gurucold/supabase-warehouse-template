@@ -17,6 +17,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 compose() { bash "$ROOT/scripts/compose.sh" "$@"; }
 # shellcheck source=scripts/operator-lock.sh
 . "$ROOT/scripts/operator-lock.sh"
+# shellcheck source=scripts/shown-text.sh
+. "$ROOT/scripts/shown-text.sh"
 usage() {
   echo 'Usage: bash scripts/break-glass-admin.sh [--to-stdout] <the 10-digit mobile number of an active administrator, supervisor or staff member>' >&2
   echo 'Prints a one-time sign-in code for that worker, valid for 10 minutes. Use it only when the association sign-in and the SMS code cannot be used.' >&2
@@ -39,8 +41,8 @@ operator_lock "$state"
 errors="$(mktemp)"
 trap 'rm -f "$errors"' EXIT
 # The phone number goes in as a psql variable, quoted by psql; the code is read from the one result line and is written nowhere else.
-if ! line="$(compose exec -T db psql -X -qAt -v ON_ERROR_STOP=1 -v "phone=$digits" -U supabase_admin -d postgres 2>"$errors" <<'SQL'
-SELECT r->>'code' || E'\t' || regexp_replace(r->>'name', E'[\t\r\n]+', ' ', 'g') || E'\t' || (r->>'role')
+if ! line="$(compose exec -T db psql -X -qAt -v ON_ERROR_STOP=1 -v "phone=$digits" -v "hidden=$HIDDEN_SIGNS" -U supabase_admin -d postgres 2>"$errors" <<'SQL'
+SELECT r->>'code' || E'\t' || COALESCE(NULLIF(btrim(regexp_replace(r->>'name', :'hidden', ' ', 'g')), ''), '(no name)') || E'\t' || (r->>'role')
 FROM (SELECT warehouse_security.break_glass_code(:'phone') AS r) q;
 SQL
 )"; then

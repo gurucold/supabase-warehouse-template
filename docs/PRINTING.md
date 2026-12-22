@@ -27,7 +27,10 @@ Each print answer that is not a success carries a `code`:
 | 503 | `PRINTING_OFF` | The capability is off. |
 | 403 | `PRINT_FORBIDDEN` | The role may not print. |
 | 502 | `PRINTER_FAILED` | Nothing was printed: CUPS or the bridge could not be reached, refused, or failed. |
+| 502 | `PRINTER_FAILED` | Also when the print could not be recorded in `print_jobs`: it is not sent then. |
 | 400 | `INVALID_REQUEST_ID` | `request_id` is not a uuid. |
+| 400 | `INVALID_RANGE` | The start or end number is not a text of 1 to 40 characters without control characters. |
+| 409 | `REQUEST_ID_REUSED` | The `request_id` belongs to another print of this person (another kind or range); nothing is printed. |
 | 409 | `INVALID_STATUS`, `CANNOT_CANCEL` | `cancel-print-job` only: the job is finished, or cannot be stopped from here. |
 | 502 | `CANCEL_FAILED` | `cancel-print-job` only: CUPS could not be reached. |
 | 502 | `PRINT_UNCONFIRMED` | No confirmation arrived in time (`"unconfirmed": true`); the paper may or may not come out. Check the printer before printing again; the job is never resubmitted automatically. |
@@ -152,14 +155,17 @@ The app sends a `request_id` (uuid) with each print action and reuses it only fo
 the function looks for a `print_jobs` row of the same user and id: found, it answers `200 {"duplicate": true}` and prints nothing;
 not found, it inserts a `queued` row before sending, so two requests at once cannot both print (the unique index on
 `(user_id, request_id)` stops the second). After the send the row becomes `printing`, `unknown` or `failed`. A request whose send
-failed (nothing reached the printer) can be sent again with the same id. Without a `request_id`, or before migration 151, the
-row is written after the send, as before.
+failed (nothing reached the printer) can be sent again with the same id, for the same kind and range. Without a `request_id` (an older
+app) the `queued` row is written before the send too, but a repeat cannot be told and prints again. When the row cannot be written,
+nothing is printed. Before migration 151 a request with an id is recorded after the send, as before.
 
 ## Cancel and stuck jobs
 
 - `cancel-print-job` stops a job for real: IPP Cancel-Job on the CUPS queue first, and the row becomes `cancelled` only when CUPS
-  cancelled it. Only a `queued` or `printing` job that has a CUPS job id can be cancelled. A bridge job (it is synchronous and has no
-  id), an `unknown` job, or a `queued` row without an id answers `409 CANNOT_CANCEL`: the paper may already be printing.
+  cancelled it. A `queued`, `printing` or `unknown` job that has a CUPS job id can be cancelled: a job of a printer that is off or has
+  no paper becomes `unknown` after about 40 seconds, while CUPS keeps it and prints it later. When CUPS has already finished the job it
+  refuses, the answer is `409 CANNOT_CANCEL` and the row keeps its state. So does a bridge job (it is synchronous and has no id) and a
+  row without an id: the paper may already be printing.
 - `sweep-print-jobs` (service-role key only; the 5-minute checker `scripts/watch.mjs` calls it) records a job still `queued` or
   `printing` more than 5 minutes after it was created as `unknown`, never `completed`, because nobody saw it finish.
 
@@ -183,18 +189,27 @@ row is written after the send, as before.
   the next page repeats its header there, marked `contd.` (`functions/_shared/invoice-print-layout.ts`).
 - **Server line amounts.** Each invoice line's storage amount is the one `get_invoice_range_for_print` returns (`storage_amount`,
   `pricing_mode`, `labour_amount`); the print never computes an amount (`functions/_shared/invoice-print-amounts.ts`).
+- **Discount and paise on the invoice.** An invoice with a discount or surcharge prints it on its last page above the total; without one the
+  bytes are the same as before. The amount in words comes from `get_invoice_range_for_print` with its paise, at 10, 12 or 17 characters per
+  inch by its length (`functions/_shared/invoice-print-fit.ts`). The GRN and dispatch forms print quantities only, no amounts.
 - **Validated IPP replies.** On the CUPS path a print is submitted only when the reply has a successful status and a positive
   integer job id; otherwise the job is `unknown` and the caller gets 502 `PRINT_UNCONFIRMED`
   (`functions/_shared/ipp-validate.ts`).
 - **`unknown` outcomes.** The status monitor records completed, cancelled or failed only from a final state CUPS reports; a job CUPS
   no longer lists, or one still running after 35 s, is `unknown`. The submission is given up after 8 s
   (`functions/_shared/print-monitor-rule.ts`).
+- **No names in the log.** A print function logs the kind, the role, the number of papers and the request number; never a person's name or
+  a number as it was sent. The printer service answers a status question within 5 s, or the app gets "Printer status unavailable".
+- **At most 100 papers at a time.** A range that holds more than 100 GRNs, dispatches or invoices prints nothing and is refused with
+  `TOO_MANY_DOCUMENTS`, so nobody believes that the rest came out too. Cancelled invoices and numbers that do not exist do not count,
+  and a request cannot change the limit (`functions/_shared/print-limit.ts`).
 - **Indian financial year.** An invoice print without `inv_fin_year` uses the current Indian financial year (1 April to 31 March).
 
 ## Still physical acceptance
 
 Nothing here replaces a paper run (every print needs the owner's permission):
 
+- An invoice with a discount, and one with a long amount in words: the new text beside the printed fields of the form.
 - GRN, dispatch and a multi-page invoice on the LQ-1310 continuous form, the totals and the next form on their printed fields;
 - a USB printer under Linux CUPS, including `usblp`, unplug and replug, paper out, and an unattended reboot;
 - the bridge on a real Windows host: address, firewall, the task after a restart, a printer that is off;

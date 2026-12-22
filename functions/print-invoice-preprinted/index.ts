@@ -1,13 +1,14 @@
 import { restClient } from '../_shared/supabase-rest.ts'
 import { monitorPrintJobStatus } from '../_shared/print-status-monitor.ts'
 import { submitRawJob, jobOutcome, printFailureBody, configuredPrinterName } from '../_shared/print-transport.ts'
-import { readRequestId, startPrintJob, finishPrintJob, duplicateResponse } from '../_shared/print-request.ts'
+import { readRequestId, readPrintRange, startPrintJob, finishPrintJob, duplicateResponse } from '../_shared/print-request.ts'
+import { PRINT_READ_LIMIT, tooManyDocuments } from '../_shared/print-limit.ts'
 import { groupInvoiceLines, paginateInvoiceRows } from '../_shared/invoice-print-layout.ts'
 import type { InvoicePrintPage } from '../_shared/invoice-print-layout.ts'
 import { lineStorageAmount, cumulativeStorageAmount, resolveInvoiceFinYear, printedMonths } from '../_shared/invoice-print-amounts.ts'
-import { validatePrintAccess, createAuthErrorResponse } from '../_shared/auth-helpers.ts'
+import { validatePrintAccess, createAuthErrorResponse, errorName, requestId as gatewayRequestId } from '../_shared/auth-helpers.ts'
 import { sanitizeForPrinter, encodeLatin1 } from '../_shared/printer-text.ts'
-import { headerFit, keepEnd, madeWithGstDetails, preprintedFit, preprintedRefusal, preprintedState, preprintedTaxFields, PrintFitError, IGST_PLAIN_PAPER } from '../_shared/invoice-print-fit.ts'
+import { headerFit, keepEnd, madeWithGstDetails, preprintedFit, preprintedRefusal, preprintedDiscount, preprintedState, preprintedTaxFields, wordsLetters, WORDS_WIDTHS, PrintFitError, IGST_PLAIN_PAPER } from '../_shared/invoice-print-fit.ts'
 
 // ESC/P Control Codes for Epson LQ 1310
 const ESC = '\x1B';
@@ -22,6 +23,7 @@ const ESCP = {
   PICA_10CPI: ESC + 'P',           // 10 characters per inch (default)
   ELITE_12CPI: ESC + 'M',          // 12 characters per inch
   CONDENSED_17CPI: ESC + '\x0F',   // 17 characters per inch
+  CONDENSED_OFF: '\x12',           // DC2: back to the width before
 
   // Line spacing
   LINE_SPACING_1_8: ESC + '0',     // 1/8 inch (8 lines per inch)
@@ -128,6 +130,11 @@ const LAYOUT = {
   GRAND_TOTAL_LINE: 38,     // Grand total line
   GRAND_TOTAL_LABEL_OFFSET: 55,
   GRAND_TOTAL_VALUE_OFFSET: 75,
+
+  // Discount or surcharge (WH-756): half a line above the grand total, left of the amounts, where the form has no text and no line.
+  // 18 characters at 12 per inch take 15 columns, so the text ends one column before the amounts.
+  DISCOUNT_OFFSET: 48,
+  DISCOUNT_WIDTH: 18,
 
   TOTAL_WORDS_LINE: 42,     // Total in words line
   TOTAL_WORDS_OFFSET: 10,   // Left margin for amount in words
@@ -431,7 +438,7 @@ function generateInvoicePage(
     // Tax Total (amount column) stay on the lines. The printer cannot feed backwards, so each
     // line prints in two passes, top to bottom:
     //   Y      : Labour            Y+drop    : SGST
-    //   Y+30   : Tax total         Y+30+drop : CGST
+    //   Y+30   : Tax total         Y+30+drop : CGST, and the discount or surcharge
     //   Y+60   : Grand total (unchanged)
     const labourPos = amountColEnd - 10; // Right align in amount column
     const drop = LAYOUT.TAX_DROP_180;
@@ -441,7 +448,13 @@ function generateInvoicePage(
     output += ESC + 'J' + String.fromCharCode(30 - drop);
     output += ' '.repeat(labourPos) + padLeft(tax.taxTotal, 10) + CR;
     output += ESC + 'J' + String.fromCharCode(drop);
-    output += ' '.repeat(taxLeftOffset) + padLeft(tax.cgst, 10) + CR;
+    output += ' '.repeat(taxLeftOffset) + padLeft(tax.cgst, 10);
+    const discount = preprintedDiscount(invoice, formatCurrency, LAYOUT.DISCOUNT_WIDTH);
+    if (discount) {
+      output += ' '.repeat(LAYOUT.DISCOUNT_OFFSET - taxLeftOffset - 10);
+      output += ESCP.ELITE_12CPI + padLeft(discount, LAYOUT.DISCOUNT_WIDTH) + ESCP.PICA_10CPI;
+    }
+    output += CR;
     output += ESC + 'J' + String.fromCharCode(30 - drop);
 
     // Grand total line - just value, no label or "Rs.", aligned under amount column
@@ -457,10 +470,14 @@ function generateInvoicePage(
     if (!amountInWords.toLowerCase().endsWith('only')) {
       amountInWords = amountInWords + ' only';
     }
-    // WH-151: with GST details saved, words longer than the line refuse the invoice; before them they are cut, as they always were.
-    const truncatedWords = fitted(amountInWords, LAYOUT.PAGE_WIDTH - totalWordsOffset - 5, 'amount in words');
+    // WH-756: words too long for the line at 10 characters per inch print in narrower letters, so that they are neither cut nor a reason
+    // to refuse the invoice. Longer than the narrowest line (no amount is): refused, or cut on an invoice made before the GST details.
+    const letters = wordsLetters(amountInWords);
+    const words = fitted(amountInWords, WORDS_WIDTHS[letters], 'amount in words');
+    const [narrow, wide] = letters === 'pica' ? ['', '']
+      : letters === 'elite' ? [ESCP.ELITE_12CPI, ESCP.PICA_10CPI] : [ESCP.CONDENSED_17CPI, ESCP.CONDENSED_OFF];
     output += '\n';
-    output += createLine(truncatedWords, totalWordsOffset);
+    output += createLine(narrow + words + wide, totalWordsOffset);
   }
 
   // End of page: FF to the next form's top-of-form (the page length is set in the job header)
@@ -527,20 +544,22 @@ Deno.serve(async (req) => {
     const userName = userProfile.name;
     const userId = userProfile.auth_user_id;
 
-    const { start_inv_no_str, end_inv_no_str, inv_fin_year, limit_count, debug, request_id } = await req.json();
+    const { start_inv_no_str: start_asked, end_inv_no_str: end_asked, inv_fin_year, debug, request_id } = await req.json();
     // Optional: one uuid per user print action, reused for its retries; a repeat is answered without printing (print-request.ts).
     const requestIdRead = readRequestId(request_id);
     if (!requestIdRead.ok) return requestIdRead.response;
     const requestId = requestIdRead.requestId;
 
-    if (!start_inv_no_str || !end_inv_no_str) {
+    if (!start_asked || !end_asked) {
       throw new Error('Missing required parameters: start_inv_no_str and end_inv_no_str');
     }
+    // WH-754: nothing is read, logged or recorded from a start or end that is not a document number by its length and form.
+    const range = readPrintRange(start_asked, end_asked);
+    if (!range.ok) return range.response;
+    const start_inv_no_str = range.start;
+    const end_inv_no_str = range.end;
     // The financial year asked for, or India's current one (1 April to 31 March); used for the query and both answers.
     const finYear = resolveInvoiceFinYear(inv_fin_year, new Date());
-
-    console.log(`print-invoice-preprinted: User ${userName} (${userProfile.role}) printing Invoice range:`, start_inv_no_str, 'to', end_inv_no_str, 'FY:', finYear);
-    console.log('Debug mode:', debug || false);
 
     // Call get_invoice_range_for_print RPC
     const { data: printData, error: rpcError } = await supabase
@@ -548,11 +567,11 @@ Deno.serve(async (req) => {
         start_inv_no_str: start_inv_no_str,
         end_inv_no_str: end_inv_no_str,
         inv_fin_year: finYear,
-        limit_count: limit_count || 100
+        limit_count: PRINT_READ_LIMIT
       });
 
     if (rpcError || !printData) {
-      console.error('print-invoice-preprinted: RPC error:', rpcError);
+      console.error('print-invoice-preprinted: RPC error:', rpcError?.code);
       throw new Error(`Failed to fetch Invoice range: ${rpcError?.message || 'No data'}`);
     }
 
@@ -563,6 +582,11 @@ Deno.serve(async (req) => {
 
     // Cancelled invoices (migration 134) are not printed: the RPC leaves them out and names them here as skipped with the reason 'cancelled'.
     const skipped = Array.isArray(rpcResponse.skipped) ? rpcResponse.skipped : [];
+
+    // WH-732: a range with more than the limit prints nothing. Cancelled invoices (skipped) and numbers that do
+    // not exist do not count.
+    const tooMany = tooManyDocuments(results.length, 'invoices');
+    if (tooMany) return tooMany;
 
     // WH-151: an IGST invoice (no field on the form) and an invoice with a value longer than its field are not printed; each is named
     // in skipped with the reason, as a cancelled one is. The others print.
@@ -605,7 +629,8 @@ Deno.serve(async (req) => {
       return allSkipped(`No invoice in the range can be printed on the form: ${skipped.filter((item: any) => item.message).map((item: any) => item.message).join(' ')}`);
     }
 
-    console.log('print-invoice-preprinted: Retrieved', results.length, 'Invoices');
+    // Kind, role, number of papers and request number only: no name, and nothing as it came from outside (docs/CONTAINER_SECURITY.md, Logs).
+    console.log(`print-invoice-preprinted: kind=Invoice role=${userProfile.role} documents=${printed.length} request_id=${gatewayRequestId(req)}`);
 
     console.log('print-invoice-preprinted: Generated content, length:', printContent.length, 'bytes');
 
@@ -617,6 +642,8 @@ Deno.serve(async (req) => {
         .replace(/\x1B2/g, '[6LPI]')
         .replace(/\x1BP/g, '[10CPI]')
         .replace(/\x1BM/g, '[12CPI]')
+        .replace(/\x1B\x0F/g, '[17CPI]')
+        .replace(/\x12/g, '[17CPI_OFF]')
         .replace(/\x0C/g, '[FORM_FEED]\n')
         .replace(/\x1BE/g, '[BOLD_ON]')
         .replace(/\x1BF/g, '[BOLD_OFF]')
@@ -666,6 +693,7 @@ Deno.serve(async (req) => {
       printer_name: configuredPrinterName()
     };
     const started = await startPrintJob(supabase, jobMeta, requestId);
+    if (started.kind === 'refused') return started.response;
     if (started.kind === 'duplicate') {
       console.log('print-invoice-preprinted: repeated request_id, nothing printed');
       return duplicateResponse(started.row, { start: String(start_inv_no_str), end: String(end_inv_no_str) });
@@ -684,7 +712,7 @@ Deno.serve(async (req) => {
     const jobId = result.jobId;
     const jobUri = result.jobUri ?? '';
 
-    // Record the outcome on the queued row (or insert the row now when there is none: no request_id, or no column yet)
+    // Record the outcome on the queued row (or insert the row now when the database has no request_id column yet)
     const printJobRecord = { id: await finishPrintJob(supabase, started, jobMeta, outcome) };
 
     if (outcome.kind === 'unconfirmed') {
@@ -737,7 +765,7 @@ Deno.serve(async (req) => {
       }
     )
   } catch (error) {
-    console.error('print-invoice-preprinted ERROR:', error);
+    console.error(`print-invoice-preprinted ERROR: error=${errorName(error)} request_id=${gatewayRequestId(req)}`);
 
     // Handle auth errors and a refused request (400) with proper status codes
     if (error.status && (error.status === 400 || error.status === 401 || error.status === 403)) {

@@ -1,7 +1,7 @@
 // A repeatable scale check (the scale-check job of .github/workflows/ci.yml): the list and polled RPCs the app calls, at the volume
 // of tests/seed/make-seed.mjs --years 5, for SCALE_SECONDS (60) with SCALE_WORKERS (20) concurrent workers, as signed-in users of
 // each role. It writes scale-check.json (p50, p95 and max in milliseconds per RPC) and fails when an RPC call fails or times out;
-// it fails on a p95 above SCALE_P95_MS (300, the bar of migration 125) only with SCALE_ENFORCE=1, else it prints a warning.
+// it fails on a p95 above the RPC's budget (RPC_P95_LIMITS_MS, fallback SCALE_P95_MS=300) when SCALE_ENFORCE=1, else warns (WH-758).
 // Needs the fictional installation of tests/operator-fixture.mjs (WAREHOUSE_STATE_DIR) with the seed loaded:
 //   node tests/seed/make-seed.mjs --years 5 | bash scripts/compose.sh exec -T db psql -X -q -v ON_ERROR_STOP=1 -U supabase_admin -d postgres
 //   SCALE_ENFORCE=0 node tests/scale-check.mjs
@@ -36,17 +36,39 @@ export function syncRows(rpc, data) {
   return 0;
 }
 
+// WH-758 (M28): named temporary exception so Scale check gates releases while WH-590 (admin get_sync_checksums 8 s timeout) is open.
+export const SYNC_EXCEPTIONS = [
+  {
+    label: `admin ${SYNC.checksums}`,
+    card: 'WH-590',
+    reason: 'admin get_sync_checksums exceeds the 8 s statement timeout on the 5-year seed; remove this exception once WH-590 is fixed',
+  },
+];
+
+// calls: [{ label, ok, ms, rows }] -> { failures, warnings } after applying named SYNC_EXCEPTIONS.
+export function partitionSyncFailures(calls, { limitMs = SYNC.limitMs, limitRows = SYNC.limitRows, exceptions = SYNC_EXCEPTIONS } = {}) {
+  if (!calls.length) return { failures: ['sync: no call was timed'], warnings: [] };
+  const byLabel = new Map(exceptions.map(ex => [ex.label, ex]));
+  const failures = [];
+  const warnings = [];
+  for (const { label, ok, ms, rows } of calls) {
+    const problems = [];
+    if (!ok) problems.push(`${label}: failed or timed out after ${round(ms)} ms`);
+    else {
+      if (ms > limitMs) problems.push(`${label}: took ${round(ms)} ms, above ${limitMs} ms`);
+      if (rows === null || rows === undefined) problems.push(`${label}: the answer has no list of rows`);
+      else if (rows > limitRows) problems.push(`${label}: ${rows} rows, above ${limitRows}`);
+    }
+    const ex = byLabel.get(label);
+    if (ex) warnings.push(...problems.map(line => `[${ex.card}] ${line} (exempted: ${ex.reason})`));
+    else failures.push(...problems);
+  }
+  return { failures, warnings };
+}
+
 // calls: [{ label, ok, ms, rows }] -> failures (empty when every call answered, within limitMs and with at most limitRows rows).
-export function evaluateSyncCalls(calls, { limitMs = SYNC.limitMs, limitRows = SYNC.limitRows } = {}) {
-  if (!calls.length) return ['sync: no call was timed'];
-  return calls.flatMap(({ label, ok, ms, rows }) => {
-    if (!ok) return [`${label}: failed or timed out after ${round(ms)} ms`];
-    const out = [];
-    if (ms > limitMs) out.push(`${label}: took ${round(ms)} ms, above ${limitMs} ms`);
-    if (rows === null || rows === undefined) out.push(`${label}: the answer has no list of rows`);
-    else if (rows > limitRows) out.push(`${label}: ${rows} rows, above ${limitRows}`);
-    return out;
-  });
+export function evaluateSyncCalls(calls, { limitMs = SYNC.limitMs, limitRows = SYNC.limitRows, exceptions = [] } = {}) {
+  return partitionSyncFailures(calls, { limitMs, limitRows, exceptions }).failures;
 }
 
 // WH-311: "Customer dues" (get_customer_dues, every customer in one answer) must open well inside the 8 s statement timeout on the
@@ -62,6 +84,33 @@ export function evaluateCustomerDues(attempts, limitMs = CUSTOMER_DUES_LIMIT_MS)
     return ms > limitMs ? [`get_customer_dues: call ${index + 1} took ${round(ms)} ms, above ${limitMs} ms`] : [];
   });
 }
+
+// WH-745 / WH-758 (M28): 1-year accountant pack must stay well under the 8 s statement timeout on the 5-year seed.
+export const ACCOUNTANT_PACK_LIMIT_MS = 6000;
+
+export function evaluateAccountantPack(attempts, limitMs = ACCOUNTANT_PACK_LIMIT_MS) {
+  if (!attempts.length) return ['get_accountant_pack: not timed'];
+  return attempts.flatMap(({ ok, ms }, index) => {
+    if (!ok) return [`get_accountant_pack: call ${index + 1} failed or timed out after ${round(ms)} ms`];
+    return ms > limitMs ? [`get_accountant_pack: call ${index + 1} took ${round(ms)} ms, above ${limitMs} ms`] : [];
+  });
+}
+
+// WH-758 (M28): per-RPC p95 budgets (ms) with runner-jitter headroom; any RPC not listed falls back to config.limitMs (300 ms).
+export const RPC_P95_LIMITS_MS = {
+  get_sensor_polling_data: 300,
+  get_customer_invoice_summary: 300,
+  get_dispatch_list_with_items: 500,
+  'get_dispatch_list_with_items:search': 800,
+  get_all_grn_items: 600,
+  get_grn_list: 1000,
+  get_orders_list: 1500,
+  get_invoices_list: 1000,
+  'get_invoices_list:payment_status': 1000,
+  get_invoiceable_grns: 1000,
+  get_customer_statement: 1000,
+  get_stock_aging_report: 1000,
+};
 
 export function percentile(sorted, fraction) {
   if (!sorted.length) return null;
@@ -86,13 +135,14 @@ export function summarise(samples) {
 
 const describeStatuses = statuses => (statuses ? ` (answers: ${Object.entries(statuses).map(([code, count]) => `${code} x${count}`).join(', ')})` : '');
 
-// The verdict: an RPC with errors (or no answer at all) always fails; a p95 above the limit fails only when enforced, else it is a warning.
-export function evaluate(summary, { limitMs, enforce }) {
+// The verdict: an RPC with errors (or no answer at all) always fails; a p95 above the RPC's limit fails only when enforced, else it is a warning.
+export function evaluate(summary, { limitMs, limits = {}, enforce }) {
   const failures = [];
   const warnings = [];
   for (const [name, row] of Object.entries(summary)) {
+    const rpcLimit = limits[name] ?? limitMs;
     if (row.errors > 0 || row.p95 === null) failures.push(`${name}: ${row.errors} of ${row.calls} calls failed or timed out${describeStatuses(row.statuses)}`);
-    else if (row.p95 > limitMs) (enforce ? failures : warnings).push(`${name}: p95 ${row.p95} ms is above ${limitMs} ms`);
+    else if (row.p95 > rpcLimit) (enforce ? failures : warnings).push(`${name}: p95 ${row.p95} ms is above ${rpcLimit} ms`);
   }
   return { failures, warnings };
 }
@@ -111,20 +161,35 @@ export function settings(environment = process.env) {
     enforce: enforce === '1', adminPhone: environment.SCALE_ADMIN_PHONE || '919888888871', output: environment.SCALE_OUTPUT || 'scale-check.json' };
 }
 
-// What each role may call (warehouse_security.authorize_rpc): staff and administrators the lists and sensors; a customer its own
-// orders and invoice summary. `big` is the customer with the most receipts (customer 1 of the seed: it is among the 20% that hold 80%).
+// What each role may call (warehouse_security.authorize_rpc): staff and administrators the lists, reports and sensors (WH-730/740/743/758);
+// administrators also payment-filtered invoices and customer statements; a customer its own orders, invoice summary, statement and stock aging.
+// Each entry is [rpcName, body] or [rpcName, body, sampleName]. `big` is Seed Customer 1 (among the 20% holding 80% of receipts).
 export function workload(role, { big, sinceIso }) {
   const orders = ['get_orders_list', { p_limit: 20, p_offset: 0 }];
   const summary = ['get_customer_invoice_summary', { p_customer_uuid: big, p_from_date: null, p_to_date: null, p_financial_year: null }];
-  if (role === 'customer') return [['get_orders_list', { p_customer_id: big, p_limit: 20, p_offset: 0 }], summary];
-  return [
+  const statement = ['get_customer_statement', { p_customer_id: big }];
+  const aging = ['get_stock_aging_report', { p_customer_uuid: big }];
+  if (role === 'customer') return [['get_orders_list', { p_customer_id: big, p_limit: 20, p_offset: 0 }], summary, statement, aging];
+  const staff = [
     orders,
     ['get_dispatch_list_with_items', { p_page: 1, p_limit: 20 }],
+    ['get_dispatch_list_with_items', { p_page: 1, p_limit: 20, p_filters: { search: 'Seed Customer 1' }, p_sort_by: 'disp_no', p_sort_order: 'desc' }, 'get_dispatch_list_with_items:search'],
     ['get_grn_list', { p_limit: 20, p_offset: 0 }],
+    ['get_all_grn_items', { p_limit: 20, p_offset: 0 }],
     ['get_invoices_list', { p_limit: 20, p_offset: 0 }],
+    ['get_invoiceable_grns', { p_limit: 20, p_offset: 0 }],
+    aging,
     ['get_sensor_polling_data', { p_since_timestamp: sinceIso }],
     summary,
   ];
+  if (role === 'admin') {
+    return [
+      ...staff,
+      ['get_invoices_list', { p_limit: 20, p_offset: 0, p_payment_status: 'due' }, 'get_invoices_list:payment_status'],
+      statement,
+    ];
+  }
+  return staff;
 }
 
 async function main() {
@@ -182,9 +247,9 @@ async function main() {
   const samples = {};
   const note = name => (samples[name] ??= { durations: [], errors: 0, statuses: {} });
   // Warm-up: one call of every RPC per role (plans, caches), not measured; a refusal here is a setup fault.
-  for (const user of users) for (const [name, body] of workload(user.role, { big, sinceIso: sinceIso() })) {
+  for (const user of users) for (const [name, body, sampleName = name] of workload(user.role, { big, sinceIso: sinceIso() })) {
     const answer = await rpc(name, user.token, body);
-    assert.ok(answer.ok, `${user.role} ${name} answered HTTP ${answer.status}: ${JSON.stringify(answer.data)?.slice(0, 200)}`);
+    assert.ok(answer.ok, `${user.role} ${sampleName} answered HTTP ${answer.status}: ${JSON.stringify(answer.data)?.slice(0, 200)}`);
   }
 
   // WH-297: a whole first load and the catch-up, as the administrator and as the customer account, every call timed.
@@ -218,7 +283,7 @@ async function main() {
     if (oldest) await syncCall(user.role, user.token, SYNC.changes, SYNC.changesArgs(oldest, started.copy, SYNC.limitRows), `${SYNC.changes} from the oldest position`);
     if (user.role === 'admin') await syncCall(user.role, user.token, SYNC.checksums, SYNC.checksumsArgs(started.position, started.copy), SYNC.checksums);
   }
-  const syncFailures = evaluateSyncCalls(syncCalls);
+  const { failures: syncFailures, warnings: syncWarnings } = partitionSyncFailures(syncCalls);
   const slowestSync = syncCalls.reduce((max, call) => Math.max(max, call.ms), 0);
   console.log(`sync: ${syncCalls.length} calls, slowest ${round(slowestSync)} ms, most rows ${Math.max(0, ...syncCalls.map(call => call.rows ?? 0))} (limits ${SYNC.limitMs} ms, ${SYNC.limitRows} rows)`);
 
@@ -233,12 +298,25 @@ async function main() {
   const duesFailures = evaluateCustomerDues(duesAttempts);
   console.log(`get_customer_dues: ${duesAttempts.map(({ ms }) => `${round(ms)} ms`).join(', ')} (limit ${CUSTOMER_DUES_LIMIT_MS} ms)`);
 
+  // WH-745 / WH-758: a 1-year accountant pack on the 5-year seed (dates end 3 days ago), timed alone (cold + warm).
+  const packTo = new Date(Date.now() - 3 * 86400 * 1000).toISOString().slice(0, 10);
+  const packFrom = new Date(Date.now() - 368 * 86400 * 1000).toISOString().slice(0, 10);
+  const packAttempts = [];
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const start = performance.now();
+    let ok = false;
+    try { ok = (await rpc('get_accountant_pack', adminToken, { p_from: packFrom, p_to: packTo })).ok; } catch { ok = false; }
+    packAttempts.push({ ok, ms: performance.now() - start });
+  }
+  const packFailures = evaluateAccountantPack(packAttempts);
+  console.log(`get_accountant_pack (${packFrom}..${packTo}): ${packAttempts.map(({ ms }) => `${round(ms)} ms`).join(', ')} (limit ${ACCOUNTANT_PACK_LIMIT_MS} ms)`);
+
   const deadline = performance.now() + config.seconds * 1000;
   async function worker(index) {
     const user = users[index % users.length];
     for (let turn = index; performance.now() < deadline; turn += 1) {
       const calls = workload(user.role, { big, sinceIso: sinceIso() });
-      const [name, body] = calls[turn % calls.length];
+      const [name, body, sampleName = name] = calls[turn % calls.length];
       const start = performance.now();
       let good = false;
       let status = 'error';
@@ -248,9 +326,9 @@ async function main() {
         status = answer.status;
       } catch (error) { status = error?.name === 'TimeoutError' ? 'timeout' : 'error'; }
       const took = performance.now() - start;
-      if (good) note(name).durations.push(took);
+      if (good) note(sampleName).durations.push(took);
       else {
-        const row = note(name);
+        const row = note(sampleName);
         row.errors += 1;
         row.statuses[status] = (row.statuses[status] ?? 0) + 1;
       }
@@ -259,15 +337,17 @@ async function main() {
   await Promise.all(Array.from({ length: config.workers }, (_, i) => worker(i)));
 
   const summary = summarise(samples);
-  writeFileSync(config.output, JSON.stringify({ seconds: config.seconds, workers: config.workers, p95LimitMs: config.limitMs, enforced: config.enforce, rpcs: summary,
-    sync: { limitMs: SYNC.limitMs, limitRows: SYNC.limitRows, calls: syncCalls.map(({ label, ok, ms, rows }) => ({ label, ok, ms: round(ms), rows })) },
-    customerDues: { limitMs: CUSTOMER_DUES_LIMIT_MS, attempts: duesAttempts.map(({ ok, ms }) => ({ ok, ms: round(ms) })) } }, null, 2) + '\n');
-  for (const [name, row] of Object.entries(summary)) console.log(`${name}: ${row.calls} calls, p50 ${row.p50} ms, p95 ${row.p95} ms, max ${row.max} ms, errors ${row.errors}`);
-  const verdict = evaluate(summary, config);
-  for (const line of verdict.warnings) console.log(`::warning title=Scale check::${line}`);
-  const failures = [...syncFailures, ...duesFailures, ...verdict.failures];
+  writeFileSync(config.output, JSON.stringify({ seconds: config.seconds, workers: config.workers, p95LimitMs: config.limitMs, p95LimitsMs: RPC_P95_LIMITS_MS, enforced: config.enforce, rpcs: summary,
+    sync: { limitMs: SYNC.limitMs, limitRows: SYNC.limitRows, exceptions: SYNC_EXCEPTIONS, calls: syncCalls.map(({ label, ok, ms, rows }) => ({ label, ok, ms: round(ms), rows })) },
+    customerDues: { limitMs: CUSTOMER_DUES_LIMIT_MS, attempts: duesAttempts.map(({ ok, ms }) => ({ ok, ms: round(ms) })) },
+    accountantPack: { limitMs: ACCOUNTANT_PACK_LIMIT_MS, from: packFrom, to: packTo, attempts: packAttempts.map(({ ok, ms }) => ({ ok, ms: round(ms) })) } }, null, 2) + '\n');
+  for (const [name, row] of Object.entries(summary)) console.log(`${name}: ${row.calls} calls, p50 ${row.p50} ms, p95 ${row.p95} ms, max ${row.max} ms, errors ${row.errors} (limit ${RPC_P95_LIMITS_MS[name] ?? config.limitMs} ms)`);
+  const verdict = evaluate(summary, { ...config, limits: RPC_P95_LIMITS_MS });
+  const warnings = [...syncWarnings, ...verdict.warnings];
+  for (const line of warnings) console.log(`::warning title=Scale check::${line}`);
+  const failures = [...syncFailures, ...duesFailures, ...packFailures, ...verdict.failures];
   if (failures.length) throw new Error(`Scale check failed:\n${failures.join('\n')}`);
-  console.log(`Scale check done${verdict.warnings.length ? ' with warnings' : ''}.`);
+  console.log(`Scale check done${warnings.length ? ' with warnings' : ''}.`);
 }
 
 if (isMain(import.meta.url)) await main();

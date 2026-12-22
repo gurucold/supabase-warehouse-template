@@ -11,9 +11,13 @@ import { configure } from '../scripts/configure.mjs';
 import { readEnv } from '../scripts/doctor-common.mjs';
 import {
   autoInterface, cidrSize, cidrsOverlap, defaultRouteInterface, dockerUserExample, firewallNote, inCidr, ipv4Addresses, isPrivateIPv4, lanAddressLine,
-  lanAddressValue, lanCidrValue, lanOffText, lanOnText, lanPortValue, normalizeCidr, parseIPv4, probeLanKeys, probeLanSigner,
+  lanAddressValue, lanCidrValue, lanChoice, lanOffText, lanOnText, lanOperatorOffText, lanPortValue, normalizeCidr, parseIPv4, probeLanKeys, probeLanSigner,
 } from '../scripts/lan-common.mjs';
-import { addressFree, announceLines, dockerSourceWarnings, guardProfiles, lanChecks, lanPublishers, planOn, smallRangeWarning, statusLines } from '../scripts/lan.mjs';
+import {
+  LAN_OFF_KEPT, LAN_WSL_LEFT_OFF, addressFree, announceLines, defaultAction, lanCloudLeftOff,dockerSourceWarnings, followPlan, guardProfiles, lanChecks, lanPublishers, planOn,
+  smallRangeWarning, statusLines,
+} from '../scripts/lan.mjs';
+import { checkerWarnings, lanDefaultFailedWarning } from '../scripts/doctor.mjs';
 
 const root = new URL('..', import.meta.url).pathname;
 
@@ -384,7 +388,7 @@ case "$1" in
   compose)
     case "$*" in
       *' ps -q gateway'|*' ps -q functions') if [ "\${FAKE_STOPPED:-}" = yes ]; then exit 0; fi; echo abcabcabcabc; exit 0 ;;
-      *'ps --all --format'*gateway-lan|*'ps --all --format'*lan-signer) echo 'running healthy'; exit 0 ;;
+      *'ps --all --format'*gateway-lan|*'ps --all --format'*lan-signer) printf '%s\\n' "\${FAKE_LAN_STATE-running healthy}"; exit 0 ;;
       *' up -d --no-deps --wait'*gateway-lan*)
         if [ "\${FAKE_FAIL_UP:-}" = yes ]; then echo 'fake: gateway-lan unhealthy' >&2; exit 1; fi
         if [ "\${FAKE_FAIL_UP_ONCE:-}" = yes ] && [ ! -e "$FAKE_DOCKER_LOG.once" ]; then : > "$FAKE_DOCKER_LOG.once"; echo 'fake: gateway-lan unhealthy (once)' >&2; exit 1; fi
@@ -427,7 +431,11 @@ function fixture({ env } = {}) {
     FAKE_PORTS: '127.0.0.1:18000->8000/tcp', FAKE_LAN_PORTS: '192.168.77.5:8080->8080/tcp', NODE_OPTIONS: `--import=${join(scratch, 'fetch-stub.mjs')}`,
   };
   delete base.COMPOSE_PROFILES;
-  const lan = (args, extra = {}) => spawnSync('bash', [join(root, 'scripts/lan.sh'), ...args], { encoding: 'utf8', env: { ...base, ...extra }, timeout: 60000 });
+  // The machine under test is a plain Linux server on the premises, whatever this host is (a CI runner is a cloud VM).
+  writeFileSync(join(scratch, 'osrelease-plain'), '6.8.0-40-generic\n');
+  base.WAREHOUSE_OSRELEASE_FILE = join(scratch, 'osrelease-plain');
+  base.WAREHOUSE_SYS_DIR = join(scratch, 'sys');
+  const lan =(args, extra = {}) => spawnSync('bash', [join(root, 'scripts/lan.sh'), ...args], { encoding: 'utf8', env: { ...base, ...extra }, timeout: 60000 });
   const compose = (args, extra = {}) => spawnSync('bash', [join(root, 'scripts/compose.sh'), ...args], { encoding: 'utf8', env: { ...base, ...extra }, timeout: 60000 });
   return { scratch, state, envPath, lan, compose, env: () => readFileSync(envPath, 'utf8'), calls: () => readFileSync(log, 'utf8'), profiles: () => readFileSync(envLog, 'utf8').replace(/\n$/, '').split('\n'), fetched: () => readFileSync(fetchLog, 'utf8').trim() };
 }
@@ -493,7 +501,7 @@ test('lan.sh on with an address, a range and a port; other profiles in COMPOSE_P
     assert.match(f.calls(), / --profile lan rm -sf gateway-lan lan-signer$/m);
     assert.match(f.calls(), / up -d --no-deps --wait --wait-timeout 180 functions$/m, 'the function runtime stops offering the address');
     assert.match(off.stdout, /The LAN fallback is off.*Phones that saved the address stop using it and keep working over the internet\./);
-    assert.deepEqual(f.lan(['status']).stdout.trim().split('\n'), ['LAN fallback is off. Turn it on with: bash scripts/lan.sh on auto']);
+    assert.deepEqual(f.lan(['status']).stdout.trim().split('\n'), ['LAN fallback is off: it was turned off on this server (bash scripts/lan.sh off), so setup and upgrade leave it off. Turn it on with: bash scripts/lan.sh on auto']);
   } finally { clean(f); }
 });
 
@@ -698,12 +706,14 @@ test('start.sh, setup.sh and restore.sh wait for the public services only and st
     assert.ok(at > 0, `${name}: the wait leaves the LAN fallback out`);
     // Right after it, the fallback is started on its own, and the step cannot fail the script: under `set -e` a bare failure would stop it.
     const warn = /^(\s*)bash "\$ROOT\/scripts\/lan\.sh" start \|\| echo 'Warning: the LAN fallback was not started \(message above\)\. The public services are up\.' >&2$/;
+    // WH-700: setup.sh (a new install and every upgrade) runs `default`, which also turns it on where nobody chose; still a warning at most.
+    const warnDefault = /^(\s*)bash "\$ROOT\/scripts\/lan\.sh" default \|\| echo 'Warning: the LAN fallback was not started \(message above\)\. The public services are up\.' >&2$/;
     if (name === 'setup.sh') {
       // WH-146: a local-only facility has no other address, so for it the listener is turned on (or started) and a fault is a failure; every
-      // other facility starts it as a warning at most, in the else branch.
+      // other facility runs the default step as a warning at most, in the else branch.
       assert.equal(lines[at + 1], 'if [[ -n "$LOCAL_ONLY" ]]; then', name);
       assert.ok(lines.slice(at + 2, at + 12).some(line => /^\s+bash "\$ROOT\/scripts\/lan\.sh" on auto \|\| \{ echo 'The warehouse network listener could not be turned on/.test(line)), 'local-only: turning it on is a failure when it fails');
-      assert.ok(lines.slice(at + 2, at + 12).some(line => warn.test(line)), 'otherwise the fallback is a warning at most');
+      assert.ok(lines.slice(at + 2, at + 16).some(line => warnDefault.test(line)), 'otherwise the default step, and a fault of it is a warning at most');
     } else assert.match(lines[at + 1], warn, name);
     // No other wait in the script includes gateway-lan: every `up ... --wait` of start/setup/restore is either this one or names its services.
     for (const [i, line] of lines.entries()) {
@@ -768,5 +778,309 @@ test('with real Compose: COMPOSE_PROFILES=lan in compose.env starts gateway-lan 
     assert.equal(explicit.status, 0, explicit.stderr);
     assert.ok(explicit.stdout.split('\n').includes('gateway-lan'));
     assert.ok(explicit.stdout.split('\n').includes('lan-signer'));
+  } finally { clean(f); }
+});
+
+// ---------------------------------------------------------------- WH-700: on by default, the operator's off kept
+const TEMPLATE_LINE = readFileSync(join(root, '.env.example'), 'utf8').match(/^LAN_ENABLED=.*$/m)[0];
+
+test('never chosen is told from turned off: the marker, the copied .env.example line, a file from before the fallback, a bare false of an older off', () => {
+  assert.match(TEMPLATE_LINE, /^LAN_ENABLED=false\s+#/, 'the template still ships off with its comment, which is what "never chosen" rests on');
+  for (const [text, choice] of [
+    [`A=1\n${TEMPLATE_LINE}\n`, 'never'],
+    ['A=1\n', 'never'],
+    ['', 'never'],
+    ['LAN_ENABLED=true\n', 'on'],
+    ['LAN_ENABLED=true\nLAN_OPERATOR_OFF=true\n', 'on'],
+    ['A=1\nLAN_ENABLED=false\n', 'off'],                      // what every `lan.sh off` of an older version wrote
+    ['LAN_ENABLED=\n', 'off'],
+    ['LAN_ENABLED=no\n', 'off'],
+    ['LAN_ENABLED=false # mine\n', 'off'],
+    [`${TEMPLATE_LINE}\nLAN_OPERATOR_OFF=true\n`, 'off'],
+    ['LAN_OPERATOR_OFF=true\n', 'off'],
+  ]) assert.equal(lanChoice(text), choice, JSON.stringify(text));
+  // off records the choice, even over the untouched template; on clears it.
+  const off = lanOperatorOffText(`${TEMPLATE_LINE}\n`, {});
+  assert.equal(off, 'LAN_ENABLED=false\nLAN_OPERATOR_OFF=true\n');
+  assert.equal(lanOnText(off, { ip: '10.0.0.5', port: '8080', cidr: '10.0.0.0/8' }, {}).includes('LAN_OPERATOR_OFF'), false);
+});
+
+test('what setup and upgrade do: on where nobody chose, started where on, kept off where the operator said so or the host is WSL2', () => {
+  const never = `${TEMPLATE_LINE}\n`;
+  assert.deepEqual(defaultAction(never), { action: 'on' });
+  assert.deepEqual(defaultAction('LAN_ENABLED=true\n'), { action: 'start' });
+  assert.deepEqual(defaultAction('LAN_ENABLED=false\n'), { action: 'keep', reason: LAN_OFF_KEPT });
+  assert.deepEqual(defaultAction(never, { wsl: true }), { action: 'keep', reason: LAN_WSL_LEFT_OFF });
+  assert.deepEqual(defaultAction('LAN_ENABLED=false\n', { wsl: true }), { action: 'keep', reason: LAN_OFF_KEPT });
+  assert.deepEqual(defaultAction('LAN_ENABLED=true\n', { wsl: true }), { action: 'start' }, 'switched on by hand on WSL stays');
+  assert.match(LAN_WSL_LEFT_OFF, /not turned on: this server runs in Windows \(WSL2\).*needs a Linux server/);
+});
+
+// The kernel release `default` reads: a named file, so the tests do not depend on the host they run on.
+function osrelease(f, text) {
+  const file = join(f.scratch, 'osrelease');
+  writeFileSync(file, `${text}\n`);
+  return { WAREHOUSE_OSRELEASE_FILE: file };
+}
+const linux = f => osrelease(f, '6.8.0-40-generic');
+const failedFile = f => join(f.state, 'config/lan-default-failed');
+const interfaceFile = f => join(f.state, 'config/lan-interface');
+
+test('lan.sh default on a new install turns the fallback on, says so with the off command, and only starts it at the next upgrade', () => {
+  const f = fixture();
+  try {
+    const run = f.lan(['default'], linux(f));
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+    const env = readEnv(f.envPath);
+    assert.deepEqual([env.LAN_ENABLED, env.LAN_BIND_IP, env.LAN_HTTP_PORT, env.LAN_CIDR, env.COMPOSE_PROFILES], ['true', '192.168.77.5', '8080', '192.168.77.0/24', 'lan']);
+    assert.ok(run.stdout.split('\n').includes('The LAN fallback was turned on by default: phones use http://192.168.77.5:8080 on the warehouse Wi-Fi when the internet fails; while they do, what they send can be read on the Wi-Fi (signed, not encrypted). To turn it off: bash scripts/lan.sh off'), run.stdout);
+    assert.equal(readFileSync(interfaceFile(f), 'utf8'), 'ens33\n');
+    assert.equal(existsSync(failedFile(f)), false);
+    const before = f.env();
+    const calls = f.calls().split('\n').length;
+    const again = f.lan(['default'], linux(f));
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(f.env(), before);
+    const added = f.calls().split('\n').slice(calls - 1).join('\n');
+    assert.match(added, / --profile lan up -d --no-deps --wait --wait-timeout 60 lan-signer gateway-lan$/m);
+    assert.doesNotMatch(added, /functions/);
+    assert.doesNotMatch(again.stdout, /turned on by default/);
+  } finally { clean(f); }
+});
+
+test('lan.sh default keeps an operator\'s off, from this version or an older one, and turns on a server from before the fallback', () => {
+  const f = fixture();
+  try {
+    assert.equal(f.lan(['on', 'auto']).status, 0);
+    assert.equal(f.lan(['off']).status, 0);
+    assert.match(f.env(), /^LAN_OPERATOR_OFF=true$/m);
+    assert.equal(existsSync(interfaceFile(f)), false, 'off forgets the interface');
+    const before = f.env();
+    const calls = f.calls();
+    const run = f.lan(['default'], linux(f));
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(f.env(), before);
+    assert.equal(f.calls(), calls, 'no docker call: nothing is started');
+    assert.equal(run.stderr.trim(), LAN_OFF_KEPT);
+    // Only `on` clears the record.
+    assert.equal(f.lan(['on', 'auto']).status, 0);
+    assert.doesNotMatch(f.env(), /LAN_OPERATOR_OFF/);
+  } finally { clean(f); }
+  // Turned off with the older version: a bare false and no marker.
+  const legacyOff = fixture({ env: text => text.replace(/^LAN_ENABLED=.*$/m, 'LAN_ENABLED=false') });
+  try {
+    const before = legacyOff.env();
+    const run = legacyOff.lan(['default'], linux(legacyOff));
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(legacyOff.env(), before);
+    assert.equal(legacyOff.calls(), '');
+  } finally { clean(legacyOff); }
+  // A state from before the fallback: no LAN line at all.
+  const older = fixture({ env: text => text.replace(/^LAN_[A-Z_]+=.*\n/gm, '') });
+  try {
+    assert.doesNotMatch(older.env(), /^LAN_/m);
+    const run = older.lan(['default'], linux(older));
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+    assert.equal(readEnv(older.envPath).LAN_ENABLED, 'true');
+  } finally { clean(older); }
+});
+
+test('lan.sh default on Windows (WSL2) leaves it off with the reason and starts nothing', () => {
+  const f = fixture();
+  try {
+    const before = f.env();
+    const run = f.lan(['default'], osrelease(f, '5.15.153.1-microsoft-standard-WSL2'));
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(f.env(), before);
+    assert.equal(run.stderr.trim(), LAN_WSL_LEFT_OFF);
+    assert.equal(f.calls(), '');
+    assert.equal(existsSync(failedFile(f)), false, 'left out on purpose, not a failure');
+  } finally { clean(f); }
+});
+
+test('lan.sh default on a rented cloud machine leaves it off and says why and how to turn it on; on still works and stays', () => {
+  const cloud = { provider: 'Amazon EC2', signal: 'sys_vendor "Amazon EC2"' };
+  const reason = lanCloudLeftOff(cloud);
+  assert.match(reason, /not turned on: this server looks like a rented Amazon EC2 machine \(sys_vendor "Amazon EC2"\).*turn it on with: bash scripts\/lan\.sh on <its address on that network>/);
+  const never = `${TEMPLATE_LINE}\n`;
+  assert.deepEqual(defaultAction(never, { cloud }), { action: 'keep', reason });
+  assert.deepEqual(defaultAction('LAN_ENABLED=false\n', { cloud }), { action: 'keep', reason: LAN_OFF_KEPT });
+  assert.deepEqual(defaultAction('LAN_ENABLED=true\n', { cloud }), { action: 'start' });
+  const f = fixture();
+  try {
+    mkdirSync(join(f.scratch, 'sys/class/dmi/id'), { recursive: true });
+    writeFileSync(join(f.scratch, 'sys/class/dmi/id/sys_vendor'), 'Amazon EC2\n');
+    const before = f.env();
+    const run = f.lan(['default']);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stderr.trim(), reason);
+    assert.equal(f.env(), before);
+    assert.equal(f.calls(), '', 'nothing is started');
+    assert.equal(existsSync(failedFile(f)), false, 'left out on purpose, not a failure');
+    assert.equal(f.lan(['status']).stdout.trim(), `LAN fallback is off.\n${reason}`);
+    const on = f.lan(['on', 'auto']);
+    assert.equal(on.status, 0, on.stderr + on.stdout);
+    assert.equal(readEnv(f.envPath).LAN_ENABLED, 'true');
+    const upgrade = f.lan(['default']);
+    assert.equal(upgrade.status, 0, upgrade.stderr);
+    assert.equal(readEnv(f.envPath).LAN_ENABLED, 'true', 'turned on by hand stays on');
+    assert.doesNotMatch(upgrade.stderr, /rented/);
+    assert.match(f.calls(), / up -d --no-deps --wait --wait-timeout 60 lan-signer gateway-lan$/m);
+    assert.equal(f.lan(['off']).status, 0);
+    assert.match(f.lan(['status']).stdout, /^LAN fallback is off: it was turned off on this server/, "the operator's off is said before the host");
+  } finally { clean(f); }
+});
+
+test('lan.sh default that cannot turn it on exits 0, records why for status and doctor, and a later on or off removes the record', () => {
+  const noRoute = { WAREHOUSE_LAN_INTERFACES: JSON.stringify([{ name: 'ens33', address: '192.168.77.5', prefix: 24, defaultRoute: false }]) };
+  const f = fixture();
+  try {
+    const before = f.env();
+    const run = f.lan(['default'], { ...linux(f), ...noRoute });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(f.env(), before);
+    assert.match(run.stderr, /Warning: the LAN fallback could not be turned on by default/);
+    assert.match(readFileSync(failedFile(f), 'utf8'), /^There is no default route, so "auto" cannot pick/);
+    const status = f.lan(['status'], noRoute).stdout.trim().split('\n');
+    assert.equal(status[0], 'LAN fallback is off.');
+    assert.match(status[1], /^The LAN fallback could not be turned on by default at setup or upgrade: There is no default route.*To try again: bash scripts\/lan\.sh on auto$/);
+    assert.equal(lanDefaultFailedWarning(readEnv(f.envPath), f.state), status[1]);
+    assert.equal(lanDefaultFailedWarning({ ...readEnv(f.envPath), LAN_ENABLED: 'true' }, f.state), null, 'silent once it is on');
+    assert.equal(f.lan(['on', '192.168.77.5']).status, 0);
+    assert.equal(existsSync(failedFile(f)), false);
+  } finally { clean(f); }
+  const sick = fixture();
+  try {
+    const before = sick.env();
+    const run = sick.lan(['default'], { ...linux(sick), FAKE_FAIL_UP: 'yes' });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(sick.env(), before);
+    assert.match(readFileSync(failedFile(sick), 'utf8'), /^The gateway-lan service did not become healthy/);
+    assert.equal(sick.lan(['off']).status, 0);
+    assert.equal(existsSync(failedFile(sick)), false);
+  } finally { clean(sick); }
+});
+
+test('doctor says the fallback cannot follow an address without the monitoring checker, only while it is on', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'warehouse-lan-doctor-'));
+  try {
+    const follows = lanOn => checkerWarnings(dir, { checkerActive: false, unit: 'x.timer', lanOn }).filter(line => /does not follow a changed address/.test(line));
+    assert.equal(follows(true).length, 1);
+    assert.match(follows(true)[0], /bash scripts\/lan\.sh on auto by hand/);
+    assert.deepEqual(follows(false), []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------------------------------------------------------------- WH-700: following a changed address
+const iface = (name, address, prefix = 24) => ({ name, address, prefix, cidr: normalizeCidr(`${address}/${prefix}`), defaultRoute: false });
+const followEnv = { LAN_ENABLED: 'true', LAN_BIND_IP: '192.168.1.52', LAN_HTTP_PORT: '8080', LAN_CIDR: '192.168.1.0/24' };
+
+test('follow plan: the new private address of the recorded interface, never a guess and never a public address', () => {
+  const plan = (interfaces, name = 'ens33', env = followEnv) => followPlan(env, interfaces, name);
+  assert.deepEqual(plan([iface('ens33', '192.168.1.60')], 'ens33', { ...followEnv, LAN_ENABLED: 'false' }), { action: 'none' });
+  assert.deepEqual(plan([iface('ens33', '192.168.1.52')]), { action: 'start' });
+  assert.deepEqual(plan([iface('ens33', '192.168.1.60'), iface('wlan0', '192.168.1.61')]), { action: 'move', ip: '192.168.1.60', cidr: '192.168.1.0/24', from: '192.168.1.52' });
+  assert.deepEqual(plan([iface('ens33', '10.0.0.9')]), { action: 'move', ip: '10.0.0.9', cidr: '10.0.0.0/24', from: '192.168.1.52' }, 'a new network: its own range');
+  assert.deepEqual(plan([iface('ens33', '10.0.0.9'), iface('ens33', '192.168.1.70')]), { action: 'move', ip: '192.168.1.70', cidr: '192.168.1.0/24', from: '192.168.1.52' });
+  for (const [interfaces, name, reason] of [
+    [[iface('wlan0', '192.168.1.60')], 'ens33', /interface ens33 of the LAN fallback has no private IPv4 address now/],
+    [[], 'ens33', /has no private IPv4 address now/],
+    [[iface('ens33', '203.0.113.7')], 'ens33', /has no private IPv4 address now/],
+    [[iface('ens33', '10.0.0.9'), iface('ens33', '10.0.1.9')], 'ens33', /several private addresses/],
+    [[iface('ens33', '192.168.1.60'), iface('ens33', '192.168.1.61')], 'ens33', /several private addresses/],
+    [[iface('ens33', '192.168.1.60'), iface('wlan0', '192.168.1.61')], '', /Several addresses of this host are inside/],
+    [[iface('ens33', '10.0.0.9')], '', /No address of this host is inside/],
+  ]) {
+    const result = plan(interfaces, name);
+    assert.equal(result.action, 'wait', JSON.stringify(interfaces));
+    assert.match(result.reason, reason);
+  }
+  assert.deepEqual(plan([iface('eth1', '192.168.1.60'), iface('eth2', '10.0.0.9')], ''), { action: 'move', ip: '192.168.1.60', cidr: '192.168.1.0/24', from: '192.168.1.52' });
+});
+
+const moved = list => ({ WAREHOUSE_LAN_INTERFACES: JSON.stringify(list.map(([name, address]) => ({ name, address, prefix: 24, defaultRoute: true }))) });
+const lastLine = run => run.stdout.trim().split('\n').at(-1);
+
+test('lan.sh follow moves the listener to the new address, keeping the port and the range', () => {
+  const f = fixture();
+  try {
+    assert.equal(f.lan(['on', 'auto', '--port', '8181'], { FAKE_LAN_PORTS: '192.168.77.5:8181->8080/tcp' }).status, 0);
+    const run = f.lan(['follow'], { ...moved([['ens33', '192.168.77.9']]), FAKE_LAN_PORTS: '192.168.77.9:8181->8080/tcp' });
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+    assert.equal(lastLine(run), 'LAN follow: moved: from 192.168.77.5 to 192.168.77.9 (allowed clients 192.168.77.0/24).');
+    const env = readEnv(f.envPath);
+    assert.deepEqual([env.LAN_ENABLED, env.LAN_BIND_IP, env.LAN_HTTP_PORT, env.LAN_CIDR], ['true', '192.168.77.9', '8181', '192.168.77.0/24']);
+  } finally { clean(f); }
+});
+
+test('lan.sh follow does not move when there is no address, several, or only a public one', () => {
+  const f = fixture();
+  try {
+    assert.equal(f.lan(['on', 'auto']).status, 0);
+    const before = f.env();
+    const calls = f.calls();
+    for (const list of [[], [['ens33', '192.168.77.9'], ['ens33', '192.168.77.10']], [['ens33', '203.0.113.7']], [['wlan9', '192.168.77.9']]]) {
+      const run = f.lan(['follow'], moved(list));
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(lastLine(run), 'LAN follow: waiting: the new address is not known (reason above).', JSON.stringify(list));
+      assert.equal(f.env(), before);
+      assert.equal(f.calls(), calls, 'no docker call');
+    }
+  } finally { clean(f); }
+});
+
+test('lan.sh follow skips while another command holds the lock, an upgrade is unfinished, maintenance is on or the stack was stopped', () => {
+  const f = fixture();
+  try {
+    assert.equal(f.lan(['on', 'auto']).status, 0);
+    const before = f.env();
+    const calls = f.calls();
+    const away = { ...moved([['ens33', '192.168.77.9']]), FAKE_LAN_PORTS: '192.168.77.9:8080->8080/tcp' };
+    // flock(1) holds the lock on its own description while the command runs, as another operator command does.
+    const held = spawnSync('flock', [join(f.state, 'config/operator.lock'), 'bash', join(root, 'scripts/lan.sh'), 'follow'], {
+      encoding: 'utf8', timeout: 60000, env: { ...process.env, WAREHOUSE_STATE_DIR: f.state, ...away },
+    });
+    assert.equal(held.status, 75, held.stderr + held.stdout);
+    assert.equal(held.stdout.trim(), 'LAN follow: skipped: another operator command holds the lock.');
+    for (const marker of ['upgrade-in-progress', 'maintenance', 'stopped-by-operator']) {
+      const file = join(f.state, 'config', marker);
+      writeFileSync(file, '');
+      const run = f.lan(['follow'], away);
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(lastLine(run), `LAN follow: skipped: config/${marker} exists.`);
+      rmSync(file);
+    }
+    assert.equal(f.env(), before);
+    assert.equal(f.calls(), calls);
+  } finally { clean(f); }
+});
+
+test('lan.sh follow starts a listener that is not running (a router that answered late), leaves a running one alone, and does nothing while off', () => {
+  const f = fixture();
+  try {
+    assert.equal(lastLine(f.lan(['follow'])), 'LAN follow: none: the LAN fallback is off.');
+    assert.equal(f.lan(['on', 'auto']).status, 0);
+    const calls = f.calls().split('\n').length;
+    assert.equal(lastLine(f.lan(['follow'])), 'LAN follow: none: gateway-lan is running healthy.');
+    assert.doesNotMatch(f.calls().split('\n').slice(calls - 1).join('\n'), /\bup -d\b/);
+    const run = f.lan(['follow'], { FAKE_LAN_STATE: '' });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(lastLine(run), 'LAN follow: started: gateway-lan is up on 192.168.77.5.');
+    assert.match(f.calls(), / --profile lan up -d --no-deps --wait --wait-timeout 60 lan-signer gateway-lan$/m);
+    const sick = f.lan(['follow'], { FAKE_LAN_STATE: 'exited ', FAKE_FAIL_UP: 'yes' });
+    assert.equal(sick.status, 1);
+    assert.equal(lastLine(sick), 'LAN follow: failed: gateway-lan did not start.');
+  } finally { clean(f); }
+});
+
+test('lan.sh follow: a move that fails leaves compose.env as it was and exits 1', () => {
+  const f = fixture();
+  try {
+    assert.equal(f.lan(['on', 'auto']).status, 0);
+    const before = f.env();
+    const run = f.lan(['follow'], { ...moved([['ens33', '192.168.77.9']]), FAKE_FAIL_UP: 'yes' });
+    assert.equal(run.status, 1);
+    assert.equal(lastLine(run), 'LAN follow: failed: the fallback could not be moved from 192.168.77.5 to 192.168.77.9 (message above); compose.env is as it was.');
+    assert.equal(f.env(), before);
   } finally { clean(f); }
 });

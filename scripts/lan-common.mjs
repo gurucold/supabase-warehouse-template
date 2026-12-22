@@ -170,13 +170,20 @@ export function setEnvLine(text, key, value) {
   return `${text}${text === '' || text.endsWith('\n') ? '' : '\n'}${key}=${value}\n`;
 }
 const removeEnvLine = (text, key) => text.replace(new RegExp(`^${key}=.*\\n?`, 'm'), '');
-// The compose.env text with the LAN turned on: the four values, and `lan` added to COMPOSE_PROFILES beside whatever is there.
+// The compose.env text with the LAN turned on: the four values, and `lan` added to COMPOSE_PROFILES beside whatever is there. It also
+// clears the operator's off marker (LAN_OPERATOR_OFF, below): `lan.sh on` is the one thing that does.
 export function lanOnText(text, { ip, port, cidr }, current = {}) {
-  let result = text;
+  let result = removeEnvLine(text, 'LAN_OPERATOR_OFF');
   for (const [key, value] of Object.entries({ LAN_ENABLED: 'true', LAN_BIND_IP: ip, LAN_HTTP_PORT: port, LAN_CIDR: cidr })) result = setEnvLine(result, key, value);
   const profiles = profileList(current.COMPOSE_PROFILES);
   return setEnvLine(result, 'COMPOSE_PROFILES', (profiles.includes('lan') ? profiles : [...profiles, 'lan']).join(','));
 }
+// The name of the host's interface that had the address when `lan.sh on` succeeded, kept in this file of the state (not in compose.env):
+// `lan.sh follow` reads it to find the new address of that same interface when the router gives the host another one (WH-700). `lan.sh off`
+// removes it. Only a plain interface name is written or read.
+export const LAN_INTERFACE_FILE = 'config/lan-interface';
+export const INTERFACE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,31}$/;
+export const lanInterfaceName = text => { const name = String(text ?? '').trim(); return INTERFACE_NAME.test(name) ? name : ''; };
 // Turned off: the values go back to the defaults of .env.example (a line the file does not have is not added, but LAN_ENABLED is
 // always written, so the state is explicit), and `lan` leaves COMPOSE_PROFILES, which is removed when nothing else is in it.
 export function lanOffText(text, current = {}) {
@@ -186,6 +193,38 @@ export function lanOffText(text, current = {}) {
   }
   const rest = profileList(current.COMPOSE_PROFILES).filter(item => item !== 'lan');
   return rest.length ? setEnvLine(result, 'COMPOSE_PROFILES', rest.join(',')) : removeEnvLine(result, 'COMPOSE_PROFILES');
+}
+// What `lan.sh off` writes: the text of lanOffText and LAN_OPERATOR_OFF=true, the record that the operator chose off. Setup and upgrade
+// turn the fallback on by default (lanChoice) but never while this line is there; only `lan.sh on` removes it (lanOnText).
+export const lanOperatorOffText = (text, current = {}) => setEnvLine(lanOffText(text, current), 'LAN_OPERATOR_OFF', 'true');
+
+// ---------------------------------------------------------------- on by default (WH-700)
+// Whether setup and upgrade may turn the fallback on by themselves, read from the raw compose.env text (readEnv drops the comment this
+// needs). Returns 'on' (it is on: LAN_ENABLED=true), 'off' (the operator turned it off) or 'never' (nobody chose; turn it on).
+// - LAN_OPERATOR_OFF=true: off, written by `lan.sh off` from this version on.
+// - A compose.env of an older version has no marker, and both of its "off" states read LAN_ENABLED=false to readEnv. The line tells them
+//   apart: configure.mjs copies the line of .env.example with its comment ("LAN_ENABLED=false   # true while the fallback is on; ...")
+//   and never rewrites it, while every `lan.sh off` (setEnvLine, the same code since the fallback first shipped) replaces the whole line
+//   with a bare LAN_ENABLED=false. So: no LAN_ENABLED line (a version before the fallback) or the line of .env.example as it was copied
+//   is 'never'; a bare false, or any other value (a hand edit), is 'off'. Where it cannot be told, it stays off.
+// The first LAN_ENABLED line counts, as for setEnvLine and the sed reads of the shell scripts.
+const TEMPLATE_OFF_LINE = /^false\s+# true while the fallback is on\b/;
+export function lanChoice(text) {
+  const enabled = /^LAN_ENABLED=(.*)$/m.exec(String(text ?? ''));
+  if (enabled && enabled[1] === 'true') return 'on';
+  if (/^LAN_OPERATOR_OFF=true$/m.test(String(text ?? ''))) return 'off';
+  if (!enabled || TEMPLATE_OFF_LINE.test(enabled[1])) return 'never';
+  return 'off';
+}
+
+// When `lan.sh default` could not turn the fallback on (no usable private address, the port taken: spec step 2), it writes the reason to
+// this file of the state; `lan.sh on` and `lan.sh off` remove it. doctor and the checker (watch.mjs, lan_default_failed) report it while the
+// fallback is still off. `text` is the file's content, or null when there is none.
+export const LAN_DEFAULT_FAILED_FILE = 'config/lan-default-failed';
+export function lanDefaultFailure(text) {
+  if (text === null || text === undefined) return null;
+  const reason = String(text).replace(/[\r\n]+/g, ' ').trim().slice(0, 400) || 'no reason was recorded';
+  return `The LAN fallback could not be turned on by default at setup or upgrade: ${reason} The public services are not affected. To try again: bash scripts/lan.sh on auto`;
 }
 
 // ---------------------------------------------------------------- the probe of the signer (WH-133)

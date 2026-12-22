@@ -78,14 +78,14 @@ SELECT pg_temp.col_login('9888888833') AS staff_claims \gset
 SELECT pg_temp.col_login('9888888834') AS customer_claims \gset
 SELECT pg_temp.col_login('9888888835') AS other_claims \gset
 
--- The six internal columns plus the charging rule stored on the invoice (migration 164: charge_step_days, charge_minimum_days, total_rounding; read only through the RPCs), plus the version token updated_at (migration 121: not granted, read only through the RPCs) and cancelled_by (migration 134: who
--- cancelled an invoice, read through get_invoice_detail and get_invoice_data by staff and above), and every other column of the table by name (what
+-- The six internal columns plus the charging rule stored on the invoice (migration 164: charge_step_days, charge_minimum_days, total_rounding; read only through the RPCs), plus the version token updated_at (migration 121: not granted, read only through the RPCs), cancelled_by (migration 134: who
+-- cancelled an invoice, read through get_invoice_detail and get_invoice_data by staff and above), created_by and deleted_by (WH-764 migration 315: revoked from authenticated), and every other column of the table by name (what
 -- a direct read has to send now that `*` is refused).
-SELECT ARRAY['discount_reason','discount_set_by','discount_set_at','zero_charge_reason','zero_charge_set_by','zero_charge_set_at','updated_at','cancelled_by','charge_step_days','charge_minimum_days','total_rounding'] AS internal \gset
+SELECT ARRAY['discount_reason','discount_set_by','discount_set_at','zero_charge_reason','zero_charge_set_by','zero_charge_set_at','updated_at','cancelled_by','created_by','deleted_by','charge_step_days','charge_minimum_days','total_rounding'] AS internal \gset
 SELECT string_agg(quote_ident(attname), ',' ORDER BY attnum) AS open_columns, count(*) AS open_count
  FROM pg_attribute WHERE attrelid='public.invoice'::regclass AND attnum>0 AND NOT attisdropped AND attname <> ALL(:'internal'::name[]) \gset
-SELECT pg_temp.col_assert((SELECT count(*)=11 FROM pg_attribute WHERE attrelid='public.invoice'::regclass AND attname=ANY(:'internal'::name[]) AND NOT attisdropped)
- AND :open_count>=21,'the table has the six internal columns, the version token, cancelled_by and the others');
+SELECT pg_temp.col_assert((SELECT count(*)=13 FROM pg_attribute WHERE attrelid='public.invoice'::regclass AND attname=ANY(:'internal'::name[]) AND NOT attisdropped)
+ AND :open_count>=19,'the table has the 13 internal/ungranted columns (incl. created_by, deleted_by from WH-764) and the others');
 
 -- Fixture, as the administrator: two customers, each with one login; one
 -- one-time receipt of 20 bags for the first, dispatched in full. Staff invoice
@@ -213,12 +213,14 @@ SELECT pg_temp.col_assert((SELECT discount_reason='Handling surcharge agreed' AN
 RESET ROLE;
 
 -- ---------------------------------------------------------------------------
--- 5. Migration 134: a cancelled invoice. The three cancellation columns are open like deleted_at and deleted_by; the six internal ones stay closed.
+-- 5. Migration 134 / WH-764 migration 315: a cancelled invoice. cancelled_at, cancel_reason and deleted_at are open; cancelled_by, created_by, deleted_by and the six internal ones stay closed.
 -- ---------------------------------------------------------------------------
-SELECT pg_temp.col_assert((SELECT bool_and(has_column_privilege('authenticated','public.invoice',c,'SELECT')) FROM unnest(ARRAY['cancelled_at','cancel_reason','deleted_at','deleted_by']) c)
+SELECT pg_temp.col_assert((SELECT bool_and(has_column_privilege('authenticated','public.invoice',c,'SELECT')) FROM unnest(ARRAY['cancelled_at','cancel_reason','deleted_at']) c)
  AND NOT has_column_privilege('authenticated','public.invoice','cancelled_by','SELECT')
+ AND NOT has_column_privilege('authenticated','public.invoice','created_by','SELECT')
+ AND NOT has_column_privilege('authenticated','public.invoice','deleted_by','SELECT')
  AND (SELECT NOT bool_or(has_column_privilege('authenticated','public.invoice',c,'INSERT,UPDATE')) FROM unnest(ARRAY['cancelled_at','cancelled_by','cancel_reason']) c)
- AND NOT has_column_privilege('anon','public.invoice','cancelled_at','SELECT'),'the app role reads cancelled_at and cancel_reason, not cancelled_by, and writes none; anonymous callers read none');
+ AND NOT has_column_privilege('anon','public.invoice','cancelled_at','SELECT'),'the app role reads cancelled_at, cancel_reason and deleted_at, not cancelled_by/created_by/deleted_by, and writes none; anonymous callers read none');
 SELECT set_config('request.jwt.claims',:'admin_claims',true);
 SET LOCAL ROLE authenticated;
 SELECT public.cancel_invoice(:'invoice_id'::uuid,'Column grant test',NULL) AS cancelled \gset

@@ -10,7 +10,8 @@
 #   offsite.sh status      the settings (never the credentials) and the result of the last upload; reads no network
 #   offsite.sh run [DIR]   upload one backup (default: the newest backup that authenticates), check it, apply the retention.
 #                          Run by scripts/watch-daily.sh after the backup of the night; run by hand for the first upload
-#                          (a large first upload may need more than the nightly time limit; an interrupted run continues).
+#                          (a large first upload may need more than the nightly time limit; an interrupted run continues). Exit 75:
+#                          another upload is still running, and this one was not started.
 #   offsite.sh list        the backups in the bucket under this installation's backup key
 #   offsite.sh verify [--deep] [NAME]
 #                          check a backup in the bucket (default: the newest): every object it needs is there with the right size;
@@ -21,7 +22,8 @@
 #                          rebuild one backup (default: the newest) as an ordinary backup directory DEST/<name> from the bucket;
 #                          needs no installation. Refused before any download when DEST lacks the room for the backup (plus N more
 #                          copies of it the caller makes afterwards, default 0). scripts/restore-host.sh --from-offsite does this
-#                          (with N=1, for the stored files the restore copies) and then restores from it.
+#                          (with N=1, for the stored files the restore copies) and then restores from it. After a break the same
+#                          command fetches only what is missing (DEST/.offsite-fetch holds what is done).
 #
 # How the copy is made. The tool that talks to the bucket is rclone (the S3 backend), which must be installed on the host; it only moves
 # bytes. Everything is encrypted here first, with the backup key and the cipher the USB archives use (scripts/backup-key.sh): the provider
@@ -36,9 +38,15 @@
 #     set stays, is never touched by the new key, and needs the old key to be opened.
 #   - A restore rebuilds the backup directory and gives it to the usual restore, which checks the signed SHA256SUMS and the
 #     storage tree against the backup key: a changed or swapped object in the bucket cannot get through that.
-# Checks after an upload: every object the manifest names is listed with the size it should have; each object uploaded in this run, the
-# manifest, and a seventh of all objects (a different seventh each weekday, so each object is read back weekly) are downloaded,
-# decrypted and checked against their own name. Any mismatch is a failed upload.
+#   - A file that has not changed since the last run is not packed again: config/offsite.index (signed with the backup key) says what it was
+#     then, and the signed list of the backup says that it is the same. In any doubt it is packed and checked (see plan_upload).
+#   - The upload does not hold the operator lock (only while it chooses the backup), so the night's backup, an upgrade and the checker's
+#     repairs go on beside a first upload of many hours. It has a lock of its own; the backup it sends is not pruned meanwhile.
+# Checks after an upload: every object the manifest names is listed with the size it should have; the manifest and each object that was sent and
+# not read back yet are downloaded, decrypted and checked against their own name. Then the old objects, those read longest ago first: a
+# seventh of all a night, for at most 30 minutes (WAREHOUSE_OFFSITE_READ_SECS, in seconds, also in config/compose.env); the next night goes on
+# after them. Every object of the newest backup is to be read once in 30 days, and when one was not, offsite_upload_failed says how many. Any
+# mismatch is a failed upload, and the damaged object is sent again by the next run.
 # Retention in the bucket (this key's set): the last 14 backups and the first backup of each of the last 12 calendar months; the others'
 # manifests are removed, then every object no kept manifest names and older than 2 days. Nothing is removed unless every kept manifest
 # could be read.
@@ -54,12 +62,37 @@ die() { echo "$*" >&2; exit 1; }
 source "$ROOT/scripts/backup-key.sh"
 
 KEEP_NIGHTLY=14 KEEP_MONTHS=12 GC_MIN_AGE=2d
+# Reading old files back: the time a night gives to it (WAREHOUSE_OFFSITE_READ_SECS in the environment or in config/compose.env, else 30 minutes),
+# and the days within which every file of the newest backup is read once. READ_BATCH is what is downloaded at once for a check (a larger file goes alone), FETCH_BATCH the same for a restore.
+READ_SECS=1800 READ_DAYS=30 READ_BATCH=33554432 FETCH_BATCH=268435456
 OFF_ENDPOINT='' OFF_BUCKET='' OFF_REGION='' OFF_RATE='' OFF_AKID='' OFF_SECRET=''
-WORK='' RC_ERR='' LISTING=''
+WORK='' RC_ERR='' LISTING='' READ_DONE=0
+INDEX_STATE='' MARKER='' PART='' FETCH_DROP=0
 # rclone's patience. `on` lowers it for its check, so an endpoint that cannot be reached is said in seconds, not minutes.
 RC_RETRIES=3 RC_LL_RETRIES=5 RC_CONTIMEOUT=30s RC_TIMEOUT=5m
-cleanup() { local s=$?; trap - EXIT; [[ -z "$WORK" ]] || rm -rf -- "$WORK"; exit "$s"; }
+# However a run ends (also at its time limit), what it has done so far is written down first, so that the next one goes on from there.
+cleanup() {
+  local s=$? pid
+  trap '' HUP INT TERM   # a second signal (timeout sends one to this process and one to its group) must not cut this short
+  trap - EXIT
+  # The parallel steps of a check or a fetch end first: nothing may write into the work folder, or go on, once the lock is free.
+  for pid in $(jobs -p); do kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done
+  # The record is written anew from whole lines only: a file counts as sent or as read back when that was finished before the stop. One that
+  # was half written when the signal came has no signature and another name; it is removed (this run still holds the lock of the uploads).
+  if [[ -n "$INDEX_STATE" ]]; then
+    index_save "$INDEX_STATE" || true
+    rm -f -- "$INDEX_STATE"/config/offsite.index.?????? || true
+  fi
+  [[ -z "$MARKER" ]] || rm -f -- "$MARKER" || true
+  [[ -z "$PART" ]] || fetch_leave || true
+  [[ -z "$WORK" ]] || rm -rf -- "$WORK"
+  exit "$s"
+}
 trap cleanup EXIT
+# Without these a signal ends bash and the clean-up does not run. The exit code still says which signal it was (128 plus its number).
+trap "trap '' HUP INT TERM; exit 129" HUP
+trap "trap '' HUP INT TERM; exit 130" INT
+trap "trap '' HUP INT TERM; exit 143" TERM
 
 # ---------------------------------------------------------------- retention (pure)
 # Names on standard input; the names to keep on standard output, oldest first.
@@ -136,7 +169,7 @@ rc() {
         RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID="$OFF_AKID" RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY="$OFF_SECRET" RCLONE_CONFIG_OFFSITE_ENV_AUTH=false
       [[ -z "$OFF_REGION" ]] || export RCLONE_CONFIG_OFFSITE_REGION="$OFF_REGION"
     fi
-    exec rclone "$@" ${OFF_RATE:+--bwlimit "${OFF_RATE}M"} --retries "$RC_RETRIES" --low-level-retries "$RC_LL_RETRIES" --contimeout "$RC_CONTIMEOUT" --timeout "$RC_TIMEOUT" -q
+    exec rclone "$@" ${OFF_RATE:+--bwlimit "${OFF_RATE}M"} --retries "$RC_RETRIES" --low-level-retries "$RC_LL_RETRIES" --contimeout "$RC_CONTIMEOUT" --timeout "$RC_TIMEOUT" -q 8>&- 9>&-
   ) 2>"$errf" || status=$?
   text="$(grep -v '^[[:space:]]*$' "$errf" 2>/dev/null | tail -n 1 | cut -c1-300 || true)"
   [[ -z "$OFF_SECRET" ]] || text="${text//"$OFF_SECRET"/***}"
@@ -202,39 +235,131 @@ read_manifest() {
 # Calls CMD MODE SIZE ID PATH for each file line of a plain manifest.
 valid_relpath() { [[ -n "$1" && "$1" != /* && "$1" != */ && "$1" != *$'\n'* && "$1" != ".." && "$1" != ../* && "$1" != */../* && "$1" != */.. && "$1" != . && "$1" != ./* && "$1" != */./* ]]; }
 
-# Download one object and check it is what its name says (decrypt, hash the tar, HMAC); the tar is left in OUT when given.
-fetch_object() {
-  local id="$1" out="${2:-/dev/null}" sum
-  rc cat "$BASE/objects/$id" > "$WORK/obj.enc" || { echo "Could not download object ${id:0:12}...: $RC_ERR" >&2; return 1; }
-  backup_decrypt "$BACKUP_KEY" < "$WORK/obj.enc" > "$WORK/obj.tar" 2>/dev/null || { echo "Object ${id:0:12}... does not decrypt." >&2; return 1; }
-  sum="$(sha256sum < "$WORK/obj.tar" | cut -d' ' -f1)"
+# object_ok FILE ID [TAR]: the downloaded FILE is what its name says (decrypt, hash the tar, HMAC); the tar is left in TAR when given.
+object_ok() {
+  local file="$1" id="$2" tar="${3:-}" sum
+  if [[ -n "$tar" ]]; then
+    backup_decrypt "$BACKUP_KEY" < "$file" > "$tar" 2>/dev/null || { echo "Object ${id:0:12}... does not decrypt." >&2; return 1; }
+    sum="$(sha256sum < "$tar" | cut -d' ' -f1)" || return 1
+  else
+    sum="$(backup_decrypt "$BACKUP_KEY" < "$file" 2>/dev/null | sha256sum | cut -d' ' -f1)" || { echo "Object ${id:0:12}... does not decrypt." >&2; return 1; }
+  fi
   [[ "$(object_id "$sum")" == "$id" ]] || { echo "Object ${id:0:12}... in the bucket is not what its name says (changed or damaged)." >&2; return 1; }
-  [[ "$out" == /dev/null ]] || mv -f -- "$WORK/obj.tar" "$out"
-  rm -f -- "$WORK/obj.enc" "$WORK/obj.tar"
+}
+# At most N at the same time, and never more than the host has processors.
+jobs_for() { local n; n="$(nproc 2>/dev/null || echo 1)"; [[ "$n" =~ ^[1-9][0-9]*$ ]] || n=1; ((n < $1)) || n="$1"; printf '%s\n' "$n"; }
+# make_batches LIST BYTES FILES: splits LIST ("<id> <size> ..." lines) into $WORK/batch/0000001 and so on, each with at most BYTES (a larger
+# file goes alone) and at most FILES lines.
+make_batches() {
+  rm -rf -- "$WORK/batch" && mkdir -- "$WORK/batch" || return 1
+  OUT_DIR="$WORK/batch" LC_ALL=C awk -v bytes="$2" -v files="$3" '
+    out != "" && (n >= files || sum + $2 > bytes) { close(out); out = "" }
+    out == "" { out = sprintf("%s/%07d", ENVIRON["OUT_DIR"], ++k); n = 0; sum = 0 }
+    { print > out; n++; sum += $2 }' "$1"
+}
+# get_objects BATCH DIR N: downloads the objects of a batch into DIR, N at the same time. A file already whole in DIR is not fetched again.
+# rclone says nothing about an object that is not there, so the caller looks whether each file has arrived, whatever this returns.
+get_objects() {
+  awk '{ print $1 }' "$1" > "$WORK/get.list" || return 1
+  rc copy "$BASE/objects" "$2" --files-from-raw "$WORK/get.list" --no-traverse --transfers "$3" --checkers "$3"
 }
 
-# verify_manifest PLAIN_MANIFEST MODE [IDFILE]: sizes of all objects; deep (download and check) for MODE=all, MODE=slice (the objects whose
-# name falls in today's seventh) and the ids listed in IDFILE. Prints the problems; returns non-zero if there is one.
-verify_manifest() {
-  local manifest="$1" mode="$2" idfile="${3:-}" line size id dow bad=0 checked=0 listing
-  local -A have=() deep=()
-  dow="$(date -u +%w)"
+# check_listed MANIFEST: every object a plain manifest names is in the bucket with the size it should have. One listing, no download.
+check_listed() {
   remote_list "$BASE/objects" || { echo "Could not list the bucket: ${RC_ERR:-no detail}" >&2; return 1; }
-  listing="$LISTING"
-  while read -r size id; do [[ -z "$id" ]] || have[$id]="$size"; done <<<"$listing"
-  if [[ -n "$idfile" && -f "$idfile" ]]; then while read -r id; do [[ -z "$id" ]] || deep[$id]=1; done < "$idfile"; fi
-  while IFS= read -r line; do
-    [[ "$line" =~ ^F\ ([0-7]{3,4})\ ([0-9]+)\ ([0-9a-f]{64})\ (.+)$ ]] || continue
-    size="${BASH_REMATCH[2]}" id="${BASH_REMATCH[3]}"
-    if [[ -z "${have[$id]:-}" ]]; then echo "Missing in the bucket: ${BASH_REMATCH[4]}" >&2; bad=$((bad + 1)); continue; fi
-    if [[ "${have[$id]}" != "$((size + 16))" ]]; then echo "Wrong size in the bucket: ${BASH_REMATCH[4]}" >&2; bad=$((bad + 1)); continue; fi
-    if [[ "$mode" == all || -n "${deep[$id]:-}" || ( "$mode" == slice && $((16#${id:0:6} % 7)) == "$dow" ) ]]; then
-      checked=$((checked + 1))
-      fetch_object "$id" || bad=$((bad + 1))
-    fi
-  done < "$manifest"
-  VERIFIED_DEEP=$checked
-  ((bad == 0)) || { echo "$bad problem(s) in the copy in the bucket." >&2; return 1; }
+  printf '%s\n' "$LISTING" > "$WORK/objects.list" || return 1
+  LC_ALL=C awk '
+    stage == 1 { have[$2] = $1 ""; next }
+    $1 == "F" {
+      path = $0; for (i = 0; i < 4; i++) path = substr(path, index(path, " ") + 1)
+      if (!($4 in have)) { print "Missing in the bucket: " path > "/dev/stderr"; bad++ }
+      else if (have[$4] != sprintf("%.0f", $3 + 16)) { print "Wrong size in the bucket: " path > "/dev/stderr"; bad++ }
+    }
+    END { if (bad) { print bad " problem(s) in the copy in the bucket." > "/dev/stderr"; exit 1 } }' stage=1 "$WORK/objects.list" stage=2 "$1"
+}
+
+# read_back LIST [STOP_AT]: downloads the objects of LIST ("<id> <size>" lines) in batches and checks each against its own name. The good ids go
+# to $WORK/read.ok and the damaged ones to $WORK/read.bad, each problem to standard error; READ_DONE counts the good ones. No new batch is
+# started once this process is STOP_AT seconds old (0: no limit). Returns non-zero when there was a problem.
+read_back() {
+  local list="$1" stop_at="${2:-0}" jobs batch why w n id size pid bad=0
+  local -a pids
+  [[ -s "$list" ]] || return 0
+  jobs="$(jobs_for 4)"
+  make_batches "$list" "$READ_BATCH" 200 || { echo 'The check could not be prepared.' >&2; return 1; }
+  for batch in "$WORK/batch"/*; do
+    ((stop_at == 0 || SECONDS < stop_at)) || break
+    rm -rf -- "$WORK/in" "$WORK"/ok.? "$WORK"/bad.? && mkdir -- "$WORK/in" || return 1
+    why='it is not there'
+    get_objects "$batch" "$WORK/in" 8 || why="${RC_ERR:-no detail}"
+    pids=()
+    for ((w = 0; w < jobs; w++)); do
+      (
+        n=0; bad=0; : > "$WORK/ok.$w"; : > "$WORK/bad.$w"
+        while read -r id size; do
+          ((n++ % jobs == w)) || continue
+          if [[ ! -f "$WORK/in/$id" ]]; then echo "Could not download object ${id:0:12}...: $why" >&2; bad=1
+          elif object_ok "$WORK/in/$id" "$id"; then printf '%s\n' "$id" >> "$WORK/ok.$w"
+          else printf '%s\n' "$id" >> "$WORK/bad.$w"; bad=1; fi
+        done < "$batch"
+        exit "$bad"
+      ) 8>&- 9>&- &
+      pids+=("$!")
+    done
+    for pid in "${pids[@]}"; do wait "$pid" || bad=1; done
+    READ_DONE=$((READ_DONE + $(cat -- "$WORK"/ok.? | wc -l)))
+    cat -- "$WORK"/ok.? >> "$WORK/read.ok"; cat -- "$WORK"/bad.? >> "$WORK/read.bad"
+    index_checkpoint
+  done
+  rm -rf -- "$WORK/in" "$WORK/batch" "$WORK"/ok.? "$WORK"/bad.?
+  return "$bad"
+}
+
+# ---------------------------------------------------------------- the record of what is in the bucket (config/offsite.index)
+# One line per file of the backup last sent: "<sha256 in the signed list> <size>:<time>:<inode>:<birth> <mode> <size of the tar> <object> <state>
+# <first seen> <last read back> <path>", signed with the backup key. State: S sent and not read back yet, F found in the bucket and not read back
+# yet, K read back and good, X read back and damaged (sent again by the next run). It saves the packing of files that have not changed and is
+# never needed for a restore: without it, or when its signature, the key or the bucket is another, every file is packed and checked again.
+INDEX_HEADER=warehouse-offsite-index-v1
+INDEX_SAVED=0
+index_where() { printf '%s %s\n' "$OFF_ENDPOINT" "$BASE" | sha256sum | cut -d' ' -f1; }
+# index_load STATE OUT: the lines of a record that is ours and belongs to this bucket; nothing otherwise.
+index_load() {
+  local file="$1/config/offsite.index" out="$2" last
+  : > "$out" || return 1
+  [[ -f "$file" && ! -L "$file" ]] || return 0
+  last="$(tail -n 1 -- "$file" | tr -d '\0')"
+  [[ "$last" =~ ^mac\ [0-9a-f]{64}$ ]] || return 0
+  head -n -1 -- "$file" > "$out.body" || return 1
+  if [[ "$last" == "mac $(backup_hmac "$BACKUP_KEY" "$INDEX_HEADER" < "$out.body")" && "$(sed -n 1p "$out.body")" == "$INDEX_HEADER" \
+     && "$(sed -n 2p "$out.body")" == "at $(index_where)" ]]; then tail -n +3 -- "$out.body" > "$out" || return 1; fi
+  rm -f -- "$out.body"
+}
+# index_save STATE: writes the record from what this run knows: the unchanged files, those packed so far, and for those it has not come to yet
+# the line of the last record; with the result of every read-back so far. $WORK/index.body is the same without the signature.
+index_save() {
+  local state="$1" tmp
+  LC_ALL=C awk -v now="$(date +%s)" -v header="$INDEX_HEADER" -v at="$(index_where)" '
+    BEGIN { print header; print "at " at }
+    stage == 1 { ok[$1] = 1; next }
+    stage == 2 { bad[$1] = 1; next }
+    {
+      path = $0; for (i = 0; i < 8; i++) path = substr(path, index(path, " ") + 1)
+      if (path in written) next
+      written[path] = 1; state = $6; last = $8 ""
+      if ($5 in bad) state = "X"; else if ($5 in ok) { state = "K"; last = now "" }
+      print $1, $2, $3, $4, $5, state, $7, last, path
+    }' stage=1 "$WORK/read.ok" stage=2 "$WORK/read.bad" stage=3 "$WORK/index.known" "$WORK/index.new" "$WORK/index.old" > "$WORK/index.next" || return 1
+  mv -f -- "$WORK/index.next" "$WORK/index.body" || return 1
+  tmp="$(mktemp "$state/config/offsite.index.XXXXXX")" || return 1
+  { cat -- "$WORK/index.body" && printf 'mac %s\n' "$(backup_hmac "$BACKUP_KEY" "$INDEX_HEADER" < "$WORK/index.body")"; } > "$tmp" \
+    && chmod 600 "$tmp" && mv -f -- "$tmp" "$state/config/offsite.index" || { rm -f -- "$tmp"; return 1; }
+}
+# Once a minute during a run: a run that is killed loses no more than that.
+index_checkpoint() {
+  [[ -n "$INDEX_STATE" ]] && ((SECONDS - INDEX_SAVED >= 60)) || return 0
+  INDEX_SAVED=$SECONDS
+  index_save "$INDEX_STATE" || echo 'Warning: config/offsite.index could not be written; files already sent are packed again by the next run.' >&2
 }
 
 # ---------------------------------------------------------------- upload
@@ -247,26 +372,84 @@ newest_backup() {
   return 1
 }
 
+# plan_upload STATE DIR: which files of the backup are known to be in the bucket, and which have to be packed. A file is known only when
+# everything agrees with the last record: the signed list of this backup gives the same SHA-256; size, time, mode, inode and birth of the file are
+# the same (a night links an unchanged file, and copies a file anew when its content or its attributes changed); and the bucket lists its object
+# with the size it should have. Anything else, a file system that keeps no birth time included, is packed and checked. The change time cannot
+# stand in for the birth time: every night's link to a file, and every old backup that is removed, changes it. And without either, the number
+# of an inode that was freed and given out again could hide a file of which only the attributes changed.
+# Leaves $WORK/body (the manifest lines of folders and known files), index.known, pack.list ("<sha256|-> <stamp> <mode> <path>" lines) and
+# index.old (the last record's lines of the files to pack).
+plan_upload() {
+  local state="$1" dir="$2" list f kind
+  index_load "$state" "$WORK/index.all" || return 1
+  for f in body index.known index.new index.old pack.list read.ok read.bad; do : > "$WORK/$f" || return 1; done
+  # The time of birth comes from stat: find's %B@ is no real one where find does not ask statx for it (findutils 4.9, Ubuntu 24.04).
+  ( cd -- "$dir" || exit 1
+    for kind in f d; do
+      find . -mindepth 1 -type "$kind" -printf '%P\0' | LC_ALL=C xargs -0 -r stat --printf "$kind %a %s:%.9Y:%i:%.9W %n\n" -- || exit 1
+    done ) | LC_ALL=C sort -t ' ' -k 4 > "$WORK/found" || return 1
+  list="$dir/storage.manifest"; [[ -f "$list" ]] || list=/dev/null
+  OUT_DIR="$WORK" LC_ALL=C awk '
+    function rest(n,  i, s) { s = $0; for (i = 0; i < n; i++) s = substr(s, index(s, " ") + 1); return s }
+    BEGIN { d = ENVIRON["OUT_DIR"]; body = d "/body"; known = d "/index.known"; pack = d "/pack.list"; old = d "/index.old" }
+    stage == 1 { record[rest(8)] = $0; next }
+    stage == 2 { have[$2] = $1 ""; next }
+    stage == 3 { signed[substr($0, 67)] = substr($0, 1, 64); next }
+    stage == 4 { signed["storage/" substr($0, 67)] = substr($0, 1, 64); next }
+    {
+      path = rest(3)
+      if (length($2) < 3 || length($2) > 4) { print "The mode of " path " cannot be recorded." > "/dev/stderr"; failed = 1; exit }
+      if ($1 == "d") { print "D " $2 " " path > body; next }
+      sum = (path in signed) ? signed[path] : "-"
+      if (path in record) {
+        split(record[path], r, " "); split($3, stamp, ":")
+        if (sum != "-" && r[1] == sum && r[2] == $3 && r[3] == $2 && stamp[4] ~ /^[1-9][0-9.]*$/ && r[6] ~ /^[SFK]$/ &&
+            (r[5] in have) && have[r[5]] == sprintf("%.0f", r[4] + 16)) {
+          print "F " $2 " " r[4] " " r[5] " " path > body; print record[path] > known; next
+        }
+        print record[path] > old
+      }
+      print sum " " $3 " " $2 " " path > pack
+    }
+    END { if (failed) exit 1 }' stage=1 "$WORK/index.all" stage=2 "$WORK/objects.list" stage=3 "$dir/SHA256SUMS" stage=4 "$list" stage=5 "$WORK/found"
+}
+
 cmd_run() {
-  local state dir name now manifest plain have_file listing size id sum path mode line count=0 sent=0 sent_bytes=0 ptr kept largest need free
+  local state dir name plain size id sum path mode line stamp signed state_ seen last_read rest
+  local count sent=0 sent_bytes=0 largest need free started daily=no budget left behind oldest note=''
   state="$(. "$ROOT/scripts/operator-lock.sh"; operator_state)" || exit 1
   . "$ROOT/scripts/operator-lock.sh"
   [[ "$(conf_get "$state/config/offsite.conf" ENABLED)" == yes ]] || { echo 'The off-site copy is off.' >&2; exit 0; }
   fail() { write_status "$state" failed "$1" "${@:2}" || true; echo "Off-site copy failed: $1" >&2; exit 1; }
+  # One upload at a time, under a lock of its own (config/offsite.lock, descriptor 8). A second one is not a failure: it leaves the first alone.
+  exec 8>"$state/config/offsite.lock"
+  if ! flock -w 5 8; then
+    echo "An upload ($(sed -n 1p "$state/config/offsite.uploading" 2>/dev/null || true)) is still running; this one was not started." >&2; exit 75
+  fi
   load_conf "$state" || fail "settings or credentials are not usable (see the message above)"
   need_rclone || fail 'rclone is not usable on this host'
   backup_key_load "$state/config/backup.key" || fail 'the backup key is not usable'
   backup_escrow_ok "$state" || fail "the backup key copy is not confirmed (${BACKUP_ESCROW_PROBLEM}); without the key the off-site copy cannot be opened: bash scripts/backup-key-escrow.sh show"
+  [[ ! -e "/proc/$$/fd/9" || ! "/proc/$$/fd/9" -ef "$state/config/operator.lock" ]] || daily=yes
   operator_lock_or_inherited "$state" 2>/dev/null || fail 'another operator command holds the lock'
   dir="${1:-}"
   if [[ -z "$dir" ]]; then dir="$(newest_backup "$state")" || fail 'there is no backup that authenticates'; fi
   dir="${dir%/}"; name="$(basename -- "$dir")"
   [[ "$name" =~ ^warehouse-[0-9]{8}T[0-9]{6}Z$ && -d "$dir" && ! -L "$dir" ]] || fail "not a backup directory: $dir"
   BACKUP_TREE=skip WAREHOUSE_BACKUP_KEY_FILE="$state/config/backup.key" backup_authenticate "$dir" false >/dev/null 2>&1 || fail "$name does not authenticate; it was not uploaded"
-  # A run that was killed (SIGKILL, power loss) left its staging folder: a packed file and the plain manifest. Under the operator lock
+  # The operator lock is needed only to choose the backup. A first upload runs for many hours, and the night's backup, an upgrade and the
+  # checker's repairs must not wait for it: from here on the run holds its own lock only. The mark names the backup, and while the lock is
+  # held the pruning keeps that one (scripts/watch.mjs, offsiteUpload). `flock -u` frees the daily pass's lock as well (one open file, inherited
+  # as descriptor 9): the off-site copy is the last step of the pass, which does nothing afterwards that needs it.
+  MARKER="$state/config/offsite.uploading"
+  { printf '%s\n' "$name" && { [[ "$daily" == no ]] || printf 'daily\n'; }; } > "$MARKER" || fail "could not write $MARKER"
+  flock -u 9; exec 9>&-
+  # A run that was killed (SIGKILL, power loss) left its staging folder: a packed file and the plain manifest. Under this run's lock
   # no other run uses one, so this script's own leftovers are removed: folders only (find does not follow a link), owned by this user.
   find "$state/backups" -mindepth 1 -maxdepth 1 -type d -name '.offsite-work.??????' -user "$(id -u)" -exec rm -rf -- {} + \
     || fail "could not remove an earlier run's staging folder in $state/backups"
+  find "$state/config" -mindepth 1 -maxdepth 1 -type f -name 'offsite.index.??????' -user "$(id -u)" -exec rm -f -- {} + || true
   # Room for the staging: the largest file is packed and encrypted there at once (twice its size), with the manifest and 64 MiB to spare.
   largest="$(find "$dir" -type f -printf '%s\n' | LC_ALL=C sort -n | tail -n 1)"
   need=$(( ${largest:-0} * 2 + 67108864 ))
@@ -276,40 +459,53 @@ cmd_run() {
   fi
   make_work "$state/backups"
   set_base
-  now="$(date +%s)"
+  started="$(date +%s)"
 
   remote_list "$BASE/objects" || fail "could not list the bucket: ${RC_ERR:-no detail} (check the credentials and the network)"
-  listing="$LISTING"
-  local -A have=()
-  while read -r size id; do [[ -z "$id" ]] || have[$id]="$size"; done <<<"$listing"
+  printf '%s\n' "$LISTING" > "$WORK/objects.list" || fail 'could not write the list of the bucket'
+  [[ -z "$(LC_ALL=C find "$dir" -mindepth 1 -name $'*\n*' -print -quit)" ]] || fail "a file name with a line break in $name cannot be sent"
+  plan_upload "$state" "$dir" || fail "could not work out which files of $name are new"
+  INDEX_STATE="$state"; INDEX_SAVED=$SECONDS
+  local -A have=() was=()
+  while read -r size id; do [[ -z "$id" ]] || have[$id]="$size"; done < "$WORK/objects.list"
+  while read -r _ _ _ _ id state_ seen last_read _; do
+    # A damaged object is sent again: as if it were not there.
+    if [[ "$state_" == X ]]; then unset "have[$id]"; else was[$id]="$state_ $seen $last_read"; fi
+  done < "$WORK/index.old"
 
-  plain="$WORK/manifest.plain"; : > "$plain.body"
-  : > "$WORK/new.ids"
-  printf '%s\nbackup %s\nkey %s\n' "$MANIFEST_HEADER" "$name" "$(backup_key_fingerprint "$BACKUP_KEY")" > "$plain.body"
-  while IFS= read -r -d '' path; do
-    [[ "$path" != *$'\n'* ]] || fail "a file name with a line break in $name cannot be sent"
+  while IFS= read -r line <&4; do
+    signed="${line%% *}"; rest="${line#* }"; stamp="${rest%% *}"; rest="${rest#* }"; mode="${rest%% *}"; path="${rest#* }"
     valid_relpath "$path" || fail "an unusable file name in $name"
-    if [[ -d "$dir/$path" ]]; then
-      printf 'D %s %s\n' "$(stat -c %a -- "$dir/$path")" "$path" >> "$plain.body"; continue
-    fi
     [[ -f "$dir/$path" && ! -L "$dir/$path" ]] || fail "$path in $name is not a plain file"
-    count=$((count + 1))
     # --no-unquote: the name is taken as it is (GNU tar would otherwise read a backslash in it as an escape and miss the file).
     tar --xattrs --xattrs-include='user.*' --format=posix --pax-option=delete=atime,delete=ctime --numeric-owner --owner=0 --group=0 \
       --no-recursion --no-unquote -C "$dir" -cf "$WORK/file.tar" -- "$path" || fail "could not pack $path"
     sum="$(sha256sum < "$WORK/file.tar" | cut -d' ' -f1)"; size="$(stat -c %s -- "$WORK/file.tar")"
-    id="$(object_id "$sum")"; mode="$(stat -c %a -- "$dir/$path")"
+    id="$(object_id "$sum")"
+    # The record says "unchanged" by the signed list, so a file that is not what that list says is sent as it is and never becomes known.
+    [[ "$signed" == - || "$(sha256sum < "$dir/$path" | cut -d' ' -f1)" == "$signed" ]] || signed=-
     if [[ -z "${have[$id]:-}" || "${have[$id]}" != "$((size + 16))" ]]; then
       backup_encrypt "$BACKUP_KEY" < "$WORK/file.tar" > "$WORK/file.enc" || fail "could not encrypt $path"
       rc copyto "$WORK/file.enc" "$BASE/objects/$id" || fail "the bucket refused the upload of a file: ${RC_ERR:-no detail} (credentials, quota or network)"
-      have[$id]="$size"; sent=$((sent + 1)); sent_bytes=$((sent_bytes + size + 16)); printf '%s\n' "$id" >> "$WORK/new.ids"
+      have[$id]="$((size + 16))"; sent=$((sent + 1)); sent_bytes=$((sent_bytes + size + 16))
       rm -f -- "$WORK/file.enc"
+      was[$id]="S ${EPOCHSECONDS:-$(date +%s)} 0"
     fi
-    printf 'F %s %s %s %s\n' "$mode" "$size" "$id" "$path" >> "$plain.body"
-  done < <(cd "$dir" && find . -mindepth 1 \( -type f -o -type d \) -printf '%P\0' | LC_ALL=C sort -z)
+    printf 'F %s %s %s %s\n' "$mode" "$size" "$id" "$path" >> "$WORK/body"
+    printf '%s %s %s %s %s %s %s\n' "$signed" "$stamp" "$mode" "$size" "$id" "${was[$id]:-F ${EPOCHSECONDS:-$(date +%s)} 0}" "$path" >> "$WORK/index.new"
+    index_checkpoint
+  done 4< "$WORK/pack.list"
   rm -f -- "$WORK/file.tar"
+  count="$(LC_ALL=C grep -ac '^F ' "$WORK/body" || true)"
   ((count > 0)) || fail "$name holds no file"
-  { cat -- "$plain.body"; printf 'mac %s\n' "$(manifest_mac "$plain.body")"; } > "$plain"
+  # Every file and folder of the backup has its line: nothing was passed over.
+  [[ "$(wc -l < "$WORK/body")" == "$(wc -l < "$WORK/found")" && "$count" == "$(LC_ALL=C grep -ac '^f ' "$WORK/found" || true)" ]] || fail "the list of $name is not complete; nothing was recorded in the bucket"
+  # The key can be replaced while a long upload runs; its set in the bucket belongs to the old one then.
+  line=''; IFS= read -r line < "$state/config/backup.key" || true
+  [[ "${line%$'\r'}" == "$BACKUP_KEY" ]] || fail 'the backup key was replaced during the upload; the next run sends everything under the new key'
+  plain="$WORK/manifest.plain"
+  { printf '%s\nbackup %s\nkey %s\n' "$MANIFEST_HEADER" "$name" "$(backup_key_fingerprint "$BACKUP_KEY")"; cat -- "$WORK/body"; } > "$plain.body" || fail 'could not write the manifest'
+  { cat -- "$plain.body" && printf 'mac %s\n' "$(manifest_mac "$plain.body")"; } > "$plain" || fail 'could not write the manifest'
   # The manifest goes up last: it is what makes the backup exist in the bucket.
   backup_encrypt "$BACKUP_KEY" < "$plain" > "$WORK/manifest.enc" || fail 'could not encrypt the manifest'
   rc copyto "$WORK/manifest.enc" "$BASE/backups/$name.manifest" || fail "the bucket refused the manifest: ${RC_ERR:-no detail}"
@@ -317,16 +513,40 @@ cmd_run() {
   # Check what is in the bucket against what was sent.
   rc cat "$BASE/backups/$name.manifest" > "$WORK/manifest.back" || fail "the manifest could not be read back: ${RC_ERR:-no detail}"
   cmp -s -- "$WORK/manifest.back" "$WORK/manifest.enc" || fail 'the manifest in the bucket is not the one that was sent'
-  VERIFIED_DEEP=0
-  verify_manifest "$plain.body" slice "$WORK/new.ids" 2> "$WORK/verify.err" || fail "the copy in the bucket did not check: $(head -n 2 "$WORK/verify.err" | tr '\n' ' ')"
+  unchecked() { fail "the copy in the bucket did not check: $(head -n 2 "$WORK/verify.err" | tr '\n' ' ')"; }
+  check_listed "$plain.body" 2> "$WORK/verify.err" || unchecked
+  # Every file sent and not read back yet (by this run or by one that was stopped), whatever time it takes.
+  index_save "$state" || fail 'config/offsite.index could not be written'
+  LC_ALL=C awk 'NR > 2 && $6 == "S" { print $5, $4 }' "$WORK/index.body" > "$WORK/read.list"
+  read_back "$WORK/read.list" 2> "$WORK/verify.err" || unchecked
+  # Then the old files, those not read for the longest time first: a seventh of all, and any that comes within a week of the 30 days, as far as
+  # the night's share of time goes (and no closer than 10 minutes to the end of the time the daily pass gives this run). The next night goes
+  # on with the ones after them.
+  budget="${WAREHOUSE_OFFSITE_READ_SECS:-$(conf_get "$state/config/compose.env" WAREHOUSE_OFFSITE_READ_SECS || true)}"
+  [[ "$budget" =~ ^(0|[1-9][0-9]{0,4})$ ]] || budget="$READ_SECS"
+  if [[ "${WAREHOUSE_OFFSITE_LIMIT_SECS:-}" =~ ^[1-9][0-9]{0,5}$ ]]; then
+    left=$((WAREHOUSE_OFFSITE_LIMIT_SECS - SECONDS - 600)); ((left >= budget)) || budget="$left"
+  fi
+  if ((budget > 0)); then
+    index_save "$state" || fail 'config/offsite.index could not be written'
+    LC_ALL=C awk -v started="$started" 'NR > 2 && ($6 == "F" || ($6 == "K" && $8 + 0 < started + 0)) { print $8, $7, $5, $4 }' "$WORK/index.body" \
+      | LC_ALL=C sort -n -k 1,1 -k 2,2 | awk -v most="$(((count + 6) / 7))" -v late="$(($(date +%s) - (READ_DAYS - 7) * 86400))" \
+        'NR <= most || ($1 > 0 ? $1 : $2) + 0 < late + 0 { print $3, $4 }' > "$WORK/read.list"
+    read_back "$WORK/read.list" "$((SECONDS + budget))" 2> "$WORK/verify.err" || unchecked
+  fi
+  index_save "$state" || fail 'config/offsite.index could not be written'
+  read -r behind oldest < <(LC_ALL=C awk -v now="$(date +%s)" -v days="$READ_DAYS" '
+    NR > 2 { age = now - ($8 > 0 ? $8 : $7); if (age > days * 86400) late++; if (age > most) most = age }
+    END { printf "%d %d\n", late, most / 86400 }' "$WORK/index.body") || fail 'config/offsite.index could not be read'
+  ((behind == 0)) || note="; $behind files were not read back in the last $READ_DAYS days"
 
   # Retention, then the objects nothing keeps.
   local problem=''
   problem="$(apply_retention "$state" "$name" 2>&1)" || true
-  write_status "$state" ok "uploaded $name ($count files, $sent new, $((sent_bytes / 1048576)) MiB sent, $VERIFIED_DEEP read back)${problem:+; WARNING: $problem}" \
-    "backup=$name" "files=$count" "files_sent=$sent" "bytes_sent=$sent_bytes"
+  local -a facts=("backup=$name" "files=$count" "files_sent=$sent" "bytes_sent=$sent_bytes" "files_read=$READ_DONE" "read_behind=$behind" "read_oldest_days=$oldest")
+  write_status "$state" ok "uploaded $name ($count files, $sent new, $((sent_bytes / 1048576)) MiB sent, $READ_DONE read back)$note${problem:+; WARNING: $problem}" "${facts[@]}"
   if [[ -n "$problem" ]]; then
-    write_status "$state" failed "uploaded $name and checked it, but the clean-up of old backups in the bucket failed: $problem" "backup=$name" "files=$count" "files_sent=$sent" "bytes_sent=$sent_bytes"
+    write_status "$state" failed "uploaded $name and checked it, but the clean-up of old backups in the bucket failed: $problem" "${facts[@]}"
     # The upload stands (last_success_epoch moved by the first write); the alert is for the clean-up.
     echo "Off-site copy: $problem" >&2
     exit 1
@@ -381,8 +601,23 @@ object_holds_only() {
   verbose="$(tar --quoting-style=literal -tvf "$tar")" || return 1
   [[ "${verbose:0:1}" == - && "$verbose" != *$'\n'* ]]
 }
+# A fetch builds the backup in DEST/.offsite-fetch: tree/ (the files that are done), done.list (their "<id> <size>:<time> <path>" lines, written once
+# the files are on the disk), in/ (objects downloaded and not opened yet) and work/. What a break leaves there is used by the next fetch into the
+# same folder, also when that one asks for another backup: a file whose object the new list names is not fetched again.
+# stamps DIR: "<size>:<time> <path>" of the files whose paths below DIR are on standard input, each ended by a NUL.
+stamps() { (cd -- "$1" && LC_ALL=C xargs -0 -r stat --printf '%s:%.9Y %n\n' --); }
+# At the end of a fetch that did not finish. Nothing done and nothing downloaded, or a damaged object before anything was done: nothing to keep.
+fetch_leave() {
+  if [[ ! -s "$PART/done.list" ]] && { ((FETCH_DROP)) || [[ -z "$(find "$PART/in" -type f -print -quit 2>/dev/null)" ]]; }; then
+    rm -rf -- "$PART"
+  else
+    echo "What was fetched so far is kept in $PART ($(wc -l < "$PART/done.list") files). Run the same command again and only what is missing is fetched; to give up, delete that folder." >&2
+  fi
+}
 cmd_fetch() {
-  local endpoint='' bucket='' region='' cred='' keyfile='' dest='' want='' reserve=0 names listing name n line mode size id path d tmpdir total largest need free
+  local part batch jobs why w pid all done_now files
+  local -a pids
+  local endpoint='' bucket='' region='' cred='' keyfile='' dest='' want='' reserve=0 names listing name n line mode size id path total largest missing need free
   while (($#)); do
     case "$1" in
       --endpoint) endpoint="${2:-}"; shift 2 ;; --bucket) bucket="${2:-}"; shift 2 ;; --region) region="${2:-}"; shift 2 ;;
@@ -398,7 +633,15 @@ cmd_fetch() {
   read_credentials "$cred" || exit 1
   need_rclone || exit 1
   backup_key_load "$keyfile" || exit 1
-  make_work "$dest"
+  part="$dest/.offsite-fetch"
+  if [[ -e "$part" || -L "$part" ]]; then
+    [[ -d "$part" && ! -L "$part" && "$(stat -c %u -- "$part")" == "$(id -u)" ]] || die "$part is not a folder of this user. Remove it and run this again."
+  else mkdir -- "$part"; fi
+  exec 8>"$part/lock"
+  flock -n 8 || die "Another fetch into $dest is running."
+  PART="$part"; WORK="$part/work"
+  rm -rf -- "$WORK"; mkdir -- "$WORK"
+  mkdir -p -- "$PART/in" "$PART/tree"; : >> "$PART/done.list"
   set_base
   remote_list "$BASE/backups" || die "Could not list the bucket: ${RC_ERR:-no detail}"
   listing="$LISTING"
@@ -413,37 +656,120 @@ cmd_fetch() {
   rc cat "$BASE/backups/$name.manifest" > "$WORK/m.enc" || die "Could not download the manifest of $name: $RC_ERR"
   read_manifest "$WORK/m.enc" "$name" "$WORK/m.plain" || exit 1
   [[ ! -e "$dest/$name" ]] || die "$dest/$name already exists."
-  # Room, before anything is downloaded: the backup (the sizes in the manifest), the largest object twice while it is checked and
-  # unpacked, 1 GiB to spare, and the copies of the backup the caller still makes afterwards (--reserve-copies).
-  read -r total largest < <(awk '$1 == "F" { t += $3; if ($3 > m) m = $3 } END { printf "%.0f %.0f\n", t, m }' "$WORK/m.plain")
-  need=$(( total * (1 + reserve) + largest * 2 + 1073741824 ))
-  free="$(df -B1 --output=avail -- "$dest" | tail -n 1 | tr -d ' ')"
-  if [[ "$free" =~ ^[0-9]+$ ]] && ((free < need)); then
-    die "Refusing: rebuilding $name$([[ $reserve == 0 ]] || echo ' and restoring from it') needs about $((need / 1048576)) MiB in $dest, but only $((free / 1048576)) MiB are free. Free space there, or use a larger disk. Nothing was downloaded."
-  fi
-  mkdir -- "$dest/$name"
-  local -a dirs=()
-  while IFS= read -r line; do
+  # The list, line by line, before anything is written: folders and files, each with a path that stays inside the folder.
+  while IFS= read -r line <&4; do
     case "$line" in
       D\ *)
         [[ "$line" =~ ^D\ ([0-7]{3,4})\ (.+)$ ]] || die 'The manifest has a folder line that is not valid.'
         valid_relpath "${BASH_REMATCH[2]}" || die 'The manifest names an unusable path.'
-        mkdir -p -- "$dest/$name/${BASH_REMATCH[2]}"; dirs+=("${BASH_REMATCH[1]} ${BASH_REMATCH[2]}") ;;
+        printf '%s\0' "${BASH_REMATCH[2]}" >&5; printf '%s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" >&6 ;;
       F\ *)
         [[ "$line" =~ ^F\ ([0-7]{3,4})\ ([0-9]+)\ ([0-9a-f]{64})\ (.+)$ ]] || die 'The manifest has a file line that is not valid.'
-        id="${BASH_REMATCH[3]}" path="${BASH_REMATCH[4]}"
+        size="${BASH_REMATCH[2]}" id="${BASH_REMATCH[3]}" path="${BASH_REMATCH[4]}"
         valid_relpath "$path" || die 'The manifest names an unusable path.'
-        mkdir -p -- "$dest/$name/$(dirname -- "$path")"
-        fetch_object "$id" "$WORK/f.tar" || die "Restore from the bucket stopped at $path."
-        object_holds_only "$WORK/f.tar" "$path" || die "An object in the bucket holds a different path than the manifest says ($path)."
-        tar --no-same-owner -p --xattrs --xattrs-include='user.*' -C "$dest/$name" -xf "$WORK/f.tar" || die "Could not unpack $path."
-        rm -f -- "$WORK/f.tar" ;;
+        printf '%s %s %s\n' "$id" "$size" "$path" >&7 ;;
     esac
-  done < <(sed -n '/^[DF] /p' "$WORK/m.plain")
-  # Folder modes last (a folder made read-only must not stop the files going into it).
-  for d in "${dirs[@]}"; do chmod "${d%% *}" -- "$dest/$name/${d#* }"; done
-  chmod 700 -- "$dest/$name"
-  rm -rf -- "$WORK"; WORK=''
+  done 4< "$WORK/m.plain" 5> "$WORK/dirs.z" 6> "$WORK/dirs.mode" 7> "$WORK/want.list"
+  all="$(wc -l < "$WORK/want.list")"
+  # What an earlier fetch left: a file counts when it was recorded for this very object and is still as it was then. Everything else goes.
+  find "$PART/tree" -type d -exec chmod u+rwx {} +
+  find "$PART/tree" -mindepth 1 ! -type f ! -type d -exec rm -f -- {} +
+  find "$PART/tree" -mindepth 1 -type f -printf '%P\0' | stamps "$PART/tree" > "$WORK/there.list" || die "Could not read what an earlier fetch left in $PART."
+  OUT_DIR="$WORK" LC_ALL=C awk '
+    function rest(n,  i, s) { s = $0; for (i = 0; i < n; i++) s = substr(s, index(s, " ") + 1); return s }
+    BEGIN { d = ENVIRON["OUT_DIR"]; keep = d "/keep.list"; todo = d "/todo.list"; drop = d "/drop.list"; printf "" > keep; printf "" > todo; printf "" > drop }
+    stage == 1 { recorded[rest(2)] = $1 " " $2; next }
+    stage == 2 { there[rest(1)] = $1 ""; next }
+    {
+      path = rest(2)
+      if ((path in there) && (path in recorded) && recorded[path] == $1 " " there[path]) { print recorded[path] " " path > keep; good[path] = 1 }
+      else print > todo
+    }
+    END { for (path in there) if (!(path in good)) print path > drop }' \
+    stage=1 "$PART/done.list" stage=2 "$WORK/there.list" stage=3 "$WORK/want.list" || die "Could not compare what an earlier fetch left in $PART."
+  tr '\n' '\0' < "$WORK/drop.list" | (cd -- "$PART/tree" && xargs -0 -r rm -f --)
+  find "$PART/tree" -mindepth 1 -type d -empty -delete
+  find "$PART/in" -mindepth 1 -maxdepth 1 -printf '%f\n' | awk 'stage == 1 { need[$1] = 1; next } !($1 in need)' stage=1 "$WORK/todo.list" stage=2 - > "$WORK/stale.list"
+  while IFS= read -r id; do rm -rf -- "${PART:?}/in/$id"; done < "$WORK/stale.list"
+  mv -f -- "$WORK/keep.list" "$PART/done.list"
+  # Room, before anything is downloaded: what is missing of the backup (the sizes in the manifest), the largest object twice while it is checked and
+  # unpacked, 1 GiB to spare, and the copies of the backup the caller still makes afterwards (--reserve-copies).
+  read -r total largest < <(awk '{ t += $2; if ($2 > m) m = $2 } END { printf "%.0f %.0f\n", t, m }' "$WORK/want.list")
+  read -r missing < <(awk '{ t += $2 } END { printf "%.0f\n", t }' "$WORK/todo.list")
+  need=$(( missing + total * reserve + largest * 2 + 1073741824 ))
+  free="$(df -B1 --output=avail -- "$dest" | tail -n 1 | tr -d ' ')"
+  if [[ "$free" =~ ^[0-9]+$ ]] && ((free < need)); then
+    die "Refusing: rebuilding $name$([[ $reserve == 0 ]] || echo ' and restoring from it') needs about $((need / 1048576)) MiB in $dest, but only $((free / 1048576)) MiB are free. Free space there, or use a larger disk. Nothing was downloaded."
+  fi
+  done_now="$(wc -l < "$PART/done.list")"
+  ((done_now == 0)) || echo "$done_now of the $all files of $name are here from an earlier fetch; the others are fetched now." >&2
+  (cd -- "$PART/tree" && xargs -0 -r mkdir -p -- < "$WORK/dirs.z")
+  jobs="$(jobs_for 8)"
+  if [[ -s "$WORK/todo.list" ]]; then
+    make_batches "$WORK/todo.list" "$FETCH_BATCH" 1000 || die "Could not prepare the fetch in $PART."
+    for batch in "$WORK/batch"/*; do
+      rm -f -- "$WORK"/got.? "$WORK"/bad.? "$WORK"/tar.?
+      why='it is not there'
+      get_objects "$batch" "$PART/in" 16 || why="${RC_ERR:-no detail}"
+      pids=()
+      for ((w = 0; w < jobs; w++)); do
+        (
+          n=0; : > "$WORK/got.$w"; : > "$WORK/bad.$w"; tar="$WORK/tar.$w"
+          while IFS= read -r line; do
+            ((n++ % jobs == w)) || continue
+            id="${line%% *}"; path="${line#* }"; path="${path#* }"
+            if [[ ! -f "$PART/in/$id" ]]; then
+              echo "Could not download object ${id:0:12}...: $why" >&2; printf 'gone %s\n' "$path" >> "$WORK/bad.$w"; continue
+            fi
+            if ! object_ok "$PART/in/$id" "$id" "$tar"; then
+              # Good after all when nothing is written: then it was the room that ran out, not the copy that is damaged.
+              if object_ok "$PART/in/$id" "$id" 2>/dev/null; then printf 'unpack %s\n' "$path" >> "$WORK/bad.$w"; continue; fi
+              rm -f -- "$PART/in/$id"; printf 'damaged %s\n' "$path" >> "$WORK/bad.$w"; continue
+            fi
+            object_holds_only "$tar" "$path" || { rm -f -- "$PART/in/$id"; printf 'other %s\n' "$path" >> "$WORK/bad.$w"; continue; }
+            [[ "$path" != */* || -d "$PART/tree/${path%/*}" ]] || mkdir -p -- "$PART/tree/${path%/*}"
+            tar --no-same-owner -p --xattrs --xattrs-include='user.*' -C "$PART/tree" -xf "$tar" || { printf 'unpack %s\n' "$path" >> "$WORK/bad.$w"; continue; }
+            printf '%s %s\n' "$id" "$path" >> "$WORK/got.$w"
+            rm -f -- "$PART/in/$id" "$tar"
+          done < "$batch"
+        ) 8>&- &
+        pids+=("$!")
+      done
+      for pid in "${pids[@]}"; do wait "$pid" || die "A step of the fetch stopped before its end (no room left in $dest?). Run it again."; done
+      line="$(cat -- "$WORK"/bad.? | LC_ALL=C grep -av '^gone ' | sed -n 1p || true)"
+      path="${line#* }"
+      case "$line" in
+        '') ;;
+        unpack\ *) die "Could not unpack $path (no room left in $dest?)." ;;
+        *) # Not a break but a fault of the copy: this batch is not recorded, and the same list cannot be completed.
+          FETCH_DROP=1
+          [[ "$line" != other\ * ]] || die "An object in the bucket holds a different path than the manifest says ($path)."
+          die "Restore from the bucket stopped at $path: this backup cannot be rebuilt whole. An earlier one may be (--backup warehouse-<utc>; a name that is not there lists those that are)." ;;
+      esac
+      # On the disk first, then on the list: after a power cut the list never names a file that is not whole.
+      sync -f -- "$PART/tree"
+      cat -- "$WORK"/got.? > "$WORK/got.list"
+      cut -d ' ' -f 2- -- "$WORK/got.list" | tr '\n' '\0' | stamps "$PART/tree" > "$WORK/got.stamps" || die "Could not read back what was unpacked in $PART."
+      LC_ALL=C awk '
+        stage == 1 { stamp[substr($0, index($0, " ") + 1)] = $1 ""; next }
+        { path = substr($0, index($0, " ") + 1); if (path in stamp) print $1 " " stamp[path] " " path }' stage=1 "$WORK/got.stamps" stage=2 "$WORK/got.list" >> "$PART/done.list"
+      done_now="$(wc -l < "$PART/done.list")"
+      line="$(cat -- "$WORK"/bad.? | sed -n 1p)"
+      [[ -z "$line" ]] || die "Restore from the bucket stopped at ${line#* }: it could not be downloaded ($why)."
+      ((done_now >= all)) || echo "Fetched $done_now of $all files." >&2
+    done
+  fi
+  # Nothing is missing, and nothing is there that the list does not name.
+  files="$(find "$PART/tree" -type f -printf x | wc -c)"
+  [[ "$files" == "$all" && "$(wc -l < "$PART/done.list")" == "$all" ]] || die "The rebuilt backup holds $files files where its list names $all. Run it again."
+  # Folder modes last (a folder made read-only must not stop the files going into it), the widest first.
+  while IFS= read -r mode; do
+    LC_ALL=C awk -v mode="$mode" '$1 == mode { print substr($0, index($0, " ") + 1) }' "$WORK/dirs.mode" | tr '\n' '\0' | (cd -- "$PART/tree" && xargs -0 -r chmod "$mode" --) || die "Could not set the folder modes in $PART."
+  done < <(cut -d ' ' -f 1 -- "$WORK/dirs.mode" | LC_ALL=C sort -rnu)
+  chmod 700 -- "$PART/tree"
+  mv -T -- "$PART/tree" "$dest/$name"
+  part="$PART"; PART='' WORK=''
+  rm -rf -- "$part"
   printf '%s\n' "$dest/$name"
 }
 
@@ -520,8 +846,9 @@ cmd_status() {
   echo "Off-site copy: $([[ "$(conf_get "$conf" ENABLED)" == yes ]] && echo on || echo off)"
   echo "Endpoint: $(conf_get "$conf" ENDPOINT)"; echo "Bucket: $(conf_get "$conf" BUCKET)"
   echo "Region: $(conf_get "$conf" REGION)"; echo "Max rate (MB/s): $(conf_get "$conf" MAX_RATE)"
+  if [[ -f "$state/config/offsite.lock" ]] && ! ( flock -n -s 8 ) 8< "$state/config/offsite.lock"; then echo "An upload is running now: $(sed -n 1p "$state/config/offsite.uploading" 2>/dev/null || true)"; fi
   if [[ -f "$last" ]]; then
-    sed -n 's/^result=/Last result: /p;s/^finished_utc=/Last run: /p;s/^backup=/Last backup uploaded: /p;s/^files=/Files: /p;s/^files_sent=/Files sent in that run: /p;s/^bytes_sent=/Bytes sent in that run: /p;s/^message=/Message: /p' "$last"
+    sed -n 's/^result=/Last result: /p;s/^finished_utc=/Last run: /p;s/^backup=/Last backup uploaded: /p;s/^files=/Files: /p;s/^files_sent=/Files sent in that run: /p;s/^bytes_sent=/Bytes sent in that run: /p;s/^files_read=/Files read back in that run: /p;s/^read_oldest_days=/Days since the file read back longest ago was read: /p;s/^message=/Message: /p' "$last"
     echo "Last verified upload: $(date -u -d "@$(sed -n 's/^last_success_epoch=//p' "$last" | head -n 1)" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo never)"
   else echo 'No upload has run yet.'; fi
 }
@@ -548,8 +875,11 @@ cmd_verify() {
   [[ -n "$name" ]] || die 'The bucket holds no backup made with this backup key.'
   rc cat "$BASE/backups/$name.manifest" > "$WORK/v.enc" || die "Could not download the manifest of $name: $RC_ERR"
   read_manifest "$WORK/v.enc" "$name" "$WORK/v.plain" || exit 1
-  VERIFIED_DEEP=0
-  verify_manifest "$WORK/v.plain" "$([[ $deep == all ]] && echo all || echo none)" || exit 1
+  check_listed "$WORK/v.plain" || exit 1
+  if [[ "$deep" == all ]]; then
+    awk '$1 == "F" { print $4, $3 }' "$WORK/v.plain" > "$WORK/read.list"
+    read_back "$WORK/read.list" || die 'The copy in the bucket is not whole (messages above).'
+  fi
   echo "$name in the bucket checks out ($([[ $deep == all ]] && echo "every object read back and checked" || echo "all objects present with the right size"))."
 }
 

@@ -92,7 +92,7 @@ services:
   # service above, not a second build: an upgrade that rebuilds the gateway rebuilds this too, and the two can never be different
   # versions) with a second server (docker/nginx/lan/gateway-lan.conf.template, kept in that image under /etc/nginx/templates-lan)
   # that listens on plain http on the warehouse network. Phones use it only when the internet path to the public address fails. It is
-  # a Compose profile, off by default: `bash scripts/lan.sh on` writes LAN_ENABLED, LAN_BIND_IP, LAN_HTTP_PORT, LAN_CIDR and
+  # a Compose profile, on by default on a Linux server (setup.sh runs `lan.sh default`): `bash scripts/lan.sh on` writes LAN_ENABLED, LAN_BIND_IP, LAN_HTTP_PORT, LAN_CIDR and
   # COMPOSE_PROFILES=lan to config/compose.env, and start.sh, setup.sh and the boot unit start it with the rest (start.sh and
   # setup.sh start it apart from the others and never wait for it: a fault of the fallback is a warning there, never a stop).
   # A separate container, so that a failed bind (the router gave the host another address) or a mistake in the LAN server cannot
@@ -204,12 +204,16 @@ services:
       start_period: 30s
     volumes:
       - ./lan-signer:/home/deno/lan-signer:ro,Z
+      # The replay mark (WH-700): the latest request time accepted, kept across restarts so a request captured before one is refused
+      # whatever the host's clock says after it. Not in the backups: a restored or new volume starts with none.
+      - lan-signer-state:/var/lib/lan-signer
     depends_on:
       db:
         condition: service_healthy
     environment:
       LAN_SIGNER_REST_URL: http://rest:3000
       LAN_SIGNER_UPSTREAM: http://gateway-lan-back:8081
+      LAN_SIGNER_STATE_DIR: /var/lib/lan-signer
       SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY:?Set the service-role key}
     command:
       [
@@ -278,6 +282,9 @@ services:
       timeout: 5s
       interval: 5s
       retries: 3
+      # Storage applies its own migrations before it answers: it has the 180 seconds that setup waits. The first good answer makes it healthy at
+      # once, so a normal start takes no longer.
+      start_period: 180s
     depends_on:
       db:
         condition: service_healthy
@@ -322,15 +329,16 @@ services:
           cpus: '0.5'
           memory: 512M
     # The edge runtime has no health endpoint and ships neither wget nor curl.
-    # Probe the public `hello` function (functions/main/index.ts) on the main
-    # service port 9000 over bash /dev/tcp and require an HTTP 200 status line,
-    # so a listening socket whose worker cannot start is reported unhealthy.
+    # Probe /hello/worker (functions/main/hello.ts) on the main service port 9000
+    # over bash /dev/tcp and require an HTTP 200 status line, so a listening
+    # socket whose worker cannot start is reported unhealthy. It starts a worker
+    # at most every 5 minutes, and again at the next probe after a failure.
     healthcheck:
       test:
         - CMD-SHELL
         - >-
           bash -c 'exec 3<>/dev/tcp/127.0.0.1/9000
-          && printf "GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3
+          && printf "GET /hello/worker HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3
           && head -n 1 <&3 | grep -q " 200 "'
       interval: 30s
       timeout: 10s
@@ -386,6 +394,9 @@ services:
       PRINTER_NAME: ${PRINTER_NAME:-LQ1310_RAW}
       PRINTBRIDGE_URL: ${PRINTBRIDGE_URL:-}
       PRINTBRIDGE_TOKEN: ${PRINTBRIDGE_TOKEN:-}
+      # The facility's own key for the Claude API (docs/OPERATOR_INSTALL.md, "Reading GRN register pages from a photo"); empty = off. Only
+      # read-grn-page's worker receives it (functions/main/worker-env.ts). ":-" so a state from before this line still renders.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       # release.json and app-compat.json, which setup.sh writes there (get-public-config, get-config).
       PUBLIC_DIR: /etc/warehouse/public
       # WH-146: local-only (no SMS or association sign-in; pairing codes; the app download page). ":-" so a state from before this line still renders.
@@ -468,7 +479,8 @@ services:
     # it); temporary files of 10 MB or more are logged (log_temp_files is in kB); connections and disconnections are not.
     # PostgreSQL performance tuning. timezone and log_timezone are set to UTC (the facilities ran Etc/UTC, the same offset):
     # the SQL code and its tests assume the time zone is named UTC. extra_float_digits is not set: the facilities ran the
-    # server default of 1 and the official image starts the same way.
+    # server default of 1 and the official image starts the same way. jit is off: compiling a query took longer than running it
+    # (WH-741; 23 ms without, 65 to 220 ms with it), and the compiled code stays in the memory of every connection.
     command: >-
       postgres
       -c max_connections=100
@@ -479,6 +491,7 @@ services:
       -c log_timezone=UTC
       -c random_page_cost=1.1
       -c effective_io_concurrency=200
+      -c jit=off
       -c log_min_messages=warning
       -c log_connections=off
       -c log_disconnections=off
@@ -632,7 +645,6 @@ services:
       SENSOR_INGEST_KEY: ${SENSOR_INGEST_KEY:-}
       SENSOR_BRIDGE_ID: ${SENSOR_BRIDGE_ID:-}
       SENSOR_BRIDGE_POLL_SECONDS: ${SENSOR_BRIDGE_POLL_SECONDS:-300}
-      SENSOR_BRIDGE_POST_SECONDS: ${SENSOR_BRIDGE_POST_SECONDS:-60}
       SENSOR_BRIDGE_HEARTBEAT_SECONDS: ${SENSOR_BRIDGE_HEARTBEAT_SECONDS:-300}
       SENSOR_BRIDGE_REBOOT_CRON: ${SENSOR_BRIDGE_REBOOT_CRON:-}
       SENSOR_BRIDGE_SCAN: ${SENSOR_BRIDGE_SCAN:-}
@@ -683,6 +695,7 @@ services:
 volumes:
   cups-spool:
   sensor-bridge-data:
+  lan-signer-state:
 
 # Four project-scoped networks; services resolve each other by DNS name only
 # on a network they share (tests/compose-networks.test.mjs holds the table).

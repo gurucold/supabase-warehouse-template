@@ -4,7 +4,8 @@ import { isIP } from 'node:net';
 // CF-Connecting-IP written by Cloudflare's edge (docker/nginx/templates/gateway.conf.template trusts it from the tunnel hop and sets it again
 // from the address it settled on). It is read here instead of X-Forwarded-For. A direct loopback caller could set it, but such a caller is
 // already inside the host trust boundary. Anything that is not exactly one IPv4 or IPv6 address is dropped (null); the limits that key on the
-// address then do not apply to that request, and the session records none.
+// address then do not apply to that request, and the session records none. The address is passed on whole: what counts as one source in a limit
+// (an IPv6 line is one) is decided in the database, warehouse_security.address_line.
 export function clientAddress(req: Request): string | null {
   const clientIp = req.headers.get('CF-Connecting-IP');
   return clientIp && clientIp.length <= 45 && !clientIp.includes('%') && isIP(clientIp) !== 0 ? clientIp : null;

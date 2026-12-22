@@ -70,13 +70,15 @@ recorded separately before anyone is told the screen works.
   temperature (`temperature_at`) is older than the sensor's staleness threshold.
 - **Alerts (Slack).** The 5-minute checker (`scripts/watch.mjs`) posts to the sensor alert channel (the facility's channel when no sensor
   webhook is stored): `sensor_range:<sensor>` when a sensor with limits stays outside them for **15 minutes** (it names the sensor, its
-  location, the reading, the limit and the time; one recovery post when it has been back inside for 15 minutes), and
+  location, the reading, the limit and the time; one recovery post when it has been back inside for 15 minutes; an excursion that was over
+  before a check could run is posted once afterwards), and
   `sensor_silent:<sensor>` when a sensor that has reported before sends no reading for **30 minutes** while its hub is online (one
   recovery post when it reports again). A sensor with no limits gets only the silence alert. A hub that is down keeps the existing
   `sensors_stale` alert, not one per sensor; a sensor that was taken away is set inactive in the app so it stops alerting. Both times
   are facility settings in `config/compose.env`: `WAREHOUSE_SENSOR_OUT_OF_RANGE_MINUTES` (default 15) and
   `WAREHOUSE_SENSOR_SILENT_MINUTES` (default 30), whole minutes from 1 to 1440. Only temperature limits exist today, so there is no
-  humidity alert; SMS or call alerts wait for the alert-channel work. The alerts are not tested against a real sensor yet.
+  humidity alert; SMS or call alerts wait for the alert-channel work. The checks also run during the nightly backup: MONITORING.md,
+  "What it checks". The alerts are not tested against a real sensor yet.
 - **Hub offline.** After three failed polls of a hub (about 10 minutes with the
   5-minute poll) the bridge sends heartbeats
   with `online=false` for it and keeps reconnecting with backoff; the app shows
@@ -106,7 +108,12 @@ recorded separately before anyone is told the screen works.
   than the `sensor_hourly` policy (730 days, 24 months) are removed by the same job, after the raw readings.
   `retention:preview` reports `sensor_hourly_rolled` (device-hours it would write; one device-hour is one row of one device
   and one hour) and `sensor_hourly` (summary rows it would delete) next to `sensor_readings`, and writes nothing. The table has
-  no app-role grant; staff read it with `get_sensor_hourly(p_device_id, p_from, p_to)` ([API_CONTRACT.md](API_CONTRACT.md)).
+  no app-role grant; staff read it with `get_sensor_hourly(p_device_id, p_from, p_to)`, or one row a day or week with `p_bucket` (migration 304,
+  [API_CONTRACT.md](API_CONTRACT.md)).
+- **A silent or out-of-range time longer than 90 days stays whole (migration 304).** Before raw readings are removed, the job keeps
+  per sensor what they leave open (the last reading, and a too-warm or too-cold time with its start, worst reading and count), so the
+  temperature report still shows the true start. A gap that an earlier version had lost is put back by the migration from the hourly
+  rows, in whole hours; the start of a too-warm or too-cold time that was shortened before the upgrade is not.
 
 ### What the app shows for each period
 
@@ -250,9 +257,9 @@ configuration changed, and `stop.sh` stops it with everything else.
    | `TAPO_USERNAME`, `TAPO_PASSWORD` | the Tapo account the hubs were set up with |
    | `SENSOR_INGEST_KEY` | the key from step 1 |
    | `SENSOR_BRIDGE_ID` | optional name shown in `sensor_hubs.bridge_id` (default `sensor-bridge`) |
-   | `SENSOR_BRIDGE_POLL_SECONDS`, `_POST_SECONDS`, `_HEARTBEAT_SECONDS`, `_MAX_BATCH`, `_LOG_LEVEL` | optional: 300, 60, 300, 200, INFO (poll and heartbeat 300: sampled every 5 minutes) |
+   | `SENSOR_BRIDGE_POLL_SECONDS`, `_HEARTBEAT_SECONDS`, `_MAX_BATCH`, `_LOG_LEVEL` | optional: 300, 300, 200, INFO (poll and heartbeat 300: sampled every 5 minutes) |
    | `SENSOR_BRIDGE_SCAN`, `SENSOR_BRIDGE_RELOCATE_SECONDS` | optional: where to look for a hub that moved to another address (private CIDR networks of /22 or smaller, or `off`; default the /24 of each hub address) and how often at most (600 seconds); see "Keep the hub addresses fixed" below |
-   | `SENSOR_BRIDGE_REBOOT_CRON` | optional five-field cron in UTC for a hub reboot, e.g. `30 21 * * 6` (Saturday 21:30 UTC, Sunday 03:00 IST); empty = never |
+   | `SENSOR_BRIDGE_REBOOT_CRON` | optional five-field cron in UTC for a hub reboot, e.g. `30 21 * * 6` (Saturday 21:30 UTC, Sunday 03:00 IST); empty = never. Done once, with the first poll after the planned minute, or up to 6 hours later when the hub cannot be reached then |
 
    Compose reads this file with variable substitution: a password that
    contains `$`, a quote, or a space followed by `#` goes in single quotes
@@ -313,7 +320,7 @@ configuration changed, and `stop.sh` stops it with everything else.
    `Sensors: hub 192.0.2.10 offline for 5 days; newest reading 5 days ago (limit 16 minutes)`, when
    no hub has reported, a hub is offline (the warning says for how long) or silent (online, but the bridge has not posted for it),
    or no reading is newer than the limit. The limit is three times the larger of `SENSOR_BRIDGE_HEARTBEAT_SECONDS` and
-   `SENSOR_BRIDGE_POLL_SECONDS` plus `SENSOR_BRIDGE_POST_SECONDS`: 16 minutes with the defaults (300, 300, 60). When
+   `SENSOR_BRIDGE_POLL_SECONDS` plus one minute: 16 minutes with the defaults (300 and 300). When
    `SENSOR_BRIDGE_HUBS` is set in `compose.env` it also warns that no `sensor-bridge` container exists (an existing container that
    is stopped or unhealthy is reported by the health check). It is a warning only and never stops a setup or upgrade. The 5-minute
    checker judges the same things and sends the alert `sensors_stale` to Slack (after two failing runs in a row, not in the first
@@ -400,7 +407,7 @@ two bridges would each send their own observation times.
 
    The doctor judges this bridge by the data alone: keep `SENSOR_BRIDGE_HUBS` empty in the installation's `compose.env` (the
    container is checked only for the profile way above, where a missing one would otherwise be a false alarm). The doctor reads
-   the limit from `compose.env`: copy a raised `SENSOR_BRIDGE_HEARTBEAT_SECONDS`, `_POLL_SECONDS` or `_POST_SECONDS` there too, or
+   the limit from `compose.env`: copy a raised `SENSOR_BRIDGE_HEARTBEAT_SECONDS` or `_POLL_SECONDS` there too, or
    accept the 16 minute limit.
 
 ## What is in a backup
@@ -464,6 +471,12 @@ warning of `node scripts/doctor.mjs --local` have the same causes; the doctor na
 `docker/sensor-bridge/` is licensed **GPL-3.0-or-later**
 (`docker/sensor-bridge/LICENSE`) because it uses python-kasa (GPL-3.0). The
 rest of this repository stays MIT: the bridge is a separate program that talks
-to the backend over HTTP only. Distributing a built bridge image means offering
-its complete source under the GPL; running it on your own premises does not.
+to the backend over HTTP only. The built image is published with each release
+since `v0.7.0-rc.1`, as `ghcr.io/gurucold/supabase-warehouse-template/sensor-bridge`.
+Its complete source is in this repository at the release's tag: the bridge in
+`docker/sensor-bridge/`, python-kasa as its makers' archive of the installed
+version in `docker/sensor-bridge/licences/source/` (from the first release after
+2026-12-22; the image then holds both too, with the licences of its other
+packages: `/usr/share/licenses/warehouse/NOTICE.txt`). Whoever hands the image on
+passes that source on with it; running it on your own premises asks for nothing.
 See [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).

@@ -458,14 +458,17 @@ UPDATE public.user_profiles SET active = false WHERE id = :'leaver_profile'::uui
 SELECT pg_temp.hd_decide(:'supervisor_claims'::jsonb, pg_temp.hd_hid('hd-leave'), 'accept', 'dk-leave') AS d9 \gset
 SELECT pg_temp.hd_assert(pg_temp.hd_ok(:'d9'::jsonb) AND (SELECT created_by = :'leaver_profile'::uuid AND accepted_by = :'supervisor_profile'::uuid FROM public.goodsreceived WHERE request_key = 'hd-leave'),
   'D9: a supervisor accepts a deactivated person''s item; the GRN is that person''s, accepted by the supervisor: ' || :'d9');
--- What staff may not send is judged by the accepting role: a staff body that carries rates (RATES_NEED_MANAGER for staff) is saved when a manager accepts it.
+-- WH-751: rates that staff put into a held GRN are NOT saved when a manager accepts it; the GRN is accepted without them and RATES_DROPPED is logged.
 SELECT pg_temp.hd_hold(:'staff_claims'::jsonb, jsonb_build_array(pg_temp.hd_item('hd-rates', 'newGrn', 81, :'ca'::uuid,
   jsonb_set(pg_temp.hd_grn_body(:'ca'::uuid, :'item_id'::uuid, 2, 'HD14'), '{args,p_rates}',
     jsonb_build_array(jsonb_build_object('scope', 'grn', 'item_id', :'item_id', 'weight_min', 0, 'weight_max', 100, 'unit_price', 5, 'labour_rate', 2, 'tax_percent', 5))),
   jsonb_build_object('refusal', jsonb_build_object('code', 'RATES_NEED_MANAGER'))))) AS d9_rates_hold \gset
 SELECT pg_temp.hd_decide(:'supervisor_claims'::jsonb, pg_temp.hd_hid('hd-rates'), 'accept', 'dk-rates') AS d9_rates \gset
-SELECT pg_temp.hd_assert(pg_temp.hd_ok(:'d9_rates'::jsonb) AND (SELECT created_by = :'staff_profile'::uuid FROM public.goodsreceived WHERE request_key = 'hd-rates'),
-  'D9: the role checks are the accepting manager''s: a staff GRN with rates is saved when a supervisor accepts it: ' || :'d9_rates');
+SELECT pg_temp.hd_assert(pg_temp.hd_ok(:'d9_rates'::jsonb)
+  AND (SELECT created_by = :'staff_profile'::uuid FROM public.goodsreceived WHERE request_key = 'hd-rates')
+  AND NOT EXISTS (SELECT 1 FROM public.grn_rates s JOIN public.goodsreceived g ON g.id = s.gr_id WHERE g.request_key = 'hd-rates')
+  AND EXISTS (SELECT 1 FROM public.audit_log WHERE table_name = 'held_items' AND action = 'RATES_DROPPED'),
+  'D9 (WH-751): staff GRN rates are stripped on accept and RATES_DROPPED is logged: ' || :'d9_rates');
 
 -- ===== B-D12. A supervisor accepts their own item and rejects an administrator's =====
 SELECT pg_temp.hd_hold(:'supervisor_claims'::jsonb, jsonb_build_array(pg_temp.hd_item('hd-sv-own', 'newGrn', 90, :'ca'::uuid, pg_temp.hd_grn_body(:'ca'::uuid, :'item_id'::uuid, 2, 'HD15')))) AS d12_hold_s \gset

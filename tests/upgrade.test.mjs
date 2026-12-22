@@ -965,7 +965,7 @@ test('the running images are tagged after the backup is proved and before the ch
       'tagged by the OLD release\'s script, with the backup already verified and the checkout not yet made');
     assert.equal(prune, 'pre-images prune v0.1.0 pre-v0.1.0 version=v0.2.0', 'pruned by the new release\'s script, keeping the set of the release moved away from, named by the tag recorded when it was made');
     assert.equal(existsSync(w.recordPath), false);
-    assert.match(r.stdout, /remove [^\n]*upgrade-in-progress[^\n]*pre-\* image tags/);
+    assert.match(r.stdout, /remove [^\n]*upgrade-in-progress[^\n]*remove the images of earlier upgrades \(all but this release's and pre-v0\.1\.0\)/);
   } finally { w.cleanup(); }
 });
 

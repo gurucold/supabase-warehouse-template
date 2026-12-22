@@ -164,7 +164,7 @@ bash scripts/compose.sh restart gateway
 A 502 from the gateway usually means the service behind it (`rest`,
 `functions`, `storage`) is down or restarting. The printing routes
 (`print-grn-preprinted`, `print-dispatch-preprinted`, `print-invoice-preprinted`,
-`print-via-ipp`, `get-printer-status`) answer 503 with `"code": "PRINTING_OFF"`
+`get-printer-status`) answer 503 with `"code": "PRINTING_OFF"`
 while the `printing` capability is off: that 503 is not a fault, turn printing on as in [PRINTING.md](PRINTING.md).
 
 A 503 whose body is `{"code":"upgrading","message":"The facility's server is being updated. Try again in a few minutes."}` (with
@@ -456,8 +456,10 @@ unreachable, work from the host:
 1. `bash scripts/lan.sh status`. It prints `LAN address for the app: http://<address>:<port>`, whether the host still has that address,
    and the state of the `gateway-lan` container. Compare the address with the one the phone shows.
 2. **`WARNING: this host no longer has <address>`** (also the alert `lan_ip_changed` and a warning in `doctor`): the router gave the host
-   another address, usually after a power cut. Run `bash scripts/lan.sh on auto`, then give the host a DHCP reservation in the router so
-   it stays put. Phones learn the new address the next time they connect over the internet; until then a phone holds the old one.
+   another address, usually after a power cut. The 5-minute checker moves the fallback to the new address by itself (within about 7
+   minutes of the change; the alert `lan_moved`). If the warning stays, or the checker is not installed, run `bash scripts/lan.sh on auto`.
+   Then give the host a DHCP reservation in the router so it stays put. Phones learn the new address when they next connect over the
+   internet; until then a phone holds the old one.
    Meanwhile the public path is unaffected: `compose.sh` leaves the `lan` profile out while the address is missing, so `start.sh` and
    the boot unit start everything else.
 3. **The container is not running or not healthy**: `bash scripts/compose.sh --profile lan logs --tail 50 gateway-lan`. A message
@@ -548,6 +550,11 @@ Turn the fallback off with `bash scripts/lan.sh off`; the phones keep working ov
 - **Setup succeeded but no backup was copied**: setup does not start a run for
   a drive that is already attached. Unplug the drive and attach it again, then follow the run with
   `journalctl -f -u 'warehouse-usb-backup@*'`.
+- **The drive stays plugged in, but last night's backup is not on it**: the hourly check says why:
+  `journalctl -u warehouse-usb-backup-scan.service -n 20` (no nightly backup was proved, an operator command or another run was busy, or no
+  enrolled drive is attached). The copy's own output: `journalctl -u 'warehouse-usb-backup@daily*' -n 50`. A copy that failed is not tried again
+  for that night; `bash scripts/backup-usb.sh status` shows the reason, and attaching the drive again makes another attempt. `Daily copy: off` at setup, or `daily timer: no` in `status`,
+  means it is switched off: `sudo bash scripts/backup-usb.sh setup --state <state> --daily`.
 - **`backup-usb.sh`: `Could not unmount …`**: a file manager window or terminal
   is using the drive; close it and run
   `sudo /usr/local/libexec/warehouse-usb-backup unmount sdb1` (your partition).

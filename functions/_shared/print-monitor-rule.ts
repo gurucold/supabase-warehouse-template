@@ -9,8 +9,10 @@
 // paper may or may not have come out, and it is never resubmitted on a guess.
 // This module imports nothing so that the node tests can load it directly.
 //
-// The submission and the monitor share one worker, which the router stops at
-// 60 s (workerTimeoutMs, functions/main/index.ts). The Print-Job submission is
+// The submission and the monitor share one worker, and each print is sure of
+// 60 s in it: prints of one kind that follow each other share the worker, which
+// takes new ones for the first 60 s of its 120 (functions/main/worker-limits.ts;
+// until WH-753 the 60 s were the worker's whole life). The Print-Job submission is
 // given up after SUBMIT_TIMEOUT_MS (an unanswered submission is unconfirmed,
 // recorded as 'unknown' and never resubmitted), so the worst case is
 //   submit           8 s  (SUBMIT_TIMEOUT_MS)

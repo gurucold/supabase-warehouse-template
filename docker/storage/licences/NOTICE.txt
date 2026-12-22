@@ -1,0 +1,27 @@
+The storage image of supabase-warehouse-template: what is in it, under which licence, and where its source is
+
+THIS IMAGE
+  Made by https://github.com/gurucold/supabase-warehouse-template
+  from the folder docker/storage. A published image names the commit and the release it was made from in its labels
+  org.opencontainers.image.revision and org.opencontainers.image.version:
+      docker image inspect --format '{{json .Config.Labels}}' IMAGE
+  The recipe, and all source of this project that is in the image, at that commit:
+      https://github.com/gurucold/supabase-warehouse-template/tree/COMMIT/docker/storage
+  The page of each release has the whole repository as "Source code" as well. This project's own code is under the MIT licence.
+  The licences of everything in the image, package by package: docker/image-licences.json there.
+
+SUPABASE STORAGE (/app)
+  Apache-2.0: OTHER.txt beside this file. Source: https://github.com/supabase/storage, at the version in the environment variable VERSION
+  of the image. Changed by this project: some of its npm packages are replaced by newer versions (package.json and package-lock.json of
+  the folder above); its own code is not changed.
+  The npm packages: each has its licence text in its folder in /app/node_modules; the ones without are in NPM.txt beside this file.
+  Their source: https://www.npmjs.com/package/NAME/v/VERSION
+
+NODE.JS
+  /usr/local/LICENSE. Source: https://github.com/nodejs/node, at the version `node --version` prints.
+
+THE ALPINE LINUX PACKAGES
+  Licence, source package (o:) and version (V:) of each: /lib/apk/db/installed. The texts: ALPINE.txt beside this file.
+  Their recipes and patches: https://gitlab.alpinelinux.org/alpine/aports, at the commit in the line c: of the package, folder
+  main/SOURCE-PACKAGE; the file APKBUILD there names the address and the checksum of the maker's source archive.
+  Alpine keeps the archives themselves, by its release (/etc/alpine-release): https://distfiles.alpinelinux.org/distfiles/v3.24/

@@ -69,7 +69,7 @@ RESET ROLE;
 SELECT pg_temp.fl_assert(:'first_set'::jsonb = '{"legalName":"Fictional Traders","city":"Ahmedabad","state":"Gujarat","grievanceName":"A. Officer","grievanceEmail":"officer@example.test","grievancePhone":"+91 99999 00000"}'::jsonb,
   'the values are trimmed and returned: '||:'first_set');
 SELECT pg_temp.fl_assert((SELECT count(*) FROM public.audit_log WHERE table_name = 'facility_legal') = :audit_before + 1, 'one audit row for the change');
-SELECT pg_temp.fl_assert((SELECT action = 'UPDATED' AND user_id = :'admin_profile'::uuid AND old_data->>'city' = '' AND new_data->>'city' = 'Ahmedabad'
+SELECT pg_temp.fl_assert((SELECT action = 'UPDATED' AND user_id = :'admin_user'::uuid AND old_data->>'city' = '' AND new_data->>'city' = 'Ahmedabad'
     FROM public.audit_log WHERE table_name = 'facility_legal' ORDER BY created_at DESC, id DESC LIMIT 1), 'the audit row names the administrator and holds the old and new values');
 SELECT pg_temp.fl_assert((SELECT value::jsonb->>'gstin' = '24AAAAA0000A1Z5' AND (value::jsonb->>'gstRegistered')::boolean AND value::jsonb->>'sacStorage' = '996721' AND value::jsonb->>'city' = 'Ahmedabad'
     FROM public.system_settings WHERE key = 'facility_legal'), 'the GST keys of the row are kept and the legal keys are stored');

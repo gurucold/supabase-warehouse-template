@@ -315,18 +315,24 @@ test('[crit 3] the working\'s blocks add up to the register\'s live totals (taxa
   assert.ok(sac.some(r => r.startsWith('996721,Storage,0.00,0.00,200.00,')), 'SAC row for the exempt storage');
 });
 
-test('[crit 3][crit 4] documents issued per type, and the missing numbers line (a list, or None)', () => {
+test('[crit 3][crit 4] documents issued per type, and the missing numbers lines (single, range, or None)', () => {
   const issued = block('Documents issued').rows.map(r => r.join(','));
   assert.ok(issued.includes('Tax invoice,SRT/12,SRT/16,5,1'));
   assert.ok(issued.includes('Bill of supply,SRT/15,SRT/15,1,0'));
   assert.ok(issued.includes('Invoice (before GST details),SRT/18,SRT/18,1,0'));
-  assert.ok(issued.includes('Missing numbers,SRT/17'), `the Missing numbers line names the gap: ${issued.join(' / ')}`);
+  assert.ok(issued.includes('Missing numbers,First number,Last number,How many'), `missing numbers header: ${issued.join(' / ')}`);
+  assert.ok(issued.includes(',SRT/17,,1'), `single missing number row: ${issued.join(' / ')}`);
   const none = makeData(); none.missing_numbers = [];
   const rows = parseCsv(file(accountantPackFiles(none), 'gstr1-working.csv').text);
   assert.ok(rows.some(r => r[0] === 'Missing numbers' && r[1] === 'None'));
-  const many = makeData(); many.missing_numbers = ['SRT/17', 'SRT/19', 'SRT/21'];
+  const many = makeData(); many.missing_numbers = ['SRT/17', { first: 'SRT/19', last: 'SRT/21', count: 3 }];
   const rows3 = parseCsv(file(accountantPackFiles(many), 'gstr1-working.csv').text);
-  assert.deepEqual(rows3.find(r => r[0] === 'Missing numbers'), ['Missing numbers', 'SRT/17 SRT/19 SRT/21'], 'space separated');
+  const start = rows3.findIndex(r => r[0] === 'Missing numbers');
+  assert.deepEqual(rows3.slice(start, start + 3), [
+    ['Missing numbers', 'First number', 'Last number', 'How many'],
+    ['', 'SRT/17', '', '1'],
+    ['', 'SRT/19', 'SRT/21', '3'],
+  ]);
 });
 
 // ---------- [crit 5] the receipts register ----------

@@ -3,8 +3,9 @@
 #   bash scripts/publish-images.sh TAG RELEASE_IMAGES_JSON
 #       after scripts/scan-images.sh has built every image with --no-cache and scanned it. For every service that has a recipe in
 #       docker/docker-compose.yml (the optional ones too) it tags the image the scan built, the project's `<project>-<service>`, as
-#       ghcr.io/gurucold/supabase-warehouse-template/<service>:<tag>, adds the OCI labels org.opencontainers.image.revision (the commit)
-#       and org.opencontainers.image.version (the tag) to that tag, pushes it, takes the digest the registry answers with, and writes
+#       ghcr.io/gurucold/supabase-warehouse-template/<service>:<tag>, adds the OCI labels org.opencontainers.image.revision (the commit),
+#       .version (the tag), .source (the repository), .documentation (the notices at the tag) and .licenses (scripts/image-licences.mjs) to
+#       that tag, pushes it, takes the digest the registry answers with, and writes
 #       RELEASE_IMAGES_JSON: the release, its commit and, for each service, the reference by digest and the fingerprint of its recipe
 #       (scripts/image-recipes.mjs). `build-images.sh --from-release` reads that file from the GitHub Release and pulls an image only when
 #       the fingerprint is the one of the recipe in the facility's checkout, the digest is the one listed and the revision label is its
@@ -141,14 +142,20 @@ while IFS=$'\t' read -r service _ image; do
     die "The $service image ($image) is not on this host. scripts/scan-images.sh builds and scans every image first; run it with the same WAREHOUSE_STATE_DIR. Nothing was published."
 done <<< "$recipes"
 
-# The scanned image under its release name, with the two labels that name its commit and its release. The labels are added by a build
+repository="https://github.com/${GITHUB_REPOSITORY:-gurucold/supabase-warehouse-template}"
+
+# The scanned image under its release name, with the labels that name its commit, its release, its source and its licences. The labels are added by a build
 # that starts FROM the tagged image and has no instruction of its own, so the layers are those that were scanned; that is checked, and
 # a difference stops the run before anything is pushed.
 label_image() {
-  local service="$1" image="$2" target="$3" scanned labelled
+  local service="$1" image="$2" target="$3" scanned labelled licences
+  licences="$(node "$ROOT/scripts/image-licences.mjs" expression "$service")" && [[ -n "$licences" ]] ||
+    die "docker/image-licences.json does not name the licences of the $service image. Nothing was published."
   docker tag "$image" "$target" || die "Could not tag the $service image as $target."
   printf 'FROM %s\n' "$target" |
-    docker build --pull=false --label "org.opencontainers.image.revision=$commit" --label "org.opencontainers.image.version=$tag" --tag "$target" - > /dev/null ||
+    docker build --pull=false --label "org.opencontainers.image.revision=$commit" --label "org.opencontainers.image.version=$tag" \
+      --label "org.opencontainers.image.source=$repository" --label "org.opencontainers.image.documentation=$repository/blob/$tag/THIRD_PARTY_NOTICES.md" \
+      --label "org.opencontainers.image.licenses=$licences" --tag "$target" - > /dev/null ||
     die "Could not label the $service image ($target) with its commit and release. Nothing was published."
   scanned="$(docker image inspect --format '{{json .RootFS.Layers}}' "$image")" || die "Could not read the layers of the $service image ($image). Nothing was published."
   labelled="$(docker image inspect --format '{{json .RootFS.Layers}}' "$target")" || die "Could not read the layers of $target. Nothing was published."

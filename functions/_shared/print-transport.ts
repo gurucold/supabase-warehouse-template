@@ -24,7 +24,7 @@ import {
   type EnvGet, type PrintTransportName,
 } from './print-config.ts';
 
-export type PrintJobType = 'GRN' | 'Dispatch' | 'Invoice' | 'Raw';
+export type PrintJobType = 'GRN' | 'Dispatch' | 'Invoice';
 
 export interface RawJobRequest {
   bytes: Uint8Array;

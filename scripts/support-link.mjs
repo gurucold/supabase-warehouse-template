@@ -32,6 +32,7 @@ export const SEND_TIMEOUT_MS = 3000;
 export const CLOSING_TRIES_MS = 24 * 60 * 60 * 1000;
 const LOG_MAX_BYTES = 16 * 1024 * 1024;
 const LOG_MAX_AGE_MS = 365 * 24 * 60 * 60 * 1000;
+const LOG_CUT_AGE_MS = LOG_MAX_AGE_MS + 31 * 24 * 60 * 60 * 1000;
 
 // Spec step 6: these open alerts make the state "needs attention". Any other alert is listed and changes nothing.
 export const ATTENTION_KINDS = new Set(['backup_missing', 'backup_failed', 'offhost_copy_missing', 'disk_root_low', 'disk_low', 'disk_vhdx_drive_low',
@@ -171,7 +172,8 @@ function firstLineTime(path) {
     return end < 0 ? NaN : Date.parse(JSON.parse(head.slice(0, end)).t);
   } catch { return NaN; } finally { closeSync(fd); }
 }
-// One JSON line per report sent. Pruned (through a temporary file and a rename) when its oldest line is over 12 months old or the file is over 16 MiB.
+// One JSON line per report sent. Pruned (through a temporary file and a rename) back to 12 months when its oldest line is over 13 months
+// old, so about once a month and not at every report, or when the file is over 16 MiB.
 export function appendLog(state, entry, now) {
   const dir = join(state, 'logs');
   const path = join(state, LOG_FILE);
@@ -180,7 +182,7 @@ export function appendLog(state, entry, now) {
   let size;
   try { chmodSync(path, 0o600); writeSync(fd, `${JSON.stringify(entry)}\n`); size = fstatSync(fd).size; } finally { closeSync(fd); }
   const oldest = size > 0 ? firstLineTime(path) : NaN;
-  if (size > LOG_MAX_BYTES || oldest < now - LOG_MAX_AGE_MS) {
+  if (size > LOG_MAX_BYTES || oldest < now - LOG_CUT_AGE_MS) {
     const cutoff = now - LOG_MAX_AGE_MS;
     let lines = readFileSync(path, 'utf8').split('\n').filter(line => { try { return Date.parse(JSON.parse(line).t) >= cutoff; } catch { return false; } });
     while (lines.length > 1 && lines.join('\n').length > LOG_MAX_BYTES) lines = lines.slice(Math.ceil(lines.length / 10));

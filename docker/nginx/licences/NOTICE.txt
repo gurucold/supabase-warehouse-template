@@ -1,0 +1,22 @@
+The gateway image of supabase-warehouse-template: what is in it, under which licence, and where its source is
+
+THIS IMAGE
+  Made by https://github.com/gurucold/supabase-warehouse-template
+  from the folder docker/nginx. A published image names the commit and the release it was made from in its labels
+  org.opencontainers.image.revision and org.opencontainers.image.version:
+      docker image inspect --format '{{json .Config.Labels}}' IMAGE
+  The recipe, and all source of this project that is in the image, at that commit:
+      https://github.com/gurucold/supabase-warehouse-template/tree/COMMIT/docker/nginx
+  The page of each release has the whole repository as "Source code" as well. This project's own code is under the MIT licence.
+  The licences of everything in the image, package by package: docker/image-licences.json there.
+
+NGINX
+  Licence: /usr/share/licenses/nginx/COPYRIGHT. Source: https://nginx.org/en/download.html and https://github.com/nginx/nginx, at the
+  version `nginx -v` prints; the package recipe: https://github.com/nginx/pkg-oss
+  Scripts that no package installed: OTHER.txt beside this file.
+
+THE ALPINE LINUX PACKAGES
+  Licence, source package (o:) and version (V:) of each: /lib/apk/db/installed. The texts: ALPINE.txt beside this file.
+  Their recipes and patches: https://gitlab.alpinelinux.org/alpine/aports, at the commit in the line c: of the package, folder
+  main/SOURCE-PACKAGE; the file APKBUILD there names the address and the checksum of the maker's source archive.
+  Alpine keeps the archives themselves, by its release (/etc/alpine-release): https://distfiles.alpinelinux.org/distfiles/v3.24/

@@ -83,7 +83,7 @@ test('nginx -t passes on the rendered configuration, in the image, with the flag
   assert.match(dump.stdout, new RegExp(`"${ANON.replace(/\./g, '\\.')}"\\s+"";`));
   assert.match(dump.stdout, new RegExp(`"${SERVICE.replace(/\./g, '\\.')}"\\s+"";`));
   assert.doesNotMatch(dump.stdout, /\$\{/);
-  assert.match(dump.stdout, /limit_req_zone \$binary_remote_addr zone=rest:10m rate=30r\/s;/);
+  assert.match(dump.stdout, /limit_req_zone \$limit_address zone=rest:10m rate=30r\/s;/);
   assert.match(dump.stdout, /log_format warehouse_redacted '\$remote_addr \[\$time_local\] "\$request_method \$uri \$server_protocol" \$status \$body_bytes_sent \$request_time \$request_id';/);
   assert.equal((dump.stdout.match(/^\s*listen\s/gm) || []).length, 1);
   // The entrypoint's envsubst puts a value in for the bare form of a name too (a comment or a line that wrote `$ANON_KEY` would get the
@@ -168,7 +168,8 @@ function assertRequestId(answer, label) {
   assert.match(answer.headers['x-request-id'], REQUEST_ID, `${label}: the id is 32 hex characters`);
   if (answer.status === 200 && answer.text.startsWith('xrid=')) assert.equal(echoed(answer.text).xrid, answer.headers['x-request-id'], `${label}: the upstream saw the same id`);
 }
-const address = () => `2001:db8:5eed::${randomBytes(2).toString('hex')}`;
+// WH-767: each IPv6 /64 line shares a rate-limit bucket, so each distinct test client draws its own /64 subnet.
+const address = () => `2001:db8:5eed:${randomBytes(2).toString('hex')}::1`;
 
 // A JSON document of at least `bytes` bytes (compressible, as a PostgREST answer is): an array of rows.
 const ROW = JSON.stringify({ id: 1, item: 'Basmati rice 25 kg', packs: 40, rate: '1250.00', note: 'x'.repeat(40) });
@@ -462,7 +463,12 @@ test('rate limits per client address: 100 then a refusal on functions, 1800 then
   assertRequestId(refused, 'the 429');
   assert.match(refused.headers['content-type'], /^application\/json/);
   assert.deepEqual(refused.all('access-control-allow-origin'), [ORIGIN]);
-  assert.equal((await request('/functions/v1/x', { headers: { 'CF-Connecting-IP': address() } })).status, 200, 'another address has a bucket of its own');
+  assert.equal(refused.headers['cache-control'], 'no-store', 'WH-768: 429 carries Cache-Control: no-store');
+  const siblingOnSameLine = functionsIp.replace(/::1$/, '::2');
+  assert.equal((await request('/functions/v1/x', { headers: { 'CF-Connecting-IP': siblingOnSameLine } })).status, 429, 'WH-767: another IPv6 address in the same /64 shares the bucket');
+  const freshFn = await request('/functions/v1/x', { headers: { 'CF-Connecting-IP': address() } });
+  assert.equal(freshFn.status, 200, 'another /64 address has a bucket of its own');
+  assert.equal(freshFn.headers['cache-control'], 'no-store', 'WH-768: /functions/v1/ 200 carries Cache-Control: no-store');
   // REST: 100 at a time until a 429; what was let in is the burst plus what drained meanwhile.
   const restIp = address();
   const restStarted = Date.now();
@@ -475,11 +481,14 @@ test('rate limits per client address: 100 then a refusal on functions, 1800 then
   const restSeconds = (Date.now() - restStarted) / 1000;
   assert.ok(limited > 0, `no 429 after ${admitted} requests`);
   assert.ok(admitted >= 1800 && admitted <= 1801 + Math.ceil(restSeconds * 30) + 10, `${admitted} REST requests passed in ${restSeconds} s`);
-  assert.equal((await request('/rest/v1/', { headers: { apikey: ANON, 'CF-Connecting-IP': address() } })).status, 200);
+  const freshRest = await request('/rest/v1/', { headers: { apikey: ANON, 'CF-Connecting-IP': address() } });
+  assert.equal(freshRest.status, 200);
+  assert.equal(freshRest.headers['cache-control'], 'no-store', 'WH-768: /rest/v1/ 200 carries Cache-Control: no-store');
   // A request without a key is refused before the limit and uses none of it.
   const keyless = address();
   const refusedKeys = await Promise.all(Array.from({ length: 200 }, () => request('/rest/v1/', { headers: { 'CF-Connecting-IP': keyless } })));
   assert.deepEqual([...new Set(refusedKeys.map(item => item.status))], [401]);
+  assert.equal(refusedKeys[0].headers['cache-control'], 'no-store', 'WH-768: 401 carries Cache-Control: no-store');
   assert.equal((await request('/rest/v1/', { headers: { apikey: ANON, 'CF-Connecting-IP': keyless } })).status, 200);
 });
 

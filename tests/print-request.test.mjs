@@ -38,17 +38,17 @@ test('readRequestId: absent or null is none, a uuid is lowercased, anything else
   }
 });
 
-test('no request_id (an older app): no lookup, no queued row; the row is written after the send', async () => {
+test('no request_id (an older app): a queued row is written before the send and finished by the outcome', async () => {
   const table = fakePrintJobs();
   await scenario(table, async (rest) => {
     const started = await startPrintJob(rest, meta(), null);
-    assert.deepEqual(started, { kind: 'late' });
-    assert.equal(table.requests.length, 0);
-    const id = await finishPrintJob(rest, started, meta(), tracked);
-    assert.match(id, /^00000000-0000-4000-8000-/);
+    assert.equal(started.kind, 'row');
     assert.equal(table.rows.length, 1);
-    assert.deepEqual([table.rows[0].status, table.rows[0].cups_job_id, table.rows[0].request_id, table.rows[0].document_range_start], ['printing', 41, null, '101']);
-    // A failed send writes nothing in the old order.
+    assert.deepEqual([table.rows[0].status, table.rows[0].request_id, table.rows[0].document_range_start], ['queued', null, '101']);
+    const id = await finishPrintJob(rest, started, meta(), tracked);
+    assert.equal(id, started.id);
+    assert.deepEqual([table.rows[0].status, table.rows[0].cups_job_id, table.rows[0].request_id], ['printing', 41, null]);
+    // A failed send in the late fallback writes nothing.
     assert.equal(await finishPrintJob(rest, { kind: 'late' }, meta(), { kind: 'failed', error: 'nope' }), null);
     assert.equal(table.rows.length, 1);
   });
@@ -98,7 +98,7 @@ test('a twin that wins the unique index (23505 on insert): this request gets the
       const answer = await original(call);
       if (call.method === 'GET' && !lookedUp) {
         lookedUp = true;
-        table.rows.push({ id: 'twin-row', user_id: USER, request_id: REQUEST, status: 'printing', cups_job_id: 9, error_message: null, document_count: 3 });
+        table.rows.push({ id: 'twin-row', user_id: USER, request_id: REQUEST, status: 'printing', cups_job_id: 9, error_message: null, document_count: 3, job_type: 'Invoice', document_range_start: '101', document_range_end: '103' });
       }
       return answer;
     };
@@ -110,7 +110,7 @@ test('a twin that wins the unique index (23505 on insert): this request gets the
   });
 });
 
-test('a 23505 whose winner cannot be found again falls back to printing without a queued row', async () => {
+test('a 23505 whose winner cannot be found again refuses with 502 PRINTER_FAILED', async () => {
   const table = fakePrintJobs();
   await scenario(table, async (rest) => {
     const original = table.route;
@@ -119,7 +119,9 @@ test('a 23505 whose winner cannot be found again falls back to printing without 
       : original(call));
     const json409 = () => new Response(JSON.stringify({ code: '23505', message: 'duplicate key' }), { status: 409 });
     const started = await withFetch(route, () => startPrintJob(rest, meta(), REQUEST));
-    assert.deepEqual(started, { kind: 'late' });
+    assert.equal(started.kind, 'refused');
+    assert.equal(started.response.status, 502);
+    assert.equal((await started.response.json()).code, 'PRINTER_FAILED');
   });
 });
 
@@ -143,7 +145,7 @@ test('a failed row (nothing reached the printer) is claimed again by a retry wit
 });
 
 test('two retries of a failed row at once: the update that finds the row no longer failed loses and answers duplicate', async () => {
-  const table = fakePrintJobs([{ id: 'row-1', user_id: USER, request_id: REQUEST, status: 'failed', cups_job_id: null, error_message: 'x', document_count: 3 }]);
+  const table = fakePrintJobs([{ id: 'row-1', user_id: USER, request_id: REQUEST, status: 'failed', cups_job_id: null, error_message: 'x', document_count: 3, job_type: 'Invoice', document_range_start: '101', document_range_end: '103' }]);
   await scenario(table, async (rest) => {
     // The first claim runs; before the second one's update arrives the row is already queued.
     const [one, two] = await Promise.all([startPrintJob(rest, meta(), REQUEST), startPrintJob(rest, meta(), REQUEST)]);
@@ -220,12 +222,15 @@ test('a lookup that fails for another reason throws (the caller answers 500; gue
   });
 });
 
-test('an insert that fails for another reason prints without a queued row (as the functions always did when the log failed)', async () => {
+test('an insert that fails for another reason refuses with 502 PRINTER_FAILED (nothing is printed without a record)', async () => {
   const table = fakePrintJobs();
   await scenario(table, async (rest) => {
     const original = table.route;
     const route = call => (call.method === 'POST' ? Promise.resolve(new Response(JSON.stringify({ code: '57014', message: 'timeout' }), { status: 500 })) : original(call));
-    assert.deepEqual(await withFetch(route, () => startPrintJob(rest, meta(), REQUEST)), { kind: 'late' });
+    const started = await withFetch(route, () => startPrintJob(rest, meta(), REQUEST));
+    assert.equal(started.kind, 'refused');
+    assert.equal(started.response.status, 502);
+    assert.equal((await started.response.json()).code, 'PRINTER_FAILED');
   });
 });
 
@@ -272,7 +277,7 @@ test('a repeat that finds the row still queued answers 502 PRINT_UNCONFIRMED wit
 
 test('re-queuing a failed row resets created_at, so the sweeper (which ages by it) does not settle the retry while it prints', async () => {
   const old = '2026-01-01T00:00:00.000Z';
-  const table = fakePrintJobs([{ id: 'row-1', user_id: USER, request_id: REQUEST, status: 'failed', cups_job_id: null, error_message: 'x', document_count: 3, created_at: old }]);
+  const table = fakePrintJobs([{ id: 'row-1', user_id: USER, request_id: REQUEST, status: 'failed', cups_job_id: null, error_message: 'x', document_count: 3, job_type: 'Invoice', document_range_start: '101', document_range_end: '103', created_at: old }]);
   await scenario(table, async (rest) => {
     const before = Date.now();
     assert.deepEqual(await startPrintJob(rest, meta(), REQUEST), { kind: 'row', id: 'row-1' });

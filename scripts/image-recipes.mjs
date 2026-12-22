@@ -20,6 +20,9 @@
 //     checks a release-images.json that was downloaded for TAG against this checkout's COMMIT and, for each service named,
 //     prints "pull\t<service>\t<reference>" when the release holds an image of the same recipe, or
 //     "build\t<service>\t<why not>"; exits 1 with the reason when the file cannot be used at all (scripts/build-images.sh --from-release)
+//   node image-recipes.mjs release-needed RELEASE_IMAGES_JSON COMPOSE_FILE PROJECT RECORD
+//     prints the reference of each image of an already checked release-images.json that the setup of that release will ask for on this host:
+//     the services `plan` would name, told from the fingerprints of the file (scripts/upgrade-prepull.sh, before the checkout has moved)
 //
 // A recipe is a service's build context (every file below it), its Dockerfile
 // path, build target and build arguments. RECORD is a private file in the
@@ -50,11 +53,11 @@ const escapeRegex = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const PUBLISHED_REFERENCE = new RegExp(`^${escapeRegex(REGISTRY)}/([a-z0-9][a-z0-9-]*)@(sha256:[0-9a-f]{64})$`);
 const [mode, ...rest] = process.argv.slice(2);
 // These take no record file.
-const WITHOUT_RECORD = ['optional', 'fingerprints', 'manifest', 'release-select'];
+const WITHOUT_RECORD = ['optional', 'fingerprints', 'manifest', 'release-select', 'release-needed'];
 const recordPath = WITHOUT_RECORD.includes(mode) ? '' : rest.shift();
 const savedPath = mode === 'adopt' ? rest.shift() : '';
 if (!['plan', 'record', 'adopt', ...WITHOUT_RECORD].includes(mode) || (!WITHOUT_RECORD.includes(mode) && !recordPath) || (mode === 'adopt' && !savedPath)) {
-  console.error('Usage: image-recipes.mjs plan RECORD [--all] | record RECORD service=fingerprint=image ... | optional | adopt RECORD SAVED_RECORD | fingerprints | manifest RELEASE COMMIT service=reference ... | release-select FILE TAG COMMIT service=fingerprint ...');
+  console.error('Usage: image-recipes.mjs plan RECORD [--all] | record RECORD service=fingerprint=image ... | optional | adopt RECORD SAVED_RECORD | fingerprints | manifest RELEASE COMMIT service=reference ... | release-select FILE TAG COMMIT service=fingerprint ... | release-needed FILE COMPOSE_FILE PROJECT RECORD');
   process.exit(2);
 }
 const fail = message => { console.error(message); process.exit(1); };
@@ -206,6 +209,30 @@ if (mode === 'record') {
     if (!entry) process.stdout.write(`build\t${match[1]}\tthe release has no image of it\n`);
     else if (entry.fingerprint !== match[2]) process.stdout.write(`build\t${match[1]}\tits recipe differs from the release's (a file below its docker directory is not as released)\n`);
     else process.stdout.write(`pull\t${match[1]}\t${entry.ref}\n`);
+  }
+} else if (mode === 'release-needed') {
+  const [file, composeFile, project, recordFile] = rest;
+  if (!file || !composeFile || !project || !recordFile) fail('Usage: image-recipes.mjs release-needed FILE COMPOSE_FILE PROJECT RECORD');
+  const { images } = JSON.parse(readFileSync(file, 'utf8'));
+  // The services behind a profile, read from the text: the release's Compose file cannot be resolved with this installation's settings yet.
+  const optionalServices = new Set();
+  let inServices = false;
+  let current = '';
+  for (const line of readFileSync(composeFile, 'utf8').split('\n')) {
+    if (/^[^\s#]/.test(line)) { inServices = /^services:/.test(line); current = ''; continue; }
+    if (!inServices) continue;
+    const name = new RegExp(`^ {2}(${SERVICE}):\\s*(?:#.*)?$`).exec(line);
+    if (name) current = name[1];
+    else if (current && /^ {4}profiles:/.test(line)) optionalServices.add(current);
+  }
+  const record = readRecord(recordFile);
+  const used = containerServices(project, { running: false });
+  for (const [service, entry] of sorted(images)) {
+    if (optionalServices.has(service) && !used.has(service)) continue;
+    const known = record.get(service);
+    const id = imageId(`${project}-${service}`);
+    if (id && known?.fingerprint === entry.fingerprint && (!known.id || known.id === id)) continue;
+    process.stdout.write(`${entry.ref}\n`);
   }
 } else if (mode === 'optional') {
   const config = readConfig();

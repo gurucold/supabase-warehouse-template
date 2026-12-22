@@ -808,7 +808,7 @@ test('database memory (--db-memory): written on a fresh state, replaced alone wh
     assert.equal(configure(root, { stateDir: old, dbMemory: '4', ...hooks }).dbMemoryChanged, true);
     assert.deepEqual([vars(old).DB_MEMORY_LIMIT, vars(old).DB_SHARED_BUFFERS, vars(old).DB_EFFECTIVE_CACHE_SIZE], ['4G', '1024MB', '2048MB']);
     // Boundaries.
-    assert.deepEqual(dbMemoryValues('1'), { DB_MEMORY_LIMIT: '1G', DB_SHARED_BUFFERS: '256MB', DB_EFFECTIVE_CACHE_SIZE: '512MB' });
+    assert.deepEqual(dbMemoryValues('1'), { DB_MEMORY_LIMIT: '1G', DB_SHARED_BUFFERS: '128MB', DB_EFFECTIVE_CACHE_SIZE: '512MB' });
     assert.equal(dbMemoryValues('256').DB_MEMORY_LIMIT, '256G');
     assert.equal(dbMemoryValues(undefined), null);
     for (const bad of ['0', '257', '-1', '1.5', 'abc', '8G', '', '0x10', '0008x']) assert.throws(() => dbMemoryValues(bad), /--db-memory must be a whole number of GiB from 1 to 256/, bad);

@@ -86,14 +86,14 @@ test('sensors: an unreadable database answer is a warning that says so, not a pa
   }
 });
 
-test('sensors: the limit is 3 x the larger of heartbeat and poll, plus the post interval, and never below the 16 minute default', () => {
+test('sensors: the limit is 3 x the larger of heartbeat and poll, plus 60 s for sending, and never below the 16 minute default', () => {
   assert.equal(DEFAULT_SENSOR_LIMIT_S, 960);
   assert.equal(sensorLimitSeconds({}), 960);
-  assert.equal(sensorLimitSeconds({ SENSOR_BRIDGE_HEARTBEAT_SECONDS: '300', SENSOR_BRIDGE_POLL_SECONDS: '300', SENSOR_BRIDGE_POST_SECONDS: '60' }), 960);
+  assert.equal(sensorLimitSeconds({ SENSOR_BRIDGE_HEARTBEAT_SECONDS: '300', SENSOR_BRIDGE_POLL_SECONDS: '300' }), 960);
   assert.equal(sensorLimitSeconds({ SENSOR_BRIDGE_HEARTBEAT_SECONDS: '900' }), 2760);
-  assert.equal(sensorLimitSeconds({ SENSOR_BRIDGE_POLL_SECONDS: '600', SENSOR_BRIDGE_POST_SECONDS: '120' }), 1920);
+  assert.equal(sensorLimitSeconds({ SENSOR_BRIDGE_POLL_SECONDS: '600', SENSOR_BRIDGE_POST_SECONDS: '120' }), 1860);
   assert.equal(sensorLimitSeconds({ SENSOR_BRIDGE_HEARTBEAT_SECONDS: 'x' }), 960);
-  assert.equal(sensorLimitSeconds({ SENSOR_BRIDGE_HEARTBEAT_SECONDS: '60', SENSOR_BRIDGE_POLL_SECONDS: '60', SENSOR_BRIDGE_POST_SECONDS: '10' }), 960);
+  assert.equal(sensorLimitSeconds({ SENSOR_BRIDGE_HEARTBEAT_SECONDS: '60', SENSOR_BRIDGE_POLL_SECONDS: '60' }), 960);
 });
 
 test('sensors: ages read as minutes, hours and days', () => {

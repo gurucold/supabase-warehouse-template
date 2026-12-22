@@ -35,6 +35,7 @@ CREATE FUNCTION pg_temp.hd_as(claims jsonb, statement text) RETURNS jsonb LANGUA
 DECLARE answer jsonb;
 BEGIN
   PERFORM set_config('request.jwt.claims', claims::text, true);
+  PERFORM set_config('storage.operation', 'storage.object.upload', true);
   EXECUTE 'SET LOCAL ROLE authenticated';
   BEGIN EXECUTE statement INTO answer;
   EXCEPTION WHEN OTHERS THEN answer := jsonb_build_object('raised', SQLERRM, 'state', SQLSTATE); END;
@@ -46,6 +47,7 @@ CREATE FUNCTION pg_temp.hd_sql(claims jsonb, statement text) RETURNS text LANGUA
 DECLARE n integer; result text;
 BEGIN
   PERFORM set_config('request.jwt.claims', claims::text, true);
+  PERFORM set_config('storage.operation', 'storage.object.upload', true);
   EXECUTE 'SET LOCAL ROLE authenticated';
   BEGIN EXECUTE statement; GET DIAGNOSTICS n = ROW_COUNT; result := 'rows:' || n;
   EXCEPTION WHEN OTHERS THEN result := 'raised:' || SQLSTATE; END;

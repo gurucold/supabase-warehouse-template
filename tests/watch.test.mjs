@@ -13,6 +13,7 @@ import { repo } from './backup-test-helpers.mjs';
 import * as W from '../scripts/watch.mjs';
 import { statfsWithTimeout } from '../scripts/wsl-host.mjs';
 import { ADAPTERS } from '../scripts/notify.mjs';
+import { RECORD_FILE } from '../scripts/upgrade-record.mjs';
 
 const HOUR = 3600 * 1000;
 const WEBHOOK = 'https://hooks.slack.com/services/T0AAAA/B0BBBB/abcDEF123456';
@@ -239,8 +240,15 @@ test('database: pg_isready, connections > 80, transaction > 300 s, cache < 90%, 
     assert.deepEqual(r.filter(x => !x.ok), []);
     assert.equal(find(q('81|0|100000|0|0|0'), 'db_connections_high').ok, false);
     assert.equal(find(q('0|301|100000|0|0|0'), 'db_long_transaction').ok, false);
-    assert.equal(find(q('0|0|8900|1100|0|0'), 'db_cache_hit_low').ok, false);
-    assert.equal(find(q('0|0|80|20|0|0'), 'db_cache_hit_low').ok, true, 'a tiny sample is not judged');
+    const cacheCtx = h.ctx();
+    const qc = row => { h.runs.psql = ok(`${row}\n`); return find(W.checkDatabase(cacheCtx), 'db_cache_hit_low'); };
+    assert.equal(qc('0|0|8900|1100|0|0').ok, true, 'first run sets baseline and holds');
+    assert.equal(qc('0|0|8900|1100|0|0').hold, true);
+    h.advance(W.LIMITS.cacheWindowMs - 1000);
+    assert.equal(qc('0|0|17800|2200|0|0').ok, true, 'held before cacheWindowMs (58 min)');
+    h.advance(1000);
+    assert.equal(qc('0|0|8900|1100|0|0').ok, true, 'a tiny sample is not judged');
+    assert.equal(qc('0|0|17800|2200|0|0').ok, false, 'judged after 58 min with >= 10000 blocks');
     assert.equal(find(q('0|0|100000|0|100001|0'), 'db_dead_tuples_high').ok, false);
     assert.equal(find(q('0|0|100000|0|0|4'), 'db_lock_waiters').ok, true, '4 waiters pass');
     const five = find(q('0|0|100000|0|0|5'), 'db_lock_waiters');
@@ -4906,6 +4914,119 @@ test('the checker\'s own release lookup asks GitHub through its fetch: no redire
     assert.equal(seen[0].url, 'https://api.github.com/repos/gurucold/supabase-warehouse-template/releases?per_page=100');
     assert.equal(seen[0].options.redirect, 'error');
     assert.ok(seen[0].options.signal instanceof AbortSignal);
+  } finally { clean(h); }
+});
+
+// ---------------------------------------------------------------- the LAN fallback follows the host's address (WH-700)
+const MOVED_HOST = [{ name: 'ens33', address: '192.168.1.60', prefix: 24, cidr: '192.168.1.0/24', defaultRoute: true }];
+const followCalls = h => h.calls.filter(line => /scripts\/lan\.sh follow$/.test(line)).length;
+function followHarness() {
+  const h = harness();
+  lanOn(h);
+  h.expected = [...SERVICES, 'gateway-lan'];
+  h.services = [...SERVICES, 'gateway-lan'];
+  h.stateOf = { 'gateway-lan': 'running|healthy' };
+  h.deps.interfaces = () => MOVED_HOST;
+  h.reply = ok('LAN follow: moved: from 192.168.1.52 to 192.168.1.60 (allowed clients 192.168.1.0/24).\n');
+  h.runs['scripts/lan.sh follow'] = () => h.reply;
+  return h;
+}
+
+test('LAN follow: not run while the fallback is off or the address and listener are fine; run when the address is gone or the listener is down', () => {
+  const h = followHarness();
+  try {
+    h.deps.interfaces = () => HOST_WITH_LAN;
+    assert.deepEqual(W.lanFollow(h.ctx()), []);
+    assert.equal(followCalls(h), 0);
+    h.services = [...SERVICES];
+    W.lanFollow(h.ctx());
+    assert.equal(followCalls(h), 1, 'gateway-lan is not running');
+    h.deps.interfaces = () => MOVED_HOST;
+    writeFileSync(join(h.state, 'config/compose.env'), 'WAREHOUSE_PROJECT_NAME=warehouse-test\nLAN_ENABLED=false\nLAN_BIND_IP=192.168.1.52\n', { mode: 0o600 });
+    assert.deepEqual(W.lanFollow(h.ctx()), []);
+    assert.equal(followCalls(h), 1);
+  } finally { clean(h); }
+});
+
+test('LAN follow: nothing is run while the lock is held, in maintenance, during an unfinished upgrade or after an operator stop', () => {
+  const h = followHarness();
+  try {
+    h.holdLock();
+    assert.deepEqual(W.lanFollow(h.ctx()), []);
+    h.releaseLock();
+    for (const marker of [W.maintenancePath(h.state), W.holdPath(h.state), join(h.state, RECORD_FILE)]) {
+      writeFileSync(marker, '');
+      assert.deepEqual(W.lanFollow(h.ctx()), [], marker);
+      rmSync(marker);
+    }
+    assert.equal(followCalls(h), 0);
+    W.lanFollow(h.ctx());
+    assert.equal(followCalls(h), 1);
+  } finally { clean(h); }
+});
+
+test('LAN follow: a move is the alert lan_moved for an hour', () => {
+  const h = followHarness();
+  try {
+    const data = W.freshState(h.clock.t);
+    const run = () => W.lanFollow(W.makeContext(h.deps, data));
+    const first = run();
+    assert.deepEqual(first.map(r => [r.id, r.ok]), [['lan_moved', false]]);
+    assert.match(first[0].detail, /^The listener moved from 192\.168\.1\.52 to 192\.168\.1\.60 \(allowed clients 192\.168\.1\.0\/24\)\./);
+    h.deps.interfaces = () => HOST_WITH_LAN;
+    h.advance(HOUR - 1000);
+    assert.deepEqual(run().map(r => r.id), ['lan_moved']);
+    h.advance(1000);
+    assert.deepEqual(run(), []);
+    assert.equal(followCalls(h), 1);
+  } finally { clean(h); }
+});
+
+test('LAN follow: a failure is alerted, retried at the next run and then less often, and cleared by success; a held lock is not a failure', () => {
+  const h = followHarness();
+  try {
+    const data = W.freshState(h.clock.t);
+    const run = () => W.lanFollow(W.makeContext(h.deps, data));
+    h.reply = { status: 75, stdout: 'LAN follow: skipped: another operator command holds the lock.\n', stderr: '' };
+    assert.deepEqual(run(), []);
+    h.reply = { status: 1, stdout: 'LAN follow: failed: gateway-lan did not start.\n', stderr: 'fake: unhealthy\n' };
+    const failed = run();
+    assert.deepEqual(failed.map(r => [r.id, r.ok]), [['lan_follow_failed', false]]);
+    assert.match(failed[0].detail, /^gateway-lan did not start\. fake: unhealthy The public services are not affected/);
+    h.advance(5 * 60000);
+    run();
+    assert.equal(followCalls(h), 3, 'retried at the next run');
+    h.advance(5 * 60000);
+    assert.deepEqual(run().map(r => r.id), ['lan_follow_failed'], 'still alerted while waiting');
+    assert.equal(followCalls(h), 3, 'the third try waits about 10 minutes');
+    h.advance(5 * 60000);
+    run();
+    assert.equal(followCalls(h), 4);
+    for (let i = 0; i < 4; i += 1) { h.advance(30 * 60000); run(); }
+    assert.equal(followCalls(h), 8, 'never more than 30 minutes apart');
+    h.reply = ok('LAN follow: started: gateway-lan is up on 192.168.1.52.\n');
+    h.advance(30 * 60000);
+    assert.deepEqual(run(), []);
+  } finally { clean(h); }
+});
+
+test('LAN follow: the 5-minute run does it', async () => {
+  const h = followHarness();
+  try {
+    await W.runOnce(h.deps, { checks: [], heal: null, reopen: null });
+    assert.equal(followCalls(h), 1);
+  } finally { clean(h); }
+});
+
+test('LAN fallback: a default-on that failed at setup is alerted while it stays off', async () => {
+  const h = harness();
+  try {
+    writeFileSync(join(h.state, 'config/lan-default-failed'), 'There is no default route.\n');
+    const results = await W.checkApiLan(h.ctx());
+    assert.deepEqual(results.map(r => [r.id, r.ok]), [['lan_default_failed', false]]);
+    assert.match(results[0].detail, /could not be turned on by default at setup or upgrade: There is no default route\. The public services/);
+    rmSync(join(h.state, 'config/lan-default-failed'));
+    assert.deepEqual(await W.checkApiLan(h.ctx()), []);
   } finally { clean(h); }
 });
 

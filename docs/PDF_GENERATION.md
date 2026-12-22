@@ -12,9 +12,17 @@ The operator branch implements five mobile endpoints:
 
 `generate-accountant-pack` (`{ "from_date": "YYYY-MM-DD", "to_date": "YYYY-MM-DD" }`, WH-158, migration 204) is not a PDF: it answers the
 accountant pack itself, a zip (`application/zip`, `Cache-Control: no-store`), built from `get_accountant_pack` read with the caller's token
-(administrators and supervisors). Nothing is uploaded. Refusals are `{ success: false, error, code }`: 400 `INVALID_REQUEST`, 403
-`PACK_FORBIDDEN`, 400 `INVALID_PERIOD` or `PERIOD_ACROSS_YEARS`, 404 `NOTHING_IN_PERIOD`, 400 `PACK_TOO_LONG` (read timeout, more than 50,000
-CSV rows, or a zip over 25 MB), 503 `PACK_UNAVAILABLE`.
+(administrators and supervisors). The files are compressed one after the other while they are made, and the same read gives the same bytes. Nothing is
+uploaded. Refusals are `{ success: false, error, code }`: 400 `INVALID_REQUEST`, 403
+`PACK_FORBIDDEN`, 400 `INVALID_PERIOD` or `PERIOD_ACROSS_YEARS`, 404 `NOTHING_IN_PERIOD`, 400 `PACK_TOO_LONG` (more than 50,000
+CSV rows, a read over 32 MB, or a zip over 25 MB: a shorter period helps), 503 `PACK_TOO_SLOW` (the database's time limit, SQLSTATE 57014: try again
+later; until WH-745 it was answered as `PACK_TOO_LONG`), 503 `PACK_UNAVAILABLE`.
+
+**The limit of a login (WH-752, migration 314).** An administrator, supervisor or staff member may make 300 PDFs in 60 minutes, every other
+login (a customer account) 60; both numbers are in `functions/_shared/pdf-limit.ts` (`PDFS_AN_HOUR`). All seven PDF endpoints count together: the five above,
+`generate-report-pdf` and `generate-temperature-report-pdf`. A PDF is counted before the work starts and taken off again when the answer is
+not a PDF. Above the number the answer is 429 `{ success: false, error, code: "PDF_LIMIT_REACHED" }` and nothing is stored; the code tells it
+from the gateway's own 429, which has none. The accountant pack and paper printing are not counted.
 
 Each of the five PDF endpoints requires a valid, active custom user session and returns
 `{ success, pdf_url, expires_in, document }`. Customer access follows assignment
@@ -77,7 +85,10 @@ Two limits apply, both answered 400 before the render:
   pages; the limit is 120)". The renderer's memory grows with the pages of one document, not the lines, and a row whose cell wraps takes
   half as much room again. The estimate counts, for every row, the lines its longest cell needs (about 55 characters per line in the item
   column, 24 in the others; Gujarati text sets a little taller) at about 31 one-line rows to a page. It agrees with the measurements
-  below within a page or two, and is a little high for Gujarati.
+  below within a page or two, and is a little high for Gujarati. A GST invoice has narrower columns, so its lines wrap more: with CGST
+  and SGST 16 characters in the first column and 12 in the others (1,000 lines: estimated 81 pages, measured 78), with fewer tax columns
+  more. A report counts 34 in every column (2,000 rows that wrap once: estimated 95, measured 92). Reports have both limits too
+  (`functions/_shared/report-pdf.ts`), besides their own of 2,000 rows.
 
 The table's header row is repeated on every page and a row is never split across two pages (the browser's table defaults plus
 `tr{break-inside:avoid}`); `tests/golden-pdf/golden/invoice-paged`, a four-page invoice with wrapped rows, pins it.

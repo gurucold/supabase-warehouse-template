@@ -34,7 +34,7 @@ network table from the rendered configuration).
 | functions | Supabase edge-runtime 1.79.3 | 9000 | always |
 | db | PostgreSQL 18 (official `postgres:18.7-trixie` image; roles from `docker/volumes/db/00-bootstrap.sql`, superuser `supabase_admin`, no `postgres` role; schema from the one baseline migration, [DEVELOPER_HANDOFF.md](DEVELOPER_HANDOFF.md#migration-conventions)) | 5432 | always |
 | pdf-renderer | own recipe, chrome-headless-shell | 3000 | always |
-| gateway-lan | the gateway's own image (no build of its own) running its plain-http LAN server ([`docker/nginx/lan`](../docker/nginx/lan)) | 8080, published on `${LAN_BIND_IP}:${LAN_HTTP_PORT}` (the host's own private address) | profile `lan`; off by default, switched with `bash scripts/lan.sh on\|off` ([OPERATOR_INSTALL.md](OPERATOR_INSTALL.md#lan-fallback-plain-http-on-the-warehouse-network)) |
+| gateway-lan | the gateway's own image (no build of its own) running its plain-http LAN server ([`docker/nginx/lan`](../docker/nginx/lan)) | 8080, published on `${LAN_BIND_IP}:${LAN_HTTP_PORT}` (the host's own private address) | profile `lan`; on by default on a Linux server (not on WSL2 or a rented cloud machine), switched with `bash scripts/lan.sh on\|off` ([OPERATOR_INSTALL.md](OPERATOR_INSTALL.md#lan-fallback-plain-http-on-the-warehouse-network)) |
 | supavisor | Supavisor 2.10.1 | 4000, 5432, 6543 | profile `pooler`; off by default, switched with `bash scripts/pooler.sh on\|off` |
 | cups | CUPS on Ubuntu 22.04 | 631 | profile `printing` |
 | sensor-bridge | own recipe (GPL-3.0-or-later) | none | profile `sensors` |
@@ -76,7 +76,9 @@ Client → gateway :8000 → Edge Runtime :9000 → worker (Deno isolate)
 ```
 
 The main router checks the caller's JWT for every function except the public ones (`hello`, `get-public-config`,
-`operator-otp`, `central-exchange`, `ingest-sensor-readings`).
+`operator-otp`, `central-exchange`, `ingest-sensor-readings`). It answers `hello` itself, without a worker; the container's
+health check asks `/hello/worker`, which starts one at most every 5 minutes. A worker has 150 MB, 60 s and 2 s of computing;
+the functions that need more are listed with their reasons in `functions/main/worker-limits.ts`.
 
 A function never opens a connection to PostgreSQL: the `functions` container is not on the `database` network. It reaches
 the data over HTTP, with plain `fetch` calls. Every call goes straight to PostgREST and Storage

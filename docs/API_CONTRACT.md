@@ -22,8 +22,8 @@ calls (the name is in a variable: `src/config/supabaseConfig.ts`, `src/utils/ser
 `src/services/imageDeletion.ts`) are not checked. An older pin than the current one may still call a function that this release drops
 (for example `get_dispatch_list`), so it must not be used.
 `get-config` still publishes `urls.realtime` for older app builds that require it; it will be removed only in a release whose app-compat minimum excludes them. The printing functions (`print-grn-preprinted`, `print-dispatch-preprinted`, `print-invoice-preprinted`,
-`print-via-ipp`, `get-printer-status`) are served by the router (`functions/main/index.ts`) and answer 503 `PRINTING_OFF` only while the `printing` capability is off; the app names the three preprinted ones through a variable, so they are not in the literal
-count. There is no `manage-print-jobs` function. `cancel-print-job` stops a job for real (IPP Cancel-Job, then the row; admin, supervisor and staff may cancel any job; a job the print service cannot stop answers 409 `CANNOT_CANCEL`) and `sweep-print-jobs` (service-role key only, called by the checker) settles jobs stuck `queued` or `printing` after 5 minutes as `unknown`. `get_print_jobs` and `cancel_print_job` (the print "View jobs" sheet; `cancel_print_job` only marks the row) are open to admin, supervisor and staff since migration 123; customers and anon are refused. Since migration 183 `get_print_jobs` also answers `server_now` (the server's time of the read), which the sheet compares with each job's `updated_at` instead of the phone's clock.
+`get-printer-status`) are served by the router (`functions/main/index.ts`) and answer 503 `PRINTING_OFF` only while the `printing` capability is off; the app names the three preprinted ones through a variable, so they are not in the literal
+count. There is no `manage-print-jobs` function. `cancel-print-job` stops a job for real (IPP Cancel-Job, then the row; admin, supervisor and staff may cancel any job; a job the print service cannot stop answers 409 `CANNOT_CANCEL`) and `sweep-print-jobs` (service-role key only, called by the checker) settles jobs stuck `queued` or `printing` after 5 minutes as `unknown`. The database function `cancel_print_job`, which only marked the row while the paper came out, reads and changes nothing since migration 302 and refuses everybody with 42501 (HTTP 403): the oldest app still allowed calls it, looks at the HTTP status only and then says that the job could not be cancelled. It goes when `minimumClientVersion` rises above the builds that call it. `get_print_jobs` (the print "View jobs" sheet) is open to admin, supervisor and staff since migration 123; customers and anon are refused. Since migration 183 `get_print_jobs` also answers `server_now` (the server's time of the read), which the sheet compares with each job's `updated_at` instead of the phone's clock.
 
 The checker exits 1 only for a missing name or, with `--live`, a mismatch. Name presence is not signature, security or
 behaviour validation, and a missing endpoint is never replaced with a success stub to make the check pass.
@@ -163,16 +163,22 @@ nothing called). Recorded payments remain: the `payments` table and its policies
 
 With the facility's Record payments setting on (`set_record_payments(p_enabled)`, administrators; served as
 `capabilities.payments` by get-public-config), administrators and supervisors call
-`record_payment(p_invoice_id, p_paid_on, p_amount, p_mode, p_note, p_request_id)`,
+`record_payment(p_invoice_id, p_paid_on, p_amount, p_mode, p_note, p_request_id, p_expected_customer_id)`,
 `update_payment(p_id, p_paid_on, p_amount, p_mode, p_expected_updated_at, p_note, p_request_id)` and
 `delete_payment(p_id, p_expected_updated_at, p_request_id)`. Modes: `cash`, `upi`, `bank_transfer`, `cheque`, `other`; note up to
 200 characters. Refusals (`reason`): `PAYMENTS_OFF`, `PAYMENT_DATE_FUTURE` and `PAYMENT_BEFORE_INVOICE` (error_code WH422),
-`PAYMENT_OVER_DUE` {due}, `INVOICE_CANCELLED`, `INVOICE_NOT_FOUND`, `PAYMENT_NOT_FOUND`, `PAYMENT_NOT_EDITABLE` (rows from the old
+`PAYMENT_OVER_DUE` {due}, `INVOICE_CANCELLED`, `INVOICE_NOT_FOUND`, `INVOICE_OTHER_CUSTOMER` (`record_payment` only, below),
+`PAYMENT_NOT_FOUND`, `PAYMENT_NOT_EDITABLE` (rows from the old
 accounting link), `STALE_RECORD`; an amount of 0 or less, a bad mode or a long note raise 22023. `cancel_invoice` and `delete_invoice`
 refuse an invoice with payments (`INVOICE_HAS_PAYMENTS` {inv_no}); `update_invoice` refuses a total below the paid sum
-(`TOTAL_BELOW_PAID` {paid, total}). `get_invoices_list` (filter `p_payment_status`), `get_invoice_detail` (with `payments[]`) and
+(`TOTAL_BELOW_PAID` {paid, total}) and moving an invoice with payments to another customer's GRN (`INVOICE_HAS_PAYMENTS`, with other
+fields and no count: "One refusal envelope"; WH-726, migration 290). `get_invoices_list` (filter `p_payment_status`), `get_invoice_detail` (with `payments[]`) and
 `get_invoice_data` answer `paid_amount`, `due_amount` and `payment_status` (`due`, `part_paid`, `paid`) to administrators,
 supervisors and the invoice's customer. The service role and the database owner can still write the table directly.
+
+`p_expected_customer_id` (WH-775, migration 297): the invoice's customer as the form showed it when it was opened. Has the invoice another
+one by now, nothing is recorded: `INVOICE_OTHER_CUSTOMER` {invoice_id, inv_no, inv_fin_year, invoice_label}, before every other check of the
+invoice but "not found"; the answer names no customer. Not sent: no check. A repeated request still gets its first answer.
 
 ### GST documents (migration 173)
 
@@ -209,20 +215,37 @@ The baseline still holds other functions that are not granted to `anon` or
 `authenticated`. They are not API: do not grant one to make a call work; add a
 guarded RPC in a new migration instead.
 
-The five printing functions (`print-grn-preprinted`, `print-dispatch-preprinted`,
-`print-invoice-preprinted`, `print-via-ipp`, `get-printer-status`) answer 503
+The four printing functions (`print-grn-preprinted`, `print-dispatch-preprinted`,
+`print-invoice-preprinted`, `get-printer-status`) answer 503
 `{"code": "PRINTING_OFF"}` from the router while the `printing` capability is off, and work once it is on
-([PRINTING.md](PRINTING.md)). `cancel-print-job` is not behind that switch, so a job already on its way can still be stopped.
+([PRINTING.md](PRINTING.md)). `print-via-ipp` was removed (WH-734): it answers 404 like any unknown function. `cancel-print-job` is not behind that switch, so a job already on its way can still be stopped.
 
 **Print request ids and cancel.** The three preprinted functions take an optional `request_id` (uuid) in the body, one per user print
 action and reused for that action's retries (migration 151: `print_jobs.request_id`, unique with `user_id`). A request already handled
 is answered `200 {"success": true, "duplicate": true, "print_job": {...}}` and nothing is printed again; a repeat of a job the printer
 never confirmed answers the same `502 PRINT_UNCONFIRMED` plus `duplicate: true`; a repeat of a request whose send failed
-(status `failed`) prints. A malformed `request_id` is `400 INVALID_REQUEST_ID`. Without `request_id` (older apps), or before migration
-151, the row is written after the send. `POST cancel-print-job {"print_job_id": "<uuid>"}` (admin, supervisor, staff): `200` once CUPS
+(status `failed`) prints. A malformed `request_id` is `400 INVALID_REQUEST_ID`. A `request_id` used for another kind or
+range is `409 REQUEST_ID_REUSED`; a start or end number that is not a text of 1 to 40 characters is `400 INVALID_RANGE` (WH-754). The row is
+written before the send, also without `request_id` (older apps); when it cannot be written nothing is printed and the answer is
+`502 PRINTER_FAILED`. Before migration 151 a request with an id is recorded after the send. `POST cancel-print-job {"print_job_id": "<uuid>"}` (admin, supervisor, staff): `200` once CUPS
 cancelled the job and the row is `cancelled`; `409 INVALID_STATUS` for a finished or cancelled job; `409 CANNOT_CANCEL` for a job the
-print service cannot stop (a bridge job, an `unknown` job, a `queued` row without a CUPS id, or one CUPS no longer holds); `502
+print service cannot stop (a bridge job, a row without a CUPS id, or one CUPS no longer holds; an `unknown` job that CUPS still holds is cancelled, WH-754); `502
 CANCEL_FAILED` when CUPS could not be reached; `400 INVALID_REQUEST` for a missing id.
+
+**At most 100 documents in one print.** A range that holds more is refused by the three preprinted functions with
+`422 {"success": false, "code": "TOO_MANY_DOCUMENTS", "error": "…", "max": 100}`; nothing is printed and no `print_jobs` row is
+written. Cancelled invoices of the range and numbers that do not exist do not count; an invoice that is in the range and is then
+skipped because it does not fit the form does. A request cannot change the limit.
+
+**Which numbers a range holds (migration 302, WH-744).** A GRN or dispatch number is read as what stands in front, digits, and letters behind
+(`A0998`, `A1000B`, `9998`, `GRN/26-27/0998`). When both ends have the same front, the digits are compared as a number: 9998 to 10002 is five
+numbers, 1200 to 1210 holds no 12000. Otherwise the ends are compared as text. Capital and small letters count the same. A GRN number given
+as both ends is that number only.
+
+**The customer on the pre-printed invoice (migration 292, WH-733).** For a document made with the GST details (`doc_type` other than
+`invoice`) `get_invoice_range_for_print` answers `gstin` and `address` as they were saved with the document (`address` without the PIN code)
+and `city` null, because the saved address already names the city; both can be empty. For an `invoice` they are the customer's record of today.
+`mobile` is always today's.
 
 ### Removed in migration 123 (2026-10-21) and the public configuration
 
@@ -299,6 +322,41 @@ Test: `tests/packaging_rule_142.sql`.
 - **`get_dispatch_list_with_items`** clamps `p_limit` to 1..200 (a missing value is 10) and `p_page` to at least 1; the answer's `limit` and
   `current_page` are the values used. **`get_invoices_list`** clamps `p_limit` to 1..200 (a missing value is 50) and `p_offset` to at least 0
   (a negative offset used to fail). A client that needs more rows pages through the list.
+- **A list gives at most 5,000 rows, a report covers at most 50 years (migration 314, WH-752).** `get_all_grn_items`,
+  `get_customer_dispatch_items`, `get_customer_items_for_order_selection`, `search_customer_items_for_order`, `get_invoiceable_grns`,
+  `get_items`, `search_items_autocomplete` (only with `p_keep_limit`, below), `get_item_storage_prices`, `get_item_wise_stock_list`, `get_order_change_log`,
+  `get_recent_dispatched_orders`, `get_vehicle_suggestions` and `search_customers` gave as many rows as were asked for; the answer's `limit`
+  is the value used. `get_customer_dispatch_list` (100) and `get_dispatch_autocomplete` (50) keep their own lower limits; an empty `p_limit`
+  is 100 in the first and 10 in the second. `get_customer_activity_detail`, `get_all_customer_activity_summary`, `get_all_grn_activity`,
+  `get_all_dispatch_activity`, `get_customer_grn_activity`, `get_customer_dispatch_activity`, `get_customer_invoice_summary` and
+  `get_operations_dashboard` answer `{success:false, error, error_code:'INVALID_INPUT'}` for a range that is empty, runs backwards or is
+  longer than 50 years (in `get_customer_invoice_summary` a last day after today counts as today for the length, so "everything up to 2999" is
+  answered). `submit_connection_notes` stores at most 2,000 notes of one login in 24 hours and answers further ones as done.
+- **Staff read payments in the reports (owner, 2026-12-22, WH-764).** `get_customer_invoice_summary` (each invoice's payments, `paid` and pending
+  amounts) and `get_customer_activity_detail` (the sums) answer staff as they answer administrators and supervisors. Where staff get no
+  payments, the invoice list (`get_invoices_list`) and the phone's copy, it stays so.
+- **A supervisor gets no mobile number of an administrator (migration 316, WH-764).** `user_profiles` gives a supervisor no row of an
+  administrator; `get_supervisors` has no `phone` on such a row; `supervisor_details` of `get_grn_details` and `get_dispatch_details` has no
+  `mobile` for one. Name and role stay. An administrator's answers do not change.
+- **`dispatch` and `invoice` are granted by column (`dispatch` since migration 315): name the columns, `*` is refused.** A customer account
+  gets no row of `grn_images` and `dispatch_images`.
+- **One page instead of the whole history (migration 320 `customer_lists_by_page`, WH-766).** Three calls for an app that asks for no more than it
+  shows. An older backend answers PGRST202 to each of them; the app then asks as before.
+  - `get_own_dispatch_list(p_filters, p_sort_by, p_sort_order, p_limit, p_offset, p_include_items)`, for customer accounts: one page of the
+    dispatches of the account's own customers. `p_filters` (an object; blank values and unknown keys filter nothing): `customer_ids` (none
+    or an empty list = all of its own; one that is not its own is refused, 42501), `search`, `package_mark`, `item_ids`, `disp_no_from`,
+    `disp_no_to`, `date_from`, `date_to`, `disp_qty_min`, `disp_qty_max`, with the meaning they have in `get_dispatch_list_with_items`. That
+    list's `qty_min` and `qty_max` (the quantity RECEIVED) are not filters here: a customer account is not told what another customer
+    received. `p_sort_by` `dispatch_date` (default; within a date by number) or `disp_no`; `p_sort_order` `desc` (default) or `asc`;
+    `p_limit` is held to 1..100 (default 20). The answer is the one of `get_customer_dispatch_list`: `data.dispatches[]`, `data.pagination`
+    `{total_count, limit, offset, has_more}`, where `total_count` counts the matches. A value that is no date, number or id: `{success:false,
+    message:'Invalid filter'}`. Staff are refused, and so is an administrator or
+    supervisor to whom no customer is assigned.
+  - `get_customer_invoice_summary(..., p_with_lines)`: `false` leaves `line_items` out of each invoice (`item_count` and `total_quantity`
+    stay). Left out or `true`: as before.
+  - `get_grn_dispatches(p_grn_id)`: `data.items[]`, one for each lot, `{grn_item_id, dispatches, summary}`, where `dispatches` and `summary`
+    are what `get_grn_item_dispatches` answers for that lot. A lot that it does not answer (`success` false) is left out; there is never an
+    empty entry. Same callers, same refusals.
 - **Customers do not see deleted documents**, in the direct reads and in `get_grn_details`, `get_grn_item_dispatches`, `get_dispatch_details`,
   `get_customer_dispatch_items` and `get_customer_stock_analysis_v2` (a deleted receipt or dispatch is "not found"; its lines are left out):
   see [STAFF_GRN_POLICY.md](STAFF_GRN_POLICY.md).
@@ -309,10 +367,12 @@ The server logs every change a phone's copy needs (`warehouse_sync.change_log`, 
 ENABLE ALWAYS: they also fire under `session_replication_role = replica`). Nothing may switch the user triggers of those tables off or
 on wholesale. The app uses these RPCs only when `capabilities.sync` is true in `get-public-config` (off by default; `scripts/set-capability.mjs
 sync on`) and it knows the answer's `format`; otherwise, or against a server without them (PGRST202), it works as before. The format
-is 4 since migration "replaced entries list and feed" (WH-303); it was 3 from migrations "sync orders" to "sync GST details" (WH-328, WH-348; the last of them sets it); a copy of an earlier format answers `reload_all` `FORMAT_CHANGED`. Format 2 was set by "sync GRN invoice state and lot emptied time" (WH-299).
+is 8 since migration 243 "sync scope GRN and stock only" (WH-381); a copy of an earlier format answers `reload_all` `FORMAT_CHANGED`. Before: 2 by "sync GRN invoice state and lot emptied time" (WH-299), 3 by "sync GST details" (WH-328, WH-348), 4 by "replaced entries list and feed" (WH-303), 5 by "sync held items" (WH-304), 6 by "sync money marks" (migration 238), 7 by "customer account copy" (migration 239).
 
-- **Positions** are decimal strings of 64-bit transaction ids; the phone stores and returns them, never computes with them. The copy key
-  (`copy`) is opaque: `<format>.<log id>.<access>`.
+- **Positions** are decimal strings of 64-bit transaction ids; the phone stores and returns them, never computes with them. A position may
+  also lie inside one transaction (migration 300, WH-737): 19 digits, 10^18 + transaction id × 1000 + the next part, always with
+  `more: true`. Both kinds are at most 20 digits, and every RPC that takes a position takes both. The copy key (`copy`) is opaque:
+  `<format>.<log id>.<access>`.
 - **`get_sync_start()`** → `{success, format, copy, position, as_of, page_limit: 2000, entities[]}`. The position is fixed before page one.
   Entities by role: administrators and supervisors `customers, items, settings, goodsreceived, goodsreceived_trl, grn_images, dispatch,
   dispatch_trl, dispatch_images, invoice, invoice_trl, orders, order_items, payments, grn_rates, item_storage_prices, standard_rate_tiers,
@@ -323,16 +383,17 @@ is 4 since migration "replaced entries list and feed" (WH-303); it was 3 from mi
   keyset by id, `p_limit` clamped to 1..2000, `next_after` null on the last page. `v` = first 16 hex digits of `md5(row::text)`. Rows and
   columns are what the caller reads directly today (migration 137's row rules, invoice's granted columns). Administrators, supervisors and
   staff receive soft-deleted rows with `deleted_at` set; a customer account receives only live rows of its own customers and none of
-  `created_by, updated_by, deleted_by, supervisor_id, sender_id, import_batch_id, uploaded_by`. `grn_lock` (by GRN id) is
+  `created_by, updated_by, deleted_by, supervisor_id, sender_id, import_batch_id, uploaded_by`. In a supervisor's `user_profiles` an
+  administrator's `mobile` is null (migration 316; the upgrade answers each supervisor's older copy `ACCESS_CHANGED` once). `grn_lock` (by GRN id) is
   `get_grn_edit_state`'s data plus `imported`, `rated_item_ids` and, from format 2, `invoice_state` (`not_invoiced` | `invoiced` |
   `partly_invoiced`, the GRN list's `invoice_state`; one function builds both). From format 2 a `goodsreceived_trl` row also carries
   `emptied_at`: the latest stock movement that left the lot at zero (what `get_customer_stock_summary` dates an emptied lot by), null
   when there is none, for every role that receives the lot; it stays after the lot is refilled. `settings`: `rack_presets`, `numbering`
-  (staff: per document type only `server_issues`), `charging_rule` (administrators only), `gst_details` (administrators only; `{data}` as `get_gst_details` answers) and `bills_allowed` (`{allowed}`; administrators, supervisors,
+  (staff: the GRN rule without `updated_at` and `updated_by`, and of dispatch and invoice only `server_issues`; migration 287, WH-693), `charging_rule` (administrators only), `gst_details` (administrators only; `{data}` as `get_gst_details` answers) and `bills_allowed` (`{allowed}`; administrators, supervisors,
   staff).
   From format 3: `orders` (every column but `revisions`, plus `updated_by_name` and `updated_by_display_name`) and `order_items` (every column but
   `revisions`) for every role, soft-deleted orders with `deleted_at` set for administrators, supervisors and staff; `payments` (`payment_json` plus
-  `payment_date` and the invoice's `customer_id`; only payments with an invoice; never staff); `grn_rates`, `item_storage_prices`,
+  `payment_date` and the invoice's `customer_id`; only payments with an invoice; never in a staff member's copy: staff read paid and pending figures in the reports only, see below); `grn_rates`, `item_storage_prices`,
   `standard_rate_tiers` and `item_price_history` (every column, id as text; the last three administrators and supervisors only); a `dispatch` row
   made from an order carries `created_by_name`; an `invoice_trl` row `storage_amount`; an `invoice` row `payment_state` (not for staff). A
   customer account's rows of these lose the columns above, and `entered_by` and `updated_by` of a payment.
@@ -351,7 +412,11 @@ is 4 since migration "replaced entries list and feed" (WH-303); it was 3 from mi
   photos; an invoice its lines. **Atomic GRN closure (WH-418):** whenever a page includes any change for a GRN (including via `grn_images`, `grn_rates`, `grn_replacements`, `grn_lock`, or `lot_rate`), the server closes over all committed GRN-family changes (`goodsreceived`, `goodsreceived_trl`, `grn_images`, `grn_rates`, `grn_lock`, `grn_replacements`, filtered by role) visible in the call's snapshot at or after the page's end position without advancing `position` or `as_of` past the safe mark and without emitting premature `money` marks. When `p_after_reload` is `true` (used immediately after a first load or entity reload) and the page reaches the safe mark (`more: false`, empty `reload`), the server closes over all committed GRN-family changes visible at or after `position` in the same way so a GRN modified mid-load is reconciled before the copy opens. A row the caller may no longer read arrives as a delete (a GRN moved to another customer, a customer
   account's soft-deleted document). The phone applies a `delete` of `goodsreceived` to its lots, photos and `grn_lock`, of `dispatch` to
   its lines and photos, of `invoice` to its lines. A transaction larger than a page answers `reload: [entities]` (reload them with
-  `get_sync_page`, then carry on from `position`; a reload of `invoice` also means every money figure is out of date). A change of the
+  `get_sync_page`, then carry on from `position`; a reload of `invoice` also means every money figure is out of date). **A changed item rate**
+  (migration 300, WH-737) brings only the lots whose rate it can still move (on no live invoice, no rate of their own GRN that applies), and
+  never orders a reload of `goodsreceived_trl`: when they are more than a page, what else the transaction changed goes first, then the lots in
+  parts, each answer with a `position` inside the transaction. A rate changed again before the safe mark brings its lots once, with the last
+  change. A change of the
   charging rule's `invoice_as_goods_leave` answers `reload: ["grn_lock"]` to administrators, supervisors and staff. `reload_all:
   {reason}` means erase the copy and load again; `position` is then not stored. Reasons: `FORMAT_CHANGED`, `RESTORED`, `BULK_IMPORT`,
   `TRUNCATED`, `RESET`, `LOG_PURGED` (the log is kept 120 days, retention key `sync_change_log`), `ACCESS_CHANGED` (role, profile or a
@@ -460,6 +525,9 @@ are stable: they are the interface, and a change to them is announced here.
 1. **Which path answered.** The response header `X-Warehouse-Path` is `lan` or `public` on every answer the gateway makes: success and
    401/403/404/413/429/502/503/504, and the preflight. Answers that Cloudflare makes (530, 52x) do not carry it; a public-path error
    **without** the header is a Cloudflare or tunnel failure, not the server. The LAN `403` (an HTML page, not JSON) carries it.
+   Every answer of `/rest/v1/` and `/functions/v1/`, and every error the gateway makes itself, also says `Cache-Control: no-store` on both
+   paths (WH-768): no part of the phone may keep it outside the app's locked copy. Files of `/storage/v1/` keep the value they were
+   uploaded with (`max-age=3600` for the server's own PDFs).
 2. **Probe before sending credentials to the LAN origin.** `GET <lan>/functions/v1/get-public-config` with no `Authorization` header.
    Accept the path only if the status is 200, `X-Warehouse-Path: lan` is present, and `data.instanceId` equals the saved
    `OperatorServer.instanceId`. Liveness only: `GET <lan>/functions/v1/hello` (public, 200, body `"Hello from Edge Functions!"`).
@@ -563,7 +631,7 @@ unchanged. It replaces rule 2 of the hand-off below (the `instanceId` probe) wit
      www-authenticate:<v>\nx-request-id:<v>")
    ```
    (one string; the line breaks inside the block are only for reading; values as in item 4, empty when absent). Only these eight
-   answer headers, `X-Warehouse-Path` and the `X-Lan-*` headers are passed on. Use the request id the phone sent, not the echo. Check
+   answer headers, `X-Warehouse-Path`, `Cache-Control` (not signed) and the `X-Lan-*` headers are passed on. Use the request id the phone sent, not the echo. Check
    the signature in constant time over the whole body before using any of it; on success, update the offset from `X-Lan-Server-Time`.
 6. **Refusals and unsigned answers.** The signer's refusals are JSON `{"message", "code"}` with `X-Warehouse-Path: lan`:
 
@@ -575,11 +643,12 @@ unchanged. It replaces rule 2 of the hand-off below (the `instanceId` probe) wit
    | 403 | `lan_signature` | no | the signature does not match |
    | 413 | `lan_body_too_large` | no | body over 50 MB (or over the limit of an unsigned request) |
    | 503 | `lan_key_lookup`, `lan_busy` | no | the key could not be read; too much in memory |
-   | 403 | `lan_time` | yes | `X-Lan-Time` more than 300 s from the server's clock, or before the signer started |
+   | 403 | `lan_time` | yes | `X-Lan-Time` more than 300 s from the server's clock, or before the signer started (never after the latest time it accepted before a restart) |
    | 403 | `lan_request_target` | yes | the target is not in canonical form |
    | 403 | `lan_replayed` | yes | the key id and request id were used in the last 10 minutes |
    | 403 | `lan_session_mismatch` | yes | the bearer token is another session's |
    | 503 | `lan_busy` | yes | too many request ids remembered |
+   | 503 | `lan_state` | yes | the signer could not record the request's time (its replay mark); nothing was passed on |
    | 502, 504 | `lan_upstream`, `lan_answer_too_large`, `lan_timeout` | yes | the inner server failed |
 
    gateway-lan's outer server also answers unsigned, with `X-Warehouse-Path: lan`: 403 `lan_address` (outside `LAN_CIDR`), 404 (wrong
@@ -650,6 +719,9 @@ and `save_invoice_internal` rolls the whole block back and answers it (nothing i
 | `TOTAL_CHANGED` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` | `current_total`, `expected_total`, `lines` (`[{disp_trl_id, duration, no_of_days}]` as the server recomputed them) | The total is now {current}, not {expected}. Review the figures and save again. |
 | `INVOICE_DATE_FUTURE` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` (only when the invoice day changes) | `date`, `today` (India days, `YYYY-MM-DD`) | An invoice can't be dated in the future. Today is {today}. |
 | `INVOICE_PAIR_OTHER_YEAR` | `update_invoice` (a live document of a GST pair whose new date or `inv_fin_year` is in another financial year) | `first`, `second` (the two full numbers, lower first), `invoice_id`, `linked_invoice_id`, `fin_year` (the pair's), `new_fin_year` | This invoice has two documents, {first} and {second}. Their date can't move to another financial year. Delete both and make the invoice again. |
+| `INVOICE_PAIR_OTHER_GRN` | `update_invoice` (a live document of a GST pair and another GRN than its own, paid or not, whoever the customer is; a partner that is cancelled or in another financial year is no pair; WH-726, migration 290) | `first`, `second` (the two full numbers, lower first), `invoice_id`, `linked_invoice_id`, `saved_gr_no` (the GRN it is saved with) | This invoice has two documents, {first} and {second}, so its GRN can't be changed. Choose GRN {saved_gr_no} again. |
+| `INVOICE_HAS_PAYMENTS` | `update_invoice` (a payment refers to the invoice and the new GRN is another customer's; WH-726, migration 290). `cancel_invoice` and `delete_invoice` answer the same reason with their own text and keys. | `invoice_id`, `inv_no`, `inv_fin_year`, `invoice_label`, `saved_gr_no`, `saved_customer_name` (the GRN and customer it is saved with); no number of payments, because staff may edit an invoice and do not read payments | This invoice has payments recorded, so it can't be moved to another customer. Choose GRN {saved_gr_no} again, or another GRN of {saved_customer_name}. |
+| `INVOICE_OTHER_CUSTOMER` | `record_payment` (the invoice has another customer than `p_expected_customer_id`, the one the payment form showed; nothing is recorded; WH-775, migration 297) | `invoice_id`, `inv_no`, `inv_fin_year`, `invoice_label`; no customer | This invoice now belongs to another customer, so the payment was not recorded. Close this screen and check which invoice the payment is for. |
 | `INVOICE_AFTER_PAYMENT` | `update_invoice` (only when the invoice day changes) | `date` (the earliest payment day on the invoice or on the live other document of its GST pair, `YYYY-MM-DD`), `invoice_date` (the day asked for), `invoice_id`, `payment_invoice_id` | This invoice has a payment dated {date}. The invoice date can't be after it. (Payments without a `paid_on` day, from the old accounting link, are ignored.) |
 | `INVOICE_BEFORE_DISPATCH` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` (only when the invoice day or the set of lines changes) | `invoice_date`, `dispatch_no`, `dispatch_date` (the latest dispatch of the lines; days as `YYYY-MM-DD`) | The invoice date {invoice_date} is before dispatch {no} ({dispatch_date}). |
 | `DISCOUNT_TOTAL_ZERO` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` | `discount`, `total_before_discount` | A discount can't take the total to zero. To charge nothing, set the charge to 0 and give a reason. |
@@ -741,6 +813,8 @@ The figures are in [INVOICE_RULES.md](INVOICE_RULES.md), "Charging rule".
 - `update_invoice` always works the durations out under the invoice's stored rule; no server check compares an edit with the facility's
   current minimum. The app's own minimum check on an edit uses `get_invoice_detail`'s `invoice.charging.minimum_days` (0 = one step:
   `step_days`).
+- `save_invoice` and `update_invoice` ignore `p_invoice_data.customer_name` and `.gr_no` (migration 306, WH-749): the name and the GRN number
+  are the store's own ([INVOICE_RULES.md](INVOICE_RULES.md#gst-documents-migration-173)). A client may leave both out.
 - `save_invoice(p_invoice_id, p_invoice_data, p_invoice_items)`: `p_invoice_data.charging` is the rule the form showed. When it is
   not the facility's rule now the save is refused with `{success:false, error_code:'WH409', reason:'CHARGING_CHANGED', charging, sent, error, message}`
   and nothing is saved. Without the key there is no check.
@@ -757,7 +831,7 @@ The figures are in [INVOICE_RULES.md](INVOICE_RULES.md), "Charging rule".
   stock or another invoice and lists only free dispatch lines (none: `items` is `[]`).
 - A dispatch line on another live invoice (setting on or off) is answered `{success:false, error_code:'WH409', reason:'DISPATCH_LINE_INVOICED',
   error:'A dispatch line is already on another invoice', message}` by `save_invoice` and `update_invoice`.
-- `get_all_grn_items`: each row has `invoice_state` (it has no invoiced filter). The GRN activity PDF (`invoicing`) also takes `'partly_invoiced'`.
+- `get_all_grn_items`: each row has `invoice_state`. The GRN activity PDF (`invoicing`) also takes `'partly_invoiced'`.
 - `get_grn_list`: each GRN has `invoice_state` (`not_invoiced`, `partly_invoiced`, `invoiced`); the filter `invoiced` also takes
   `'partly_invoiced'`. `get_grn_details`: the invoice summary has `invoice_state` and `invoices` [{id, inv_no, inv_fin_year, inv_date, total}].
   `get_customer_grn_activity`: the invoice status has `invoiced_amount` (all live invoices of the GRN) and `invoice_state`.
@@ -1354,6 +1428,13 @@ SQLSTATE 42501 first.
   Order, paging and the answer are unchanged. Who may call it: every signed-in role (administrator, supervisor, staff and customer):
   `warehouse_security.authorize_rpc` lets `get_items`, `get_item` and `search_items_autocomplete` through without a role check. (The
   "administrators and supervisors only" comment in migration 114 belongs to `get_item_usage` below, not to `get_items`.)
+- `search_items_autocomplete(p_search_query, p_active_only, p_limit, p_keep_limit)` answers `{items, total_count}`. `p_keep_limit` (migration 321
+  `item_search_keeps_limit`, WH-765; default false): with `true`, `items` holds at most `p_limit` of the best hits (default 50) and
+  `total_count` is the number of all hits, so an app can say that there are more. Without it every hit is sent, whatever `p_limit` says, as
+  before; an older backend answers PGRST202 to a call that names it. Found is an item whose name, packing or description holds the whole typed
+  text, and an item in whose name or packing each typed word occurs (the text split at spaces, any order). The order: name begins with the typed
+  text; name contains it; the rest of these; then the items found by their words only, first those whose name, a space and packing (none
+  counts as empty) begin with the text exactly as typed, then the others. Within each group by name, then by id. `%` and `_` are wildcards, as before.
 - `get_item_usage(p_item_id uuid)`, read-only, administrators and supervisors: answer
   `{ success: true, data: { item_id, name, active, grn_lines, order_lines, grn_rates, price_rows, rate_count,
   in_use, can_delete } }`. `grn_lines` (GRN lines, including lines of deleted GRNs, as `delete_item_safe` counts them), `order_lines` and `grn_rates` are what makes
@@ -1596,7 +1677,8 @@ be split across two pages. Both accept one more, opt-in key in `p_filters`:
   staff list ignored the value before; the customer list matched nothing. `in_stock`, `out_of_stock` and `all`
   are unchanged, and other unknown values still match nothing in the customer list.
 
-`tests/grn_receipt_pages_98.sql` covers both functions.
+`tests/grn_receipt_pages_98.sql` covers both functions. `get_all_grn_items` finds the page first and
+reads only its lines (WH-730, migration 293). No answer, order, filter or grant changes.
 
 ## Dispatches and orders
 
@@ -1652,7 +1734,9 @@ equal to the stored value is applied and writes nothing. The checks and the writ
 top), plus `GRN_NOT_FOUND`, `IMPORTED_READ_ONLY`, `LOT_NOT_FOUND` (also a change to a line deleted meanwhile), `GRN_CUSTOMER_LOCKED` and
 `GRN_PRICING_MODE_LOCKED`. All or nothing: a refusal is the first refused change's (order header, lots, linesAdded, linesRemoved) with
 `refused: [{path, code}]` for every refused change (`path` `header.<field>`, `lots.<lotId>.<field>`, `linesAdded.<clientLineId>`,
-`linesRemoved.<lotId>`). Answer: `{success, grn_id, gr_no, updated_at, applied: {header: [field], lots: {id: [field]}}, lines_added:
+`linesRemoved.<lotId>`). Only the first 10 changes are tried alone (migration 301, WH-737): every change after the tenth is listed with the
+whole edit's code, or left out when the edit was refused before the write (for example a locked customer); the trial behind
+`get_held_item` tries none. Answer: `{success, grn_id, gr_no, updated_at, applied: {header: [field], lots: {id: [field]}}, lines_added:
 [{client_line_id, id}], lines_removed: [id], replaced: [entry], order_effects}`; a write moves the GRN's `updated_at`/`updated_by`. A
 stored value that differs from both `from` and `to` is recorded as a replaced entry (`kind` `field`; none when the caller set it
 themselves); when the send adds a line and someone else added one after `loadedAt`, one `line_added` entry per such line and per line of
@@ -1680,7 +1764,7 @@ Items the server refused wait here for a supervisor or administrator; nothing in
   `kind` one of `newGrn`, `newDispatch`, `grnEdit`, `lotChange`, `photos`. `p_recorder` (an administrator only) is another person's auth id: their unsent
   items are moved (`source` moved). Answer `{success, held: [{request_key, id, state} | {request_key, id, state, idempotent: true} |
   {request_key, reason: "REQUEST_KEY_REUSED"}]}` in the order of `p_items`; a repeated key answers its first row. Whole-call refusals (nothing
-  written): `HELD_TOO_MANY_ITEMS`, `HELD_ITEM_INVALID`, `HELD_BODY_TOO_LARGE` (body and `what` over 65,536 bytes), `HELD_MOVE_ADMIN_ONLY`,
+  written): `HELD_TOO_MANY_ITEMS`, `HELD_ITEM_INVALID`, `HELD_BODY_TOO_LARGE` (`body`, `what`, `refusal` and the request key together over 65,536 bytes; migration 308), `HELD_MOVE_ADMIN_ONLY`,
   `HELD_RECORDER_UNKNOWN` (no such profile), `HELD_RECORDER_INVALID` (`p_recorder` is a profile without a warehouse role, such as a customer
   account, or a deleted profile; a deactivated staff, supervisor or administrator profile is allowed). An item follows only an item of the same recorder, and the
   row's customer is taken from the saved body (a GRN's `p_customer_id`, a dispatch's `customer_id`, else the customer of the record it
@@ -1715,7 +1799,10 @@ Items the server refused wait here for a supervisor or administrator; nothing in
 - `decide_held_item(p_id uuid, p_action text, p_decision_key text, p_reason text DEFAULT NULL, p_body jsonb DEFAULT NULL)`, administrators and
   supervisors: `accept` runs the kind's own save under the item's request key, as the recorder (creator, recorded time, request key owner),
   checked as the caller; the document notes `accepted_by`. `p_body` is an accept with changes. The save's own refusal is answered unchanged and
-  the item stays held. `reject` needs `p_reason` (trimmed, at most 500 characters). Success `{success, id, state, result, decided_by_name,
+  the item stays held. Rates (`args.p_rates`) of a new GRN that was recorded by a person who may not set them are not saved (WH-751,
+  migration 308; the role the server knows, at the recorded time and until the hand-over): the GRN is accepted without them, `get_held_item`
+  leaves them out of `body`, and the history log gets an entry `held_items` / `RATES_DROPPED`. Rates a manager recorded, or entered in an accept
+  with changes, are saved. `reject` needs `p_reason` (trimmed, at most 500 characters). Success `{success, id, state, result, decided_by_name,
   decided_at, now_acceptable[]}` with `result` `{grn_id, gr_no}` or `{dispatch_id, disp_no}`; a repeated `p_decision_key` answers the first with
   `idempotent: true`. Refusals: `HELD_NOT_FOUND`, `HELD_ALREADY_DECIDED` (+ `state`, `decided_by_name`, `decided_at`), `HELD_NO_DECISION`,
   `HELD_FOLLOWS_UNDECIDED` (accept only), `HELD_REASON_REQUIRED` (reject only), `HELD_ACTION_INVALID`.
@@ -1893,6 +1980,11 @@ least one line") and a fault such as a lock timeout come back as `{success:false
 refusal (42501) is caught the same way there. The other three previews raise a save that would raise. Nothing is kept: no row, no stock movement, no revision, no saved answer, no request-key use. The call takes the row locks of the
 real save for the length of the statement, so it can wait for a save in progress.
 
+Since migration 309 (WH-750) the two dispatch previews run the save only when an order line can change: a lot of the request is on the
+source order or on an OPEN order, or the edited dispatch took more from an order than its lines still dispatch. Otherwise they answer
+`{success:true, preview:true, order_effects:[]}` at once, without a lock. So `success:true` with an empty list does not say that the save
+will go through: too little stock, a number in use or a stale form is then refused by the save itself, with the same fields as ever.
+
 ### No empty orders (migration 128)
 
 An order is made by its first line, is gone from the lists when its last line goes, and is never made by opening it. A customer keeps
@@ -1950,7 +2042,10 @@ History: migrations 100, 102, 109, 120 and 121.
 - The financial year (`inv_fin_year`) must be the one of the invoice date (`WH422`): checked by both `save_invoice` signatures on
   every save and by `update_invoice` only when the edit changes the invoice date or the year. `save_invoice(jsonb)` without a year
   takes the year of the invoice date (it took today's).
-- `update_invoice` moving an invoice to another GRN clears the old GRN's `invoiced` flag only when no other live invoice holds it.
+- `update_invoice` moving an invoice to another GRN clears the old GRN's `invoiced` flag only when no other live invoice holds it. An
+  invoice with a payment moves only to another GRN of the same customer (`INVOICE_HAS_PAYMENTS`), and one of the two live documents of a GST
+  pair not at all (`INVOICE_PAIR_OTHER_GRN`). Both are checked after `STALE_RECORD` and before `GRN_HAS_STOCK`, the pair first (WH-726,
+  migration 290).
 - The three-argument `save_invoice` no longer refuses on the phone's estimated header `total`, `labour` and `tax_amount` (the
   server recomputes them); the discount keeps its range check. `delete_invoice` locks the live invoice, re-checks payments, and
   clears `goodsreceived.invoiced` only when no other live invoice holds the GRN (also in its trigger).
@@ -2019,7 +2114,10 @@ too. `update_grn`: a line without `id` while the GRN is invoiced is `GRN_INVOICE
   other reasons. Stored rows are never changed by these rules.
 - **Discount**: when the recalculated total is exactly 0 although the lines charge something (subtotal plus tax above 0) and the discount is
   above 0, `DISCOUNT_TOTAL_ZERO`. A discount above the amount keeps its own refusal (`Discount exceeds the invoice amount`, no `reason`).
-  The way to bill nothing is a charge of 0 with its reason.
+  The way to bill nothing is a charge of 0 with its reason. A discount that is not a number (`NaN`, infinity) or is outside -99999999 to
+  99999999 is `{success:false, error:'Invalid invoice data', validation_errors:[{valid:false, field:'discount', error}]}` (no `error_code`, no
+  `reason`) before anything is written, from `update_invoice` too (WH-727, migration 289; before, only the first save checked it). An empty
+  text sent to `update_invoice` stays "no discount".
 - **Looked-up rates**: a line of `p_invoice_items` may carry `looked_up` = `{charge, labour_rate, tax}` (the figures the form looked up when
   it opened) and `typed` = `true` (all three typed by hand) or a list of the names `charge`, `labour_rate`, `tax` typed by hand. Each
   figure not typed is compared (two decimals) with what the invoice form looks up now (`build_invoice_form_lines`: the GRN's own rate, else the item's);
@@ -2089,7 +2187,8 @@ A code works once: its first good redeem spends it, and the secret is erased. **
 Poll it when Home opens and about every minute while it is open.
 
 **The download page.** `GET <lan>/app` (HTML, English and Gujarati) and `GET <lan>/app/warehouse.apk` (`application/vnd.android.package-archive`, header `X-Apk-Sha256`): the warehouse network listener only,
-no sign-in, 404 anywhere else. The app's "Update app" opens `<lan>/app`.
+no sign-in, 404 anywhere else. The app's "Update app" opens `<lan>/app`. A download may take 15 minutes, and one that broke off can go on: the file answers a single `Range`
+(`206` with `Content-Range`, `416` outside the file) and has an `ETag` for `If-Range`.
 
 ## Sensors
 
@@ -2116,7 +2215,7 @@ What the app reads:
 - `get_sensor_history`: same signature, buckets on `measured_at`, averages
   ignore nulls, a sample count per bucket, and period `1` (today, 5-minute
   buckets).
-- `get_sensor_hourly(p_device_id uuid, p_from timestamptz, p_to timestamptz)` (migration 136; administrator, supervisor and
+- `get_sensor_hourly(p_device_id uuid, p_from timestamptz, p_to timestamptz, p_bucket text DEFAULT 'hour')` (migration 136, `p_bucket` 304; administrator, supervisor and
   staff, a customer account gets PostgREST's 403 `42501` like the other sensor reads): the hourly minimum, maximum and average of
   one device from `sensor_hourly`, which keeps 24 months (raw readings keep 90 days). Hours are UTC hour starts; `p_from` is
   included, `p_to` excluded; rows are ordered by `hour`. Answer:
@@ -2125,7 +2224,10 @@ What the app reads:
   timezone:'UTC'}}`; `hour` is always UTC, whatever the session time zone: `2026-10-02T03:00:00Z` (`from` and `to` echo the range as `2026-10-02T03:00:00.000Z`), the figures are numbers with two decimals, and a
   temperature or humidity that no reading of the hour carried is `null`. Hours without readings have no row. A 200
   `{success:false, error, error_code}` for `INVALID_RANGE` (a null bound, or `p_to` not after `p_from`), `RANGE_TOO_LARGE` (more
-  than 400 days) and `DEVICE_NOT_FOUND`.
+  than 400 days) and `DEVICE_NOT_FOUND`. With `p_bucket` `'day'` or `'week'` (UTC, counted from 1 January 1970) there is one row a
+  day or week, `hour` is its start, the range may be 800 days, and each row also carries `temperature_count` and `humidity_count`, the
+  readings behind each average; averages are weighted by them and have up to four decimals, and `metadata.bucket` names the bucket.
+  Any other value is `INVALID_BUCKET`. A server before migration 304 refuses the parameter (PostgREST 404 `PGRST202`): ask without it.
 - `get_temperature_report(p_device_id uuid, p_from date, p_to date)` (migration 187, WH-157; administrator, supervisor, staff and
   customer accounts, every sensor): everything the temperature report PDF prints, read by `generate-temperature-report-pdf` with the
   caller's token. India dates; the period is `p_from` 00:00 to `p_to` + 1 00:00 India time, cut at now when `p_to` is today. A 200
@@ -2182,7 +2284,9 @@ the service role only and nothing called them.
 - `get_accountant_pack(p_from date, p_to date)` (administrators and supervisors): every figure of the pack in one read, read by
   `generate-accountant-pack` with the caller's token; each answer is recorded in `warehouse_security.accountant_packs`. A 200
   `{success:false, error, error_code, reason}` for `INVALID_PERIOD`, `PERIOD_ACROSS_YEARS` and `NOTHING_IN_PERIOD`. The answer's shape is in
-  the header of migration 204 and the WH-158 contract.
+  the header of migration 204 and the WH-158 contract. Migration 313 (WH-746): `deleted_earlier` names the invoices dated before the period
+  and deleted in it (`{number, date, customer_name, total, deleted_on, number_used_again}`, from the history log), and `missing_numbers`
+  holds a single number as a text and two or more in a row as `{first, last, count}`.
 
 ### Payments: capability and integrity (migration 139)
 
@@ -2230,6 +2334,16 @@ WH-580 (migration 272 `grn_prefixes_stock_quantity`): each entry also carries `s
 `G 14` gives `G`, `dv01` joins `DV`, `GRN/26-27/0001` gives `GRN/`. A number that starts with a digit has no such run: its prefix is its first character (`0001` gives `0`,
 `26-27/0001` gives `2`, as before 133), so no GRN with stock is left without a button. A prefix is a real leading part of the number, so the app's search for it (the anchored, case-insensitive pattern `<prefix>%<digits>%`, not a "contains" search) finds the GRNs. An older app that shows the prefix as given keeps working.
 
+### Order history by lot (migration 291 `order_history_knows_lot`, WH-729)
+
+`get_order_change_log`: same arguments and shape. Only the entries of the asked orders are read. Each `cart_items` line of a new `order_revisions` entry carries `grn_item_id`, the lot, and a line's quantity is followed per lot: two lots of one GRN with the same item and mark no longer give entries nobody made.
+
+- `grn_details` (received quantity, rack, weight, packaging) comes from the entry's own lot, and only while its GRN belongs to the order's customer; otherwise 0 and empty.
+- An entry written before migration 291 names no lot. A quantity change is left out when it is not certain which lot it was about, and so is the first change after it (after the upgrade: the first change of each look-alike lot already in an order). The same holds for the first change after a deleted dispatch whose reductions, written before migration 121, do not say the quantity before: how much came back is not known. `total_count` and the paging follow. The stored entry is not changed.
+- An old `dispatch_deleted` entry without a lot is always shown. When several lots fit it, or a GRN of another customer with the same number, `grn_details` holds only what the entry itself says: received quantity and weight 0, rack and packaging empty.
+- The entry of a deleted GRN (`grn_deleted`) is recorded and not shown.
+- Entries of the same moment have a fixed order, so pages do not overlap.
+
 ### `get_items_without_rate(p_customer_id uuid, p_item_ids uuid[], p_on date DEFAULT today (India day), p_weights integer[] DEFAULT NULL, p_pricing_mode text DEFAULT 'monthly', p_grn_id uuid DEFAULT NULL)` (migration 133)
 
 For the GRN Review step: which of the items being entered have no rate yet. Administrators, supervisors and staff; a customer is refused (`Staff access required`, SQLSTATE `42501`).
@@ -2264,8 +2378,121 @@ An **offline send** is a `save_grn` or `create_dispatch_with_stock_check` that c
 
 **Refusal codes.** `success: false` with a `reason`, today's text beside it, online and offline: GRN number taken `NUMBER_TAKEN` + `number`; stock short `STOCK_SHORT` + `lines: [{lot_id, item_name, available, requested}]` (only the short lots; `error` keeps "Insufficient stock: ..."); a deleted or deactivated customer on `save_grn` `CUSTOMER_INACTIVE` (it no longer raises); a lot removed meanwhile `LOT_NOT_FOUND` + `lot_ids`. The dispatch save keeps no customer check. The other codes are unchanged.
 
+## A new GRN refused for its number is kept as a draft (WH-693, migration 287 `grn_number_clash_notice`)
+
+An app that keeps a queued new GRN refused for its number as a draft on the phone says so with a marker; only then does the server
+refuse such a GRN without holding it and write a **clash notice**. Without the marker every answer is the one of WH-161 above (the phone
+hands the GRN to the holding list, and a server-issued number stays as it was). Spec: `grn-number-offline-clash-draft`.
+
+**`save_grn` arguments.** Three trailing parameters after `p_recorded_at`; none is part of the request digest. The 20-argument function
+is dropped, so a client that names its arguments is unaffected.
+- `p_keeps_draft boolean DEFAULT false`: the marker. It counts only on an offline send that carries `p_recorded_at` (and so a request key)
+  and the number the person saw (`p_issue_number` false).
+- `p_device_name text DEFAULT NULL`: the phone's name for the notice (trimmed, at most 100 characters).
+- `p_replaces_request_key text DEFAULT NULL`: the request key of this person's refused request, when the draft is sent again as a new
+  request with its own key. A key that names no notice of this person changes nothing.
+
+**Answers.**
+- Number used, with the marker: `{success:false, reason:'NUMBER_TAKEN', error_code:'WH409', error, message, number, draft:true,
+  notice_id, first_notice_id, refused_at, first_refused_at, holder:{grn_id, gr_no, date, customer_name}}`. Nothing of the GRN is
+  written. `refused_at` is the server's time of this refusal; `first_refused_at` that of the draft's first refusal, where its 14 days
+  start. `holder.customer_name` is null unless the caller may open that customer; `holder.grn_id` is null once the other GRN is deleted.
+- The same request key sent again: the same answer with `idempotent:true`, and no second notice; this holds also after the other GRN was
+  deleted (the draft, a new request, is the only way to save it). The key with other contents, or from another person:
+  `REQUEST_KEY_REUSED`.
+- A draft sent again and refused again: a new notice linked to the first (`first_notice_id` is the first's id, `first_refused_at`
+  unchanged).
+- A draft saved: the usual `save_grn` answer; the notice it names and that draft's first notice record the saved GRN's id, number and time.
+
+**`hold_items`.** A `newGrn` item whose request key has a clash notice of the same person is answered `{request_key, reason:
+'CLASH_KEPT_AS_DRAFT'}` and nothing is written for it; the holding list never gets a second copy. The key of another person's notice is
+answered `REQUEST_KEY_REUSED`, as a held key of another person is. Other items of the call are held as before.
+
+**`get_grn_number_clashes(p_limit integer DEFAULT 50, p_offset integer DEFAULT 0)`.** Administrators and supervisors, read only (staff
+and customer accounts are refused, `Staff access required`). One row per draft whose first refusal is less than 14 days old, newest first;
+`p_limit` is clamped to 1..200, `p_offset` to at least 0. `{success:true, rows:[{id, number, first_refused_at, refused_at,
+holder:{grn_id, gr_no, date, customer_name}, recorded_by:{id, name}, customer_id, customer_name, recorded_at, device_name,
+saved:{grn_id, gr_no, at} | null}], total}`: `id` is the first notice's; the number, holder, phone, customer and times are the latest
+refusal's; `total` counts every row of the 14 days. A server without it answers PGRST202.
+
+**The numbering rule on a staff phone.** The sync `settings` row `numbering` now gives staff the GRN rule that the next-number suggestion
+reads: `scheme, prefix, width, start, first_letter, per_letter, check, fy_reset, server_issues` (not `updated_at` or `updated_by`). Of the
+dispatch and invoice numbering staff still receive only `server_issues`; administrators and supervisors receive what they did, and no role
+gains `get_document_numbering` or `set_document_numbering`. The migration logs one change of `numbering`, so a copy that exists receives
+the new row as an upsert; the feed format stays 8 (no reload).
+
 ## Statement and Customer dues take unmatched payments off what is due (WH-578)
 
 An unmatched payment is a payment with a customer and no invoice. With Record payments on, per customer: `unpaid` is the due on live invoices as before, `unmatched` the sum of the unmatched payments (below 0 counts as 0), `taken_off = min(unpaid, unmatched)`, `due = unpaid - taken_off`, `advance = unmatched - taken_off`.
 
 `get_customer_statement` (`figures.invoices_amount`) and `get_customer_dues` / `get_customer_dues_for` (`invoices_amount` of each row, and `totals.invoices_amount`, the sum of the listed rows) now carry the due. New keys, at the top level of the statement and on each dues row, amounts with two decimals: `invoices_unpaid_amount` (unpaid), `unlinked_taken_off_amount` (taken off), `advance_paid_amount` (advance). With Record payments off the three are `null` and `invoices_amount` is this financial year's invoiced total. `unlinked_paid_amount` is unchanged (all unmatched money, the plain sum). A row is listed when the due, the left figure or the in-store figure is above 0; the order of `get_customer_dues` runs on the lowered due. `totals` gains no key. An invoice's `paid_amount`, `due_amount` and `payment_status` do not change.
+
+## A GRN register page read from its photo (WH-706, migration 288 `register_photo_count`)
+
+The app photographs one page of the paper GRN register and gets the values of a new GRN, with marks where the person should look. Nothing
+is saved by it but the day's count: the GRN is saved with `save_grn` as always.
+
+**When it is there.** `capabilities.registerPhoto` in `get-public-config` is true only when the state's `instance.json` has it on
+(`node scripts/set-capability.mjs registerPhoto on`) **and** the server has an `ANTHROPIC_API_KEY`. False by default; missing on an older
+server. The app offers the camera only when it is true.
+
+**Request.** `POST /functions/v1/read-grn-page` with the caller's own token. The body is one JPEG (`Content-Type: image/jpeg`), at most
+6 MB and 8000 pixels a side. Administrators, supervisors and staff. The answer comes within 55 seconds of the request, or `TOOK_TOO_LONG`.
+
+**What happens to the photo.** Its metadata (place, time, phone, comments, a second picture) is removed, only a turned orientation stays;
+then it goes to the Claude API (`claude-haiku-5-5`), once, without a second try. The customers, items and supervisors it is compared with
+are read with the caller's own token after the answer has come, and are not sent anywhere.
+
+**Refusals.** `{success:false, code, error}`; `error` is English, for operators, and never Anthropic's text.
+
+| `code` | HTTP | Meaning | Counted |
+|---|---|---|---|
+| `REGISTER_PHOTO_OFF` | 503 | The capability is off or the server has no key | no |
+| `NOT_ALLOWED` | 403 | A customer account | no |
+| `LIMIT_PERSON` | 429 | The person's readings of the day are used up | no |
+| `PHOTO_REFUSED` | 400, 413 | Not a JPEG, damaged, or too large; or the Claude API refuses the picture | only when the Claude API refused it |
+| `NOT_A_PAGE`, `UNREADABLE`, `SEVERAL_GRNS` | 422 | Not a register page; not readable; more than one GRN on the photo | yes |
+| `LIMIT_FACILITY` | 503 | The credit or a spend limit of the facility's Anthropic account is used up | yes |
+| `SERVER_NO_INTERNET` | 503 | The Claude API cannot be reached | yes |
+| `TOOK_TOO_LONG` | 504 | Not finished in 55 seconds | once the photo was sent |
+| `READ_FAILED` | 502 | Anything else: an answer that is malformed or cut short, a refused key, a rate limit | once the photo was sent |
+
+A missing or expired token answers 401, and an ended session or a deactivated account 403, without a `code`, as every function does.
+
+**Answer.** `{success:true, reading}`:
+
+```
+reading = { grnNumber, date, vehicle, remarks : Value,          // date "YYYY-MM-DD"
+            customer, sender, supervisor      : Named,
+            hasThrough  : boolean,                               // false: nothing is written on "Through", so sender is empty
+            headingItem : null | Named & { lines: number[] },    // an item written once for several lines, and those lines (from 0)
+            lines       : [{ item: Named, quantity, weight, rack, floor, chamber, mark : Value, marks: Mark[] }],
+            pageTotal   : null | { total, sum, matches } }       // the total written on the page, and the sum of the lines read
+Value = { value: string | number | null, read: string | null, marks: Mark[] }
+Named = Value with value = the id, and name: string | null, choices: [{ id, name, packing? }]  // at most 3
+Mark  = { reason, readings?: [{ label: "From" | "Name", text }] }
+```
+
+- A box that is empty on the paper: `value` and `read` null, no mark. `read` is what stands on the page, given when it differs from what is
+  filled in or when nothing could be filled in.
+- `reason`: `hardToRead`, `cutOff`, `fromNotes` (stands only in the remarks), `struckOut` (a line that may be struck out; one that clearly
+  is, is left out), `date` (not a date, or not today or yesterday), `vehicle` (not an Indian registration), `numberUsed`, `noWeight` (a weight on an
+  item without one), `wholeKg` (a weight with decimals, such as 52.5: not filled in, `read` has it), `rackParts` (check rack, floor and
+  chamber: they cannot be divided, or one of them is hard to read; once, on `rack`, in place of `hardToRead` on the three), `notExact`, `severalMatches`, `notInList`,
+  `twoNames` ("From" and "Name" name different customers; `readings` has both).
+- A name is filled in only when one entry of the list clearly leads: at least 0.80 alike and 0.10 ahead of the next
+  (`NAME_MATCH_MIN` and `NAME_MATCH_LEAD`, `functions/read-grn-page/names.ts`). Otherwise `value` is null and `choices` has the nearest.
+  An item is compared with its packing. Deactivated customers are left out.
+- `headingItem` is the item of the first line when lines under it leave their own box blank. It reaches down to the first line that names a
+  different item. Its lines have the item filled in; its marks and choices stand on `headingItem` only. A line in between that writes another
+  packing has the item with that packing, and so have the lines right under it that write no packing: these are marked `notExact`. None
+  of them is in `headingItem.lines`.
+
+**The count.** Two functions, for administrators, supervisors and staff; both count for the caller only, by the facility's day.
+- `register_photo_check(p_gr_no text DEFAULT NULL)`: `{success:true, data:{limit, used, reached, number_used}}`. Changes nothing.
+  `number_used` answers whether `save_grn` would refuse the number, so the number of a deleted GRN counts as used; null without `p_gr_no`.
+- `register_photo_take()`: counts one reading in one step, `{success:true, data:{taken, limit, used}}`; `taken` is false, and nothing is
+  counted, when the limit is reached. `read-grn-page` calls it before the photo is sent; the app does not call it.
+
+The limit is 60 a day, or `register_photo_daily_limit` in `warehouse_security.auth_config`
+([OPERATOR_INSTALL.md](OPERATOR_INSTALL.md#reading-grn-register-pages-from-a-photo)). The daily retention pass removes counts older than 7 days.

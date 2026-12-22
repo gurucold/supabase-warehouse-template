@@ -245,7 +245,7 @@ function definitionConflicts(migrations, definitions) {
         ['creates or replaces it', `CREATE OR REPLACE FUNCTION ${ref}\\s*\\(`],
         ['alters it', `ALTER (?:FUNCTION|ROUTINE) ${ref}\\s*\\(`],
         ['comments on it', `COMMENT ON (?:FUNCTION|ROUTINE) ${ref}\\s*\\(`],
-        ['patches its text', `pg_get_functiondef\\([^;]*${ref}(?![\\w])`],
+        ['patches its text', `pg_get_functiondef\\([^);]*${ref}(?![\\w])`],
         ['changes its grants', `GRANT [^;]*? ON (?:FUNCTION|ROUTINE) ${ref}${types}`],
         // Without an argument list PostgreSQL drops the one function of that name.
         [`drops it (remove ${file} in the same commit)`, `DROP (?:FUNCTION|ROUTINE) (?:IF EXISTS )?${ref}(?:${types}|\\s*(?:;|,|$|cascade|restrict))`],

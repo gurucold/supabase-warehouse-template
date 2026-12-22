@@ -21,7 +21,6 @@ KEY = re.compile(r"^[0-9a-f]{64}$")
 # name: (default, minimum, maximum)
 NUMBERS = {
     "POLL_SECONDS": (300, 5, 3600),
-    "POST_SECONDS": (60, 5, 3600),
     "HEARTBEAT_SECONDS": (300, 60, 86400),
     "MAX_BATCH": (200, 1, 500),
     "RELOCATE_SECONDS": (600, 60, 86400),
@@ -125,6 +124,16 @@ class Cron:
             return dom_ok and dow_ok
         return dom_ok or dow_ok  # cron's rule when both day fields are restricted
 
+    def latest(self, now: float, within: int) -> int | None:
+        """The start of the planned minute that has come in the last `within` seconds (under a day), or None."""
+        (minute,), (hour,) = self.sets[:2]
+        midnight = int(now // 86400) * 86400
+        for day in (midnight, midnight - 86400):
+            planned = day + hour * 3600 + minute * 60
+            if planned <= now < planned + within and self.matches(planned):
+                return planned
+        return None
+
 
 @dataclass(frozen=True)
 class Config:
@@ -135,7 +144,6 @@ class Config:
     ingest_key: str = field(default="", repr=False)
     bridge_id: str = "sensor-bridge"
     poll_seconds: int = 300
-    post_seconds: int = 60
     heartbeat_seconds: int = 300
     max_batch: int = 200
     relocate_seconds: int = 600
@@ -158,7 +166,6 @@ class Config:
             "ingest_key": "set" if self.ingest_key else "not set",
             "tapo_login": "set",
             "poll_seconds": self.poll_seconds,
-            "post_seconds": self.post_seconds,
             "heartbeat_seconds": self.heartbeat_seconds,
             "max_batch": self.max_batch,
             "relocate_seconds": self.relocate_seconds,

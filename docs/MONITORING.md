@@ -71,12 +71,12 @@ An alert fires after two failing runs in a row (10 minutes), except the event al
 | `postgres_down` | `pg_isready` fails inside the database container |
 | `db_connections_high` | More than 80 client connections (the ceiling is 100) |
 | `db_long_transaction` | The oldest open transaction is older than 300 s. While it stays open, the phones' copies receive no newer change (the sync feed waits for it, WH-297; nothing is lost), so it is also the alert for a delayed sync feed |
-| `db_cache_hit_low` | The cache hit ratio is below 90%, judged only once at least 10,000 blocks were read since the last restart |
+| `db_cache_hit_low` | The cache hit ratio of about the last hour is below 90%, twice in a row. Each time is judged once at least 10,000 blocks were read in it (a quiet night makes it longer). Not judged: the time in which the database was restarted, and while the backup or another operator command runs. If it stays: the data has outgrown the database's memory (`--db-memory`) |
 | `db_lock_waiters` | 5 or more sessions are waiting for the stock lock (advisory lock 71040, which serializes GRN, dispatch and document-numbering work). Likely cause: one transaction holds the lock for a long time (a stuck request, a manual session left open in a transaction), so saves in the app are slow or time out. First action: look at the oldest transaction, `bash scripts/compose.sh exec -T db psql -X -U supabase_admin -d postgres -c "SELECT pid, now()-xact_start AS age, state, left(query,80) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start LIMIT 5"`, and end the one that is stuck (`pg_terminate_backend(pid)`); `db_long_transaction` usually fires with it. Two failing runs fire it; it repeats every 4 hours |
 | `db_dead_tuples_high` | More than 100,000 dead tuples (consider `VACUUM`) |
 | `service_down:<name>` | A service of the default profile is not running, or is unhealthy, or has been "starting" for more than 4 minutes. The 5-minute checker does not judge a container whose health is "starting" within 4 minutes of its start (so a run right after a host restart does not alert), unless that container restarted in the last hour (a crash loop gets no grace); `health`, `doctor --local` and the daily gate always count "starting" as failing. The optional `supavisor`, `cups` and `sensor-bridge` only while their container exists (`supavisor` only after `pooler.sh on`); `service_down:gateway-lan` only while the LAN fallback is on (`COMPOSE_PROFILES` lists `lan`). A bridge that runs but delivers nothing (hubs moved to new addresses) is `sensors_stale` below, not this alert |
-| `sensors_stale` | Only while the `sensors` capability is on. Readings do not reach the database: no hub row, a hub offline or silent, no reading newer than the limit (16 minutes by default; 3 x the larger of `SENSOR_BRIDGE_HEARTBEAT_SECONDS` and `_POLL_SECONDS`, plus `_POST_SECONDS`), or `SENSOR_BRIDGE_HUBS` set with no `sensor-bridge` container. The summary names each fault, for example "Sensors: hub 192.0.2.10 offline for 5 days" (a reading fault adds "(readings limit 16 minutes)"). A query that fails or times out is also this alert ("the sensor tables could not be read"), not `check_error`. Not judged for the first 16 minutes after the database or the bridge container started (readings need that long to arrive; a container that restarted in the last hour gets no such grace); during those minutes a standing alert is kept, not cleared. Not judged while PostgreSQL is down (`postgres_down` says that). A stopped or unhealthy bridge is also `service_down:sensor-bridge`. What to do: `node scripts/doctor.mjs --local` names the fault and the command to read the bridge log; usually a hub got a new address (`docs/SENSORS.md`, Troubleshooting; `docs/TROUBLESHOOTING.md`, "Sensors show no data") |
-| `sensor_range:<sensor id>` | Only while the `sensors` capability is on. A sensor with temperature limits stayed outside them for 15 minutes (`WAREHOUSE_SENSOR_OUT_OF_RANGE_MINUTES` in `config/compose.env`). The summary names the sensor, its location and the reading; the detail the limits and times. Fires at once, posts once, and clears (one recovery post) after 15 minutes back inside |
+| `sensors_stale` | Only while the `sensors` capability is on. Readings do not reach the database: no hub row, a hub offline or silent, no reading newer than the limit (16 minutes by default; 3 x the larger of `SENSOR_BRIDGE_HEARTBEAT_SECONDS` and `_POLL_SECONDS`, plus one minute), or `SENSOR_BRIDGE_HUBS` set with no `sensor-bridge` container. The summary names each fault, for example "Sensors: hub 192.0.2.10 offline for 5 days" (a reading fault adds "(readings limit 16 minutes)"). A query that fails or times out is also this alert ("the sensor tables could not be read"), not `check_error`. Not judged for the first 16 minutes after the database or the bridge container started (readings need that long to arrive; a container that restarted in the last hour gets no such grace); during those minutes a standing alert is kept, not cleared. The same holds after a start of the gateway, the functions or REST, which take the readings in, and while the daily backup keeps them stopped (see "During the nightly run"). Not judged while PostgreSQL is down (`postgres_down` says that). A stopped or unhealthy bridge is also `service_down:sensor-bridge`. What to do: `node scripts/doctor.mjs --local` names the fault and the command to read the bridge log; usually a hub got a new address (`docs/SENSORS.md`, Troubleshooting; `docs/TROUBLESHOOTING.md`, "Sensors show no data") |
+| `sensor_range:<sensor id>` | Only while the `sensors` capability is on. A sensor with temperature limits stayed outside them for 15 minutes (`WAREHOUSE_SENSOR_OUT_OF_RANGE_MINUTES` in `config/compose.env`). The summary names the sensor, its location and the reading; the detail the limits and times. Fires at once, posts once, and clears (one recovery post) after 15 minutes back inside. An excursion that was over before a check could see it is posted once afterwards, under `[CLEARED]` (see "An excursion nobody was told of") |
 | `sensor_silent:<sensor id>` | A sensor that has reported before sent no reading for 30 minutes (`WAREHOUSE_SENSOR_SILENT_MINUTES`) while its hub is online and posting. A hub that is down is `sensors_stale`'s alone, not one alert per sensor. Fires at once, posts once, clears when the sensor reports again. A sensor taken away is set inactive in the app |
 | `sensor_dropped` | The sensor bridge log of the last 24 hours holds `event=readings_dropped` (a batch refused three times, readings older than 29 days, or more than 200,000 queued rows). Repeats every 24 hours while the log shows one; read only while `SENSOR_BRIDGE_HUBS` is set here (a bridge run as its own Compose project is not read) |
 | `service_healed:<name>` | The checker started or restarted that service itself, or has done so 6 times in 24 hours and stopped (see "Self-healing"; at once; stays for an hour, or while it is stopped trying) |
@@ -88,7 +88,10 @@ An alert fires after two failing runs in a row (10 minutes), except the event al
 | `rest_down` | The REST service (PostgREST) does not answer through the gateway on this host: an anonymous `POST /rest/v1/rpc/get_public_config` with this installation's anon key is refused, times out (15 s) or gets a 5xx (two failing runs). Any other answer, a 4xx such as 429 included, means REST is up and does not raise it |
 | `public_https_down` | The public HTTPS address does not answer, or answers as another installation |
 | `lan_http_down` | The LAN fallback is on (`LAN_ENABLED=true`) and `http://<LAN address>:<port>/functions/v1/get-public-config` does not answer from this host, answers as another installation, or answers without `X-Warehouse-Path: lan`; or a REST request to `/rest/v1/` with this installation's anon key is refused by the LAN gateway's key check (HTTP 401: the container was not recreated after `rotate-keys.sh`) or does not reach the REST service (5xx) (two failing runs; silent while the fallback is off; see "LAN fallback") |
-| `lan_ip_changed` | The LAN fallback is on and the host no longer has the address `LAN_BIND_IP` (the router gave it another one): phones cannot reach the fallback and the `gateway-lan` service is not started; the public path is not affected. Run `bash scripts/lan.sh on auto` |
+| `lan_ip_changed` | The LAN fallback is on and the host no longer has the address `LAN_BIND_IP` (the router gave it another one): phones cannot reach the fallback and the `gateway-lan` service is not started; the public path is not affected. The checker moves the fallback to the new address by itself when it can tell which one it is (`lan_moved`, see "LAN fallback"); if this alert stays, run `bash scripts/lan.sh on auto` |
+| `lan_moved` | The checker moved the LAN fallback to the host's new address (at once; held for an hour; see "LAN fallback"). Phones that use the internet learn the new address within minutes. Reserve the address in the router |
+| `lan_follow_failed` | The checker could not move the LAN fallback to the host's new address, or could not start it once the address was there (at once; tried again at the next run, then after 10, 20 and at most 30 minutes; the earlier settings stay; the public path is not affected) |
+| `lan_default_failed` | Setup or an upgrade could not turn the LAN fallback on by default (no usable private address, the port taken: the reason is in `config/lan-default-failed`), and it is still off. Cleared by `bash scripts/lan.sh on auto` (or `bash scripts/lan.sh off`, which keeps it off); `doctor` warns about it too |
 | `api_error_rate_high` | More than 5% of the gateway's requests in the last 5 minutes were 5xx (judged from 10 requests up) |
 | `api_latency_p95_high` | The gateway's p95 latency over the last 5 minutes is above 2 s (same minimum) |
 | `api_429_rate_high` | More than 2% of the gateway's requests in the last 5 minutes (judged from 50 requests up), or more than 20 of them, were answered 429 (rate limit): a client, or every phone on one Wi-Fi, is being refused |
@@ -105,24 +108,48 @@ An alert fires after two failing runs in a row (10 minutes), except the event al
 | `backup_missing` | No successful backup for 26 hours (or none yet, 26 hours after the first run); never muted |
 | `backup_failed` | The last daily backup failed; never muted |
 | `restore_space_low` | The free space in the state's `data/` is below the stored files of the newest verified backup, plus the size of its database dump, plus 1 GiB (on a Windows host also: the restore would leave the Windows drive that holds the virtual disk below 20 GiB): the in-place restore that is the way back from an upgrade (`scripts/restore.sh` refuses below the first and last of these; the dump is replayed into the new database) would not fit. A minimum: the photos added since and new images come on top. Judged every run, from the newest backup on `config/backups-verified.list` (its `storage_bytes=`, for a v5 backup the size of its tarball); nothing is judged until a backup has been verified; not judged while the daily pass holds the lock. **Repeats once a day**, not every 4 hours like the other alerts: it needs disk, not a quick fix. Free space or add disk ([Disk space](OPERATOR_INSTALL.md#disk-space)) |
-| `offhost_copy_missing` | **Weekly** (repeats every 168 hours), **never muted**, and the "no copy yet" cases wait until the checker has run for 7 days (time to plug a drive in): the USB backup is not set up (the backups and the backup key then sit only on this one disk), or it is set up and has made no copy yet. The other cases are said at once: the USB copy is stale or failed; or it still writes readable archives although nobody typed `--no-encrypt` (the installation never reran `sudo bash scripts/backup-usb.sh setup --state <state>` after encryption became the default); or its archives are encrypted and the key copy is not confirmed (no `config/backup-key.escrow`, or one for another key: `bash scripts/backup-key-escrow.sh show`); the same rule as `npm run doctor`. The fix is `docs/OPERATOR_INSTALL.md`, "USB backup drive". A checked off-site upload from the last 2 days (the optional off-site copy) counts as the off-host copy. A facility that has decided not to keep an off-host copy records it, as the user that runs the checker, with `printf '%s\n' 'We have decided not to keep a copy of the backups outside this host.' > config/offhost-copy-declined && chmod 600 config/offhost-copy-declined` (a regular file, owned by that user, mode 0600, exactly that sentence: anything else is ignored); the "no copy" part of the alert then stays silent (a backup key copy that is not confirmed is still said) |
-| `offsite_upload_failed` | Only when the optional off-site copy is on ([OPERATOR_INSTALL.md](OPERATOR_INSTALL.md#off-site-copy-optional)). **Daily** while it lasts: the last upload failed, did not finish or did not check against the bucket (the message names the cause: credentials, bucket full, network, a changed object), or no upload has been checked for 2 days. It never stops the local backup. A checked upload from the last 2 days also satisfies `offhost_copy_missing` (the key copy check stays) |
+| `offhost_copy_missing` | **Weekly** (repeats every 168 hours), **never muted**, and the "no copy yet" cases wait until the checker has run for 7 days (time to plug a drive in): the USB backup is not set up (the backups and the backup key then sit only on this one disk), or it is set up and has made no copy yet. The other cases are said at once: the USB copy is stale (its last good copy is 2 days old while the daily copy is on, 7 days with `--no-daily`) or failed; or it still writes readable archives although nobody typed `--no-encrypt` (the installation never reran `sudo bash scripts/backup-usb.sh setup --state <state>` after encryption became the default); or its archives are encrypted and the key copy is not confirmed (no `config/backup-key.escrow`, or one for another key: `bash scripts/backup-key-escrow.sh show`); the same rule as `npm run doctor`. The fix is `docs/OPERATOR_INSTALL.md`, "USB backup drive". A checked off-site upload from the last 2 days (the optional off-site copy) counts as the off-host copy. A facility that has decided not to keep an off-host copy records it, as the user that runs the checker, with `printf '%s\n' 'We have decided not to keep a copy of the backups outside this host.' > config/offhost-copy-declined && chmod 600 config/offhost-copy-declined` (a regular file, owned by that user, mode 0600, exactly that sentence: anything else is ignored); the "no copy" part of the alert then stays silent (a backup key copy that is not confirmed is still said) |
+| `offsite_upload_failed` | Only when the optional off-site copy is on ([OPERATOR_INSTALL.md](OPERATOR_INSTALL.md#off-site-copy-optional)). **Daily** while it lasts: the last upload failed, did not finish or did not check against the bucket (the message names the cause: credentials, bucket full, network, a changed object), or no upload has been checked for 2 days, or some files have not been read back for more than 30 days (the message says how many and what to do; the copy itself was sent). It never stops the local backup. A checked upload from the last 2 days also satisfies `offhost_copy_missing` (the key copy check stays) |
 | `retention_failed` | The last retention clean-up failed |
 | `daily_timer_legacy` | The checker unit is from before the daily timer: the backup still runs inside it (at once; never muted; see "Install the timer") |
 | `upgrade_interrupted` | An upgrade did not finish: `config/upgrade-in-progress` exists and no command holds the operator lock, so `upgrade.sh` is not running (at once; **never muted**). The facility may be half upgraded and the API is closed to phones (maintenance mode) until a person finishes the upgrade (the same command again) or goes back; `node scripts/upgrade-record.mjs report` prints both, `bash scripts/maintenance.sh off` opens the API. Services are not restarted by the checker meanwhile (see "Self-healing"). An upgrade that stopped before its backup was proved changed nothing: the record says so. If the alert says the API is open, the upgrade had finished and opened it, and the health check after that failed: run `node scripts/watch.mjs health`. The same alert also fires, with the summary "Maintenance mode is on and nothing is running that owns it", when `config/maintenance` exists, no upgrade is recorded and no command holds the lock: a backup that was killed part way (it leaves `config/maintenance-owner` beside the marker) or a maintenance mode left on; `bash scripts/maintenance.sh off` opens the API. A killed backup's maintenance mode is opened by the checker itself when it can tell that backup is gone (see "Self-healing"); then the alert does not fire and one `[REOPENED]` message is posted instead. The alert says when the checker is waiting for the services, or that its attempt failed |
-| `operator_lock_stuck` | A setup or restore (or any command but the daily pass) has held the operator lock for 2 hours or more; the daily pass, 4 hours or more; an `upgrade.sh` (while `config/upgrade-in-progress` exists), twice the time of the last backup plus the last verify, but not under 2 hours and not over a day |
+| `operator_lock_stuck` | A setup or restore (or any command but the daily pass) has held the operator lock for 2 hours or more; the daily pass, 4 hours or more; a copy to the USB drive, 6 hours or more; an `upgrade.sh` (while `config/upgrade-in-progress` exists), twice the time of the last backup plus the last verify, but not under 2 hours and not over a day |
 
 While an operator command (setup, backup, restore, stop) holds the lock, the checker judges nothing: those commands stop
-services on purpose. The daily pass is the exception, because it takes hours by design: while it holds the lock the checker keeps
-running the checks that need none of the services the backup stops (`cpu`, `memory`, `disk`, the database, the backup files and
-the break-glass check) and posts their alerts, and leaves the service, gateway and PDF checks and self-healing alone until the
-pass is over. The lock counts as stuck after 2 hours, or after 4 hours when the state says the daily pass is the one running
-(the daily unit's own time limit; a pass the state still calls running after 4 hours is taken as cut short), or, while
+services on purpose. The daily pass is the exception, because it takes hours by design, and so is a copy to the USB drive (see "USB run and the checker"): while one of them holds the lock the checker keeps
+running the checks that need none of the services the backup stops (`cpu`, `memory`, `disk`, the database, the backup files, the
+break-glass check and the sensors: `sensor_range`, `sensor_silent` and `sensors_stale`) and posts their alerts, and leaves the service,
+gateway and PDF checks and self-healing alone until it is over. The lock counts as stuck after 2 hours, or after 4 hours when the state says the daily pass is the one running
+(the daily unit's own time limit; a pass the state still calls running after 4 hours is taken as cut short), or after 6 hours when it is a copy to the USB drive, or, while
 `config/upgrade-in-progress` exists (`upgrade.sh` does a backup, the proof that it restores and the migrations under one lock), after twice
 the time of the last backup plus the last verify, when that is more than 2 hours (never more than a day). The backup's time is
 `duration_seconds=` in the newest backup's `metadata.txt`; the verify's is the third field of the newest line of `config/backups-verified.list`
 that has one (`upgrade.sh` records it; the nightly pass does not, and then the backup's own time stands in). A stuck lock turns
 every check, but not self-healing, back on.
+
+**During the nightly run the cold rooms are watched as at any other hour.** The backup never stops the database, so the sensor checks run every
+5 minutes from the start of the run to its end, the check of the backup, the clean-up and the off-site copy included. For its dump the backup
+does stop the services that take the readings in (the gateway answers 503, the functions and REST are stopped). The sensor bridge keeps its
+readings meanwhile and sends them when the services are back, at most about 10 minutes later. In that time:
+
+- A room whose last reading was outside its limits is alerted after 15 minutes, as usual. The post names the time of that reading.
+- What happened in a room after the last reading is not known until the readings arrive; the first check after that posts what is due.
+- A sensor, a hub or the bridge that is quiet because of the stop is not reported as silent, and a standing sensor alert is not cleared for want
+  of a reading. A sensor that had already been quiet for longer than the readings limit (16 minutes by default) when its hub last reported is
+  reported as usual.
+- This holds only while the backup that closed the API is alive (`config/maintenance-owner` names it) and, as after any start, until the readings
+  limit has passed since the services were started again. The rest of the run is no excuse: when the backup could not start a service again, when
+  the gateway, the functions or REST stop later in the run (the check of the backup, the clean-up, the off-site copy), or when the backup was
+  killed, `sensors_stale` reports it while the run goes on, once no hub has been heard from for the readings limit.
+
+**An excursion nobody was told of.** No check runs during a setup, a restore, an upgrade or a backup made by hand, nor while the checker is off or the
+stack is stopped. An excursion of 15 minutes or more that began and ended in such a time is found by the first checks after it, as far as readings
+were stored or arrive later from the bridge, and posted once under `[CLEARED]` as a "Past temperature alarm", with the sensor, its location, the highest (or lowest)
+reading and the times. The same goes for one whose alert no channel accepted while it lasted. The checker finds them in the stretches the temperature
+report lists and keeps in `config/watch-state.json` how far it has looked, per sensor, so each is posted once, also when a run started by hand overlaps the timer's; the time of the post is also recorded
+on the stretch, which holds when that file is lost. At most 20 go into one message, the oldest first; the rest follow with the next runs. It is not
+posted for a sensor that is muted or inactive then, or when it ended more than 31 days ago. The first run after an upgrade from a version without
+this looks back to the last check before the upgrade (a day at most), so older ones are not posted.
 
 The gateway rates (`api_error_rate_high`, `api_latency_p95_high`, `api_429_rate_high`) are read from the last 5000 lines of the gateway
 log with their time stamps, cut to the last 5 minutes (`docker logs --since` is not used: on one Docker 29 host it returned nothing for
@@ -131,11 +158,32 @@ are counted in the same rates, so a phone that is refused on the warehouse netwo
 
 ### LAN fallback
 
-The two alerts above are silent while `LAN_ENABLED` is not `true` (an alert left from before `bash scripts/lan.sh off` is cleared at the
-next run). `lan_ip_changed` is the usual one after a power cut: Docker cannot publish the container on an address the host no longer
-has, so `scripts/compose.sh` leaves the `lan` profile out of the command (`start.sh` and the boot unit still bring the public services
-up), `service_down:gateway-lan` is not raised (the service is not expected without the profile), and this alert says what happened.
-Repair: `bash scripts/lan.sh on auto`, and give the host a DHCP reservation. `lan_http_down` with the address still on the host means
+The LAN alerts above are silent while `LAN_ENABLED` is not `true` (an alert left from before `bash scripts/lan.sh off` is cleared at the
+next run), except `lan_default_failed`. `lan_ip_changed` is the usual one after a power cut: Docker cannot publish the container on an
+address the host no longer has, so `scripts/compose.sh` leaves the `lan` profile out of the command (`start.sh` and the boot unit still
+bring the public services up), `service_down:gateway-lan` is not raised (the service is not expected without the profile), and this alert
+says what happened.
+
+**The fallback follows the host's address.** At each 5-minute run, while the fallback is on, the checker runs `bash scripts/lan.sh follow`
+when the host no longer has `LAN_BIND_IP`, or has it but `gateway-lan` is not running:
+
+- The router gave the host another address: the fallback moves to the new private address of the same interface (`config/lan-interface`,
+  which `bash scripts/lan.sh on` records), with `bash scripts/lan.sh on <address>`. The port stays, and so does `LAN_CIDR` when the new address is
+  inside it. So a move is done within about 7 minutes of the change (the next run plus the move). The move recreates the function runtime,
+  which offers the new address to signed-in phones: the server pauses for a few seconds, and a save under way then ends as any lost answer
+  does (the app never sends it twice). The move is the alert `lan_moved`. The checker never guesses: with no address on that interface yet
+  it waits for the next run (the router may still be answering); with several, or for a fallback turned on before the interface was
+  recorded and no single address of the host inside `LAN_CIDR`, it does nothing and `lan_ip_changed` stays. Only a private address is
+  ever taken.
+- The host has the address but `gateway-lan` is not running (after a power cut, the router answered after the boot unit had started the
+  services): it is started.
+- A move or a start that fails leaves the earlier settings and raises `lan_follow_failed`; the checker tries again (next run, then after
+  10, 20 and at most 30 minutes).
+
+It does nothing while an operator command holds the lock, an upgrade is unfinished (`config/upgrade-in-progress`), the API is in
+maintenance mode (`config/maintenance`) or the operator stopped the stack (`config/stopped-by-operator`), and nothing while the fallback is
+off: `bash scripts/lan.sh off` is never undone by the checker. A server whose checker is not installed (`scripts/watch-timer.sh`) does
+not follow: run `bash scripts/lan.sh on auto` there, and give the host a DHCP reservation either way. `lan_http_down` with the address still on the host means
 the container is stopped or unhealthy (`bash scripts/lan.sh status`, `bash scripts/compose.sh --profile lan logs --tail 50 gateway-lan`),
 or, when its text says the listener "refuses the anon key of this installation", that the container holds the keys from before a
 `rotate-keys.sh` (the public-configuration probe has no key check and stays green, which is why the REST probe exists): recreate it with
@@ -234,14 +282,18 @@ closed and `upgrade_interrupted` says so; open it with `bash scripts/maintenance
 ## The daily backup, verify, prune and retention
 
 Once a day, inside the 6 hours after the chosen time, and only while the database and the services the backup stops
-(`gateway`, `functions`, `rest`, `storage`) are up, `watch.mjs daily` runs `scripts/watch-daily.sh` under one operator lock:
+(`gateway`, `functions`, `rest`, `storage`) are up, `watch.mjs daily` runs `scripts/watch-daily.sh` under one operator lock (the optional off-site copy, its last step, gives it back as soon as it has chosen its backup, so that nothing waits for a long upload):
 `scripts/backup.sh`, then `scripts/verify-restore.sh` on that backup, then it prunes older backups, then
 `scripts/retention.sh apply`. **Pruning and retention do not wait for the backup or its verify**: they run after every attempt,
 also when the backup was refused for lack of free space (the very night the disk needs them) or failed its verify. Only a
 database that is not running or not healthy ends the pass before them (nothing was tried that day). The PDF renderer, a stopped or unhealthy `cups` or `sensor-bridge`, and a pooler that was stopped
 on purpose do not hold the backup back; a pooler that runs but is unhealthy does (the backup restarts it and waits for it).
 A pass that a power cut or a kill cut short is recognised at the next trigger (the operator lock is free while the state still
-says "running") and made again at once. The daily timer
+says "running"). When its backup was made and its verify had passed, the night has its backup: that result is recorded and no second
+backup is made, which would close the app again. Otherwise, and in any doubt, the pass is made again at once. The same holds for a pass that
+reached its own limit of 3 hours 45 minutes: the steps that ended keep their result, only the one that was running is reported as failed
+(`retention_failed` for pruning and retention, `offsite_upload_failed` for the off-site copy) and is tried again the next night. The steps
+before the off-site copy have limits that add up to 170 minutes, and the off-site copy gets what is left of the pass, 2 hours at most. The daily timer
 fires at the chosen time and at each of the 5 hours after it: a trigger with nothing to do (the day is done, or the last
 attempt was under an hour ago) exits at once, and a pass that failed or found the services down is tried again at the next
 one. At most 3 times a day. Pruning keeps the newest 7 backup directories of this installation in `<state>/backups` (backups made
@@ -252,7 +304,8 @@ made. A backup counts as verified when `verify-restore.sh` passed on it: the pas
 are dropped; `upgrade.sh` records the backup it takes and proves before an upgrade the same way, so that one counts as verified too). So a run of nights whose backup or verify fails cannot push the last good backup out of the 7, and a bad week
 does not leave the disk with seven unchecked copies and nothing known to restore. **It also keeps the backup of an interrupted
 `upgrade.sh`** (the one `config/upgrade-in-progress` names as the way back; the prune line says "kept ..., the backup of the
-interrupted upgrade"), so the nightly backups cannot push it out while the upgrade waits to be finished or undone. **For 60 days it also
+interrupted upgrade"), so the nightly backups cannot push it out while the upgrade waits to be finished or undone, **and the backup that is being
+sent to the off-site bucket**, as long as that upload runs. **For 60 days it also
 keeps the newest verified backup of each migration state** (the `migration_fingerprint=` line of the backup's `integrity.txt`: a new
 fingerprint appears whenever a release applied a migration), the last copy from before each schema change, so that a defect found a
 week or two after an upgrade can still be compared with the data as it was before it (the age is the backup's own date; the prune line
@@ -273,16 +326,21 @@ re-copied from a damaged earlier copy, or free space read with `stat -f` because
 lack of space (or because the free space could not be read at all) is reported by `backup_failed` with the numbers
 ([TROUBLESHOOTING.md](TROUBLESHOOTING.md#backup-usb-drive-and-restore), "backup refused: not enough free space"). The USB
 backup drive is separate: it keeps its own newest three archives ([OPERATOR_INSTALL.md](OPERATOR_INSTALL.md#usb-backup-drive)).
+The moment a night's backup passes its verify, the pass writes its name to `<state>/config/backup-nightly`: that is the backup the
+daily copy puts on the USB drive, also when pruning, retention or the off-site copy fails afterwards.
 
 ### USB run and the checker
 
-A USB backup run holds the operator lock from the moment it starts writing until it ends (it hashes every archive on the drive, checks
-the restore of the newest, and prunes). For that time the 5-minute checker finds the lock held and **skips all its checks**: it pings
-the external heartbeat but judges nothing and alerts on nothing, and it does not self-heal. A run is normally minutes; with 20 GB of
-photos, three archives kept and a USB 2.0 stick it can take about an hour, and a slow stick longer. This is accepted: it is no
-different from a `setup.sh` or a restore. `operator_lock_stuck` fires when a command other than the daily pass has held the lock
-for **2 hours** (the 4-hour limit is the daily pass's own), so a very slow drive can raise it; the alert clears when the run ends.
-If a run really hangs, the unit's own limit (6 hours) ends it.
+A USB backup run holds the operator lock from the moment it starts writing until it ends (it writes one archive and reads it back, checks
+its restore, reads one of the older archives in full, and prunes). It is normally minutes; with 20 GB of photos and a USB 2.0 stick it can take
+about an hour, and a slow stick longer. While the drive stays plugged in there is one every night, after the nightly pass, so the
+5-minute checker **keeps the same checks going as during the pass**: the host, the database, the backup files and **the cold rooms**. The
+service, gateway and PDF checks and self-healing wait until the copy is over. A copy stops no service, so a sensor or hub that goes quiet
+during it is reported as at any other hour.
+
+The run names itself in `<state>/config/usb-backup.running` while it holds the lock; the checker believes that only while the process is
+alive. `operator_lock_stuck` fires when a copy has held the lock for **6 hours**, the unit's own limit, which ends a run that hangs.
+A fresh backup that a drive attached by hand asks for comes before the copy and is judged as any other operator command.
 
 ## Mute and unmute
 
@@ -452,7 +510,7 @@ bash setup.sh --operator ... --support-link-file off                            
 | Field | Meaning |
 |---|---|
 | `state` | `ok`, `attention`, `planned_stop` or `switched_off`; `note` says "switched off by the store" for the last one |
-| `plannedStop` | `backup`, `upgrade` or `operator_command` while a command that stops services on purpose runs, else null |
+| `plannedStop` | `backup`, `upgrade` or `operator_command` while a command that stops services on purpose runs, else null (a copy to the USB drive stops none) |
 | `instanceId`, `facility` | the server identity number and the facility's display name |
 | `release`, `schemaHead` | the server release and database version |
 | `reportedAt`, `hostRestartedSinceLastReport` | the time of the report; whether the machine restarted since the last good send |
@@ -473,7 +531,7 @@ No report for 15 minutes is "silent" at the service: set its check to a 5 minute
 
 **See it.** `node scripts/watch.mjs status` shows `Support link: on, last sent <time>` or `off`. `node scripts/watch.mjs support-report` prints the exact
 report the next run would send (nothing is sent). `node scripts/watch.mjs support-log [--days N]` lists what was sent; the record is
-`logs/support-link.jsonl`, kept 12 months beside `logs/alerts.jsonl` (one line per send; the full body when it differs from the one before).
+`logs/support-link.jsonl`, kept 12 months (cut back about once a month, so up to 13) beside `logs/alerts.jsonl` (one line per send; the full body when it differs from the one before).
 
 **Switch off.** `--support-link-file off` removes the address from use and records the answer; the next run sends one last report saying "switched off by the
 store" (tried for a day) and from then on nothing is sent. The support desk then pauses that check and removes it after 30 days. A host that

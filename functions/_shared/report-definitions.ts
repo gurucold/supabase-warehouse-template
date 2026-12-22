@@ -721,6 +721,9 @@ const columnLabel = (lang: ReportLang, value: Column['label']) =>
 const missingValue = (kind: Kind, value: unknown) => value === null || value === undefined || value === '' ||
   ((kind === 'number' || kind === 'money') && num(value) === null) || (kind === 'date' && indiaDay(value) === '');
 
+// Prepared once: localeCompare would prepare the same rule again for every pair of rows.
+const byText = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
+
 function compare(kind: Kind, left: unknown, right: unknown): number {
   if (kind === 'number' || kind === 'money') return num(left)! - num(right)!;
   if (kind === 'date') {
@@ -731,7 +734,7 @@ function compare(kind: Kind, left: unknown, right: unknown): number {
     return earlier && later ? earlier.getTime() - later.getTime() : 0;
   }
   if (kind === 'month') return String(left) < String(right) ? -1 : String(left) > String(right) ? 1 : 0;
-  return String(left).localeCompare(String(right), 'en', { numeric: true, sensitivity: 'base' });
+  return byText.compare(String(left), String(right));
 }
 
 export interface BuiltReport {

@@ -21,8 +21,8 @@ import { releaseLine } from './release-check.mjs';
 import { defaultDeps, legacyDailyAdvice, loadState, maintenanceMarked, runHealth, statePath, stoppedByOperator } from './watch.mjs';
 import { ADAPTERS, TARGET_IDS } from './notify.mjs';
 import { sensorReport } from './sensors-check.mjs';
-import { lanChecks } from './lan.mjs';
-import { lanAddressLine, lanSettings } from './lan-common.mjs';
+import { hostLeftOffReason, lanChecks } from './lan.mjs';
+import { LAN_DEFAULT_FAILED_FILE, lanAddressLine, lanChoice, lanDefaultFailure, lanSettings } from './lan-common.mjs';
 
 export const CHECKER_MAX_AGE_MS = 15 * 60 * 1000;
 // The unit is named from the facility's Compose project (WAREHOUSE_PROJECT_NAME in config/compose.env), not from the
@@ -88,6 +88,8 @@ export function checkerWarnings(state, {
   skipSensorWebhookAdvice = false,
   // A local-only facility (WH-146) has no internet: no Slack webhook and no outside heartbeat are advised; its alerts show in the app.
   localOnly = false,
+  // WH-700: while the LAN fallback is on, the checker is also what moves it to the host's new address (scripts/lan.sh follow).
+  lanOn = false,
   canWrite = path => { try { accessSync(path, constants.W_OK); return true; } catch (error) { return error?.code === 'ENOENT'; } },
 } = {}) {
   const out = [];
@@ -98,6 +100,7 @@ export function checkerWarnings(state, {
   if (stoppedByOperator(state)) out.push(stoppedWarning);
   if (!checkerActive) {
     out.push(`The monitoring checker is not running: ${unit} is not installed or not active, so no check, alert, daily backup or retention runs for this facility. Install it with: sudo bash scripts/watch-timer.sh install --state ${state} (docs/MONITORING.md).`);
+    if (lanOn) out.push('Without the monitoring checker the LAN fallback does not follow a changed address of this host: when the router gives it another one, run bash scripts/lan.sh on auto by hand (docs/MONITORING.md, "LAN fallback").');
   } else if (serviceText(unit) !== null && !serviceText(unit).split('\n').includes(`Environment=WAREHOUSE_STATE_DIR=${state}`)) {
     out.push(`${unit} is active but its service does not name this state (${state}), so this facility is not being checked. Install it for this state with: sudo bash scripts/watch-timer.sh install --state ${state} (docs/MONITORING.md).`);
   } else {
@@ -330,12 +333,29 @@ export async function lanReport(env, instanceId, options = {}) {
   };
 }
 
+// WH-700, spec step 2: the reason setup or an upgrade could not turn the fallback on by default (scripts/lan.sh default), while it is off.
+export function lanDefaultFailedWarning(env, state) {
+  if (lanSettings(env).enabled) return null;
+  let text = null;
+  try { text = readFileSync(resolve(state, LAN_DEFAULT_FAILED_FILE), 'utf8'); } catch { /* none recorded */ }
+  return lanDefaultFailure(text);
+}
+
 // `doctor --lan`: only the LAN checks (scripts/lan.sh runs it after turning the fallback on). Throws with the failures.
 export async function lanDoctor(options = {}) {
   const state = process.env.WAREHOUSE_STATE_DIR;
   checkStatePlacement(state);
-  const env = readEnv(resolve(state, 'config/compose.env'));
-  if (!lanSettings(env).enabled) return 'The LAN fallback is off (LAN_ENABLED is not true in config/compose.env). Turn it on with: bash scripts/lan.sh on auto';
+  const envPath = resolve(state, 'config/compose.env');
+  const env = readEnv(envPath);
+  if (!lanSettings(env).enabled) {
+    // As `lan.sh status` says it (scripts/lan.mjs, statusLines): turned off by the operator, left off on this host (Windows or a rented
+    // cloud machine, with the reason and the command), or not turned on.
+    if (lanChoice(readFileSync(envPath, 'utf8')) === 'off') return 'The LAN fallback is off: it was turned off on this server (bash scripts/lan.sh off), so setup and upgrade leave it off. Turn it on with: bash scripts/lan.sh on auto';
+    const host = hostLeftOffReason();
+    if (host) return `The LAN fallback is off (LAN_ENABLED is not true in config/compose.env). ${host}`;
+    const failed = lanDefaultFailedWarning(env, state);
+    return `The LAN fallback is off (LAN_ENABLED is not true in config/compose.env). Turn it on with: bash scripts/lan.sh on auto${failed ? `\nWarning: ${failed}` : ''}`;
+  }
   const manifest = JSON.parse(readFileSync(resolve(state, 'public/instance.json'), 'utf8'));
   const report = await lanReport(env, manifest.instanceId, options);
   if (report.failures.length) throw new Error(`LAN fallback: ${report.failures.join('; ')}.${report.warnings.map(text => `\nWarning: ${text}`).join('')}`);
@@ -438,11 +458,13 @@ export async function doctor({ hostPreflight = false, preflight = false, local =
   // and there is no tunnel, public address, outside release lookup or Slack to check.
   if (localOnly && !lanSettings(env).enabled) throw new Error('This facility is local-only and the warehouse network listener is off, so nothing can reach it. Turn it on with: bash scripts/lan.sh on auto');
   const lan = maintenance ? { failures: [], warnings: [], address: '' } : await lanReport(env, manifest.instanceId);
-  const lanNote = (lan.address ? `\n${lan.address}` : '') + [...lan.warnings, ...(local ? lan.failures : [])].map(text => `\nWarning: LAN fallback: ${text}`).join('');
+  const lanDefaultFailed = lanDefaultFailedWarning(env, state);
+  const lanNote = (lan.address ? `\n${lan.address}` : '') + [...lan.warnings, ...(local ? lan.failures : [])].map(text => `\nWarning: LAN fallback: ${text}`).join('')
+    + (lanDefaultFailed ? `\nWarning: ${lanDefaultFailed}` : '');
   const usb = usbBackupWarning(state, { offsiteFresh: offsiteStatus(state).fresh });
   // The monitoring checker (scripts/watch.mjs) is run by a systemd timer that an operator installs with sudo
   // (scripts/watch-timer.sh); doctor warns when it is missing, silent, or has nowhere to post.
-  const checker = checkerWarnings(state, { skipSensorWebhookAdvice: process.env.WAREHOUSE_SETUP_SENSOR_NOTICE === 'yes', localOnly });
+  const checker = checkerWarnings(state, { skipSensorWebhookAdvice: process.env.WAREHOUSE_SETUP_SENSOR_NOTICE === 'yes', localOnly, lanOn: lanSettings(env).enabled });
   // The numbering rules the facility's GRN, dispatch and invoice numbers follow (docs/OPERATOR_INSTALL.md, "Document numbers"); information only.
   const inDb = args => probe('bash', [resolve(root, 'scripts/compose.sh'), 'exec', '-T', 'db', ...args]);
   const numbering = numberingLine(inDb);
