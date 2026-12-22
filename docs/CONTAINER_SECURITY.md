@@ -788,7 +788,7 @@ The functions load nothing from the network when a worker starts.
 - **One vendored file.** `functions/vendor/jose.mjs` (jose 6.2.18) is one self-contained module; the functions import it by
   relative path. `functions/vendor/LICENSES.txt` holds the licence of every package it may contain.
   `functions/_shared/supabase-rest.ts` makes the few REST, RPC and Storage calls the functions need with plain `fetch`, and
-  adds a 60 s timeout to each call (the worker's own wall-clock limit is 60 s, `functions/main/index.ts`). There is no
+  adds a 60 s timeout to each call (the worker's own wall-clock limit is 60 s, `functions/main/index.ts`; more only for those in `functions/main/worker-limits.ts`). There is no
   import map and no standard-library import: the functions call the runtime's own `Deno.serve`.
 - **The Anthropic SDK.** `functions/vendor/anthropic.mjs` (`@anthropic-ai/sdk` 1.22.0) is built the same way and loaded only by
   `read-grn-page`. It holds the SDK's base client, its Messages resource and its error classes, and imports nothing. The words

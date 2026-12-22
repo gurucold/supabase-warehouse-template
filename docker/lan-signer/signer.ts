@@ -76,9 +76,10 @@ const EXEMPT = new Map<string, Exempt>([
   // passes the phone's address on).
   ['POST /functions/v1/pairing-redeem', { forward: ['accept', 'content-type'], body: 1024, proof: false }],
   // The app download page of a local-only facility (WH-146): public by nature, no credential forwarded. The package is checked by the
-  // app against X-Apk-Sha256.
+  // app against X-Apk-Sha256. A download that broke off goes on where it stopped (range, if-range).
   ['GET /app', { forward: ['accept'], body: 0, proof: false, stream: true, answer: ['cache-control'] }],
-  ['GET /app/warehouse.apk', { forward: [], body: 0, proof: false, stream: true, answer: ['cache-control', 'content-length', 'x-apk-sha256'] }],
+  ['GET /app/warehouse.apk', { forward: ['range', 'if-range'], body: 0, proof: false, stream: true,
+    answer: ['accept-ranges', 'cache-control', 'content-length', 'etag', 'x-apk-sha256'] }],
 ]);
 
 export type SignerDeps = {

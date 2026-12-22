@@ -329,15 +329,16 @@ services:
           cpus: '0.5'
           memory: 512M
     # The edge runtime has no health endpoint and ships neither wget nor curl.
-    # Probe the public `hello` function (functions/main/index.ts) on the main
-    # service port 9000 over bash /dev/tcp and require an HTTP 200 status line,
-    # so a listening socket whose worker cannot start is reported unhealthy.
+    # Probe /hello/worker (functions/main/hello.ts) on the main service port 9000
+    # over bash /dev/tcp and require an HTTP 200 status line, so a listening
+    # socket whose worker cannot start is reported unhealthy. It starts a worker
+    # at most every 5 minutes, and again at the next probe after a failure.
     healthcheck:
       test:
         - CMD-SHELL
         - >-
           bash -c 'exec 3<>/dev/tcp/127.0.0.1/9000
-          && printf "GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3
+          && printf "GET /hello/worker HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3
           && head -n 1 <&3 | grep -q " 200 "'
       interval: 30s
       timeout: 10s

@@ -3,6 +3,8 @@ import { createAuthErrorResponse } from '../_shared/auth-helpers.ts';
 import { securityHeaders } from '../_shared/security-headers.ts';
 import { workerEnv } from './worker-env.ts';
 import { letterheadReader } from './letterhead-reader.ts';
+import { workerLimits } from './worker-limits.ts';
+import { helloAnswerer } from './hello.ts';
 
 // ingest-sensor-readings is called by the sensor bridge with its own ingest key, not a user token.
 const publicFunctions = new Set(['hello', 'get-public-config', 'operator-otp', 'central-exchange', 'ingest-sensor-readings',
@@ -60,12 +62,6 @@ async function printingEnabled(): Promise<boolean> {
   }
 }
 
-// The limits of read-grn-page's worker. They hold for the worker, not for one request: the runtime gives new requests to the same worker
-// for the first half of its life, and stops it at the end with whatever is still running. A page is read for up to 55 seconds
-// (read-grn-page, TIME_LIMIT_MS), so that worker lives more than twice as long; and names are compared with the whole customer and item
-// lists, which for a few pages in a row needs more computing time than the runtime's own default.
-const pageReader = { workerTimeoutMs: 120000, cpuTimeSoftLimitMs: 10000, cpuTimeHardLimitMs: 20000 };
-
 // Reading a register page needs both: capabilities.registerPhoto of the instance manifest and the facility's own Anthropic key. The app
 // is told only that both are there (get-public-config), the key itself goes to read-grn-page's worker alone.
 async function registerPhotoReady(): Promise<boolean> {
@@ -81,10 +77,33 @@ async function registerPhotoReady(): Promise<boolean> {
   }
 }
 
+const answerHello = helloAnswerer({
+  now: () => performance.now(),
+  start: async () => await (await startWorker('hello', {})).fetch(new Request('http://localhost/hello')),
+});
+
+// Every worker starts here. The limits written here are those of every function that worker-limits.ts does not name. The computing
+// limits are the runtime's own of v1.79.3, written down so that a new version cannot change them unseen: these functions read from the
+// database, build one page and wait for others, so 2 seconds of computing stop only one that runs away.
+async function startWorker(name: string, extra: Record<string, string>) {
+  return await EdgeRuntime.userWorkers.create({
+    servicePath: `/home/deno/functions/${name}`,
+    memoryLimitMb: 150,
+    workerTimeoutMs: 60000,
+    cpuTimeSoftLimitMs: 1000,
+    cpuTimeHardLimitMs: 2000,
+    noModuleCache: false,
+    envVars: workerEnv(name, Deno.env.toObject(), extra),
+    ...workerLimits[name],
+  });
+}
+
 Deno.serve(async (req: Request) => {
-  const name = new URL(req.url).pathname.split('/')[1];
+  const path = new URL(req.url).pathname;
+  const name = path.split('/')[1];
   if (!allowed.has(name)) return new Response('Function not found', { status: 404, headers: securityHeaders });
   try {
+    if (name === 'hello') return await answerHello(path);
     // Each function still checks its caller itself; this keeps the anon key out
     // of any function added later without that check.
     if (!publicFunctions.has(name) && !serviceFunctions.has(name)) await verifySignedInRequest(req);
@@ -139,14 +158,7 @@ Deno.serve(async (req: Request) => {
       const uri = await readLetterhead();
       if (uri) extra.LETTERHEAD_DATA_URI = uri;
     }
-    const worker = await EdgeRuntime.userWorkers.create({
-      servicePath: `/home/deno/functions/${name}`,
-      memoryLimitMb: 150,
-      workerTimeoutMs: 60000,
-      noModuleCache: false,
-      envVars: workerEnv(name, Deno.env.toObject(), extra),
-      ...(name === 'read-grn-page' ? pageReader : {}),
-    });
+    const worker = await startWorker(name, extra);
     return await worker.fetch(req);
   } catch (error) {
     return createAuthErrorResponse(error, securityHeaders, req);

@@ -2141,7 +2141,8 @@ A code works once: its first good redeem spends it, and the secret is erased. **
 Poll it when Home opens and about every minute while it is open.
 
 **The download page.** `GET <lan>/app` (HTML, English and Gujarati) and `GET <lan>/app/warehouse.apk` (`application/vnd.android.package-archive`, header `X-Apk-Sha256`): the warehouse network listener only,
-no sign-in, 404 anywhere else. The app's "Update app" opens `<lan>/app`.
+no sign-in, 404 anywhere else. The app's "Update app" opens `<lan>/app`. A download may take 15 minutes, and one that broke off can go on: the file answers a single `Range`
+(`206` with `Content-Range`, `416` outside the file) and has an `ETag` for `If-Range`.
 
 ## Sensors
 

@@ -76,7 +76,9 @@ Client → gateway :8000 → Edge Runtime :9000 → worker (Deno isolate)
 ```
 
 The main router checks the caller's JWT for every function except the public ones (`hello`, `get-public-config`,
-`operator-otp`, `central-exchange`, `ingest-sensor-readings`).
+`operator-otp`, `central-exchange`, `ingest-sensor-readings`). It answers `hello` itself, without a worker; the container's
+health check asks `/hello/worker`, which starts one at most every 5 minutes. A worker has 150 MB, 60 s and 2 s of computing;
+the functions that need more are listed with their reasons in `functions/main/worker-limits.ts`.
 
 A function never opens a connection to PostgreSQL: the `functions` container is not on the `database` network. It reaches
 the data over HTTP, with plain `fetch` calls. Every call goes straight to PostgREST and Storage
