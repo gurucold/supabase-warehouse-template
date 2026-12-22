@@ -330,8 +330,8 @@ daily copy puts on the USB drive, also when pruning, retention or the off-site c
 
 ### USB run and the checker
 
-A USB backup run holds the operator lock from the moment it starts writing until it ends (it hashes every archive on the drive, checks
-the restore of the newest, and prunes). It is normally minutes; with 20 GB of photos, three archives kept and a USB 2.0 stick it can take
+A USB backup run holds the operator lock from the moment it starts writing until it ends (it writes one archive and reads it back, checks
+its restore, reads one of the older archives in full, and prunes). It is normally minutes; with 20 GB of photos and a USB 2.0 stick it can take
 about an hour, and a slow stick longer. While the drive stays plugged in there is one every night, after the nightly pass, so the
 5-minute checker **keeps the same checks going as during the pass**: the host, the database, the backup files and **the cold rooms**. The
 service, gateway and PDF checks and self-healing wait until the copy is over. A copy stops no service, so a sensor or hub that goes quiet

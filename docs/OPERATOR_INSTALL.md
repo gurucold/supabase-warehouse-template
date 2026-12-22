@@ -1793,9 +1793,12 @@ one filesystem, which is the normal case (`backups/` of the state).
 
 The services are stopped only for the database dump, the catalog queries and the last pass of the file copy, then restarted;
 the first pass of the copy, the checksums and the signing happen while the app is up. The stop does not grow with the size of the
-photos or with how many are new, but it does grow with the number of files: the last pass reads the name, time and attributes of
-every stored file on both sides (twice, the second time as a check that nothing is left to copy), which takes seconds for tens of
-thousands of files, not minutes. `db:backup` prints how long the services were stopped, how long the backup took, and how many files were new
+photos or with how many are new, but **it does grow over the years**, with two things: the rows in the database, because the whole
+database is written out (the audit log, kept for 8 years, is a large part of it), and the number of stored files, because the last pass
+reads the name, time and attributes of every one on both sides (twice, the second time as a check that nothing is left to copy).
+Measured on a test machine with 8 cores: 15,000 stored files took 2.9 seconds in that pass (with the files in memory), and packing 64 MB
+of audit rows 0.2 seconds; so expect a minute or more, not seconds, once there are some hundred thousand files. Stopping the services and starting them again
+comes on top. `stop_seconds=` in `metadata.txt` of the last backups shows how it grows at your facility. `db:backup` prints how long the services were stopped, how long the backup took, and how many files were new
 (`metadata.txt` records `stop_seconds=`, `duration_seconds=`, `storage_files=`, `storage_bytes=`, `storage_new_bytes=` and
 `link_base=`, the backup the files were linked from). The first backup is a full copy. The backup it links from is the newest one whose daily verify passed within the last
 two days; when there is none (nights whose verify fails, so that the last verified backup is older), the newest backup that passes
@@ -1845,7 +1848,7 @@ The directory contains:
 
 | File | Content |
 | --- | --- |
-| `database.dump` | `pg_dump --format=custom` of the `postgres` database **with owners** (needed by the in-place restore). |
+| `database.dump` | `pg_dump --format=custom` of the `postgres` database **with owners** (needed by the in-place restore), packed with zstd; backups of earlier releases are packed with gzip. Every release reads both. |
 | `storage/` | The object storage as it was at the moment of the dump: the same folders and files, with their modes, modification times and **extended attributes** (the Storage service keeps each file's content type and cache control there; without them a restored photo or PDF is served as `application/octet-stream`). Files unchanged since the previous backup are hard links to its copy: never change a file in here, in any backup. |
 | `storage.manifest` | The SHA-256 of every file in `storage/` (`<hash>  <path>`, in byte order). It is listed in `SHA256SUMS`, so the signature covers every file of the tree through it. |
 | `storage_objects.txt` | The `storage.objects` catalog as `<bucket>/<name>/<version>`, byte-ordered. |
@@ -1919,8 +1922,8 @@ refuse the backup even with the flag, because the signature was taken away. Use
 another copy.
 
 The disposable database is sized from the backup: the dump times 10, the same again (up to 1 GiB) for the write-ahead
-log, plus 256 MiB, and never less than 768 MiB. It lives in memory when that much memory is available, otherwise in a
-temporary directory under `$WAREHOUSE_STATE_DIR` that is removed afterwards; the command prints the size and the place it
+log, plus 256 MiB, and never less than 768 MiB. It lives in memory when that much memory is available and 2 GiB more stay
+free for the live database and the services, otherwise in a temporary directory under `$WAREHOUSE_STATE_DIR` that is removed afterwards; the command prints the size and the place it
 chose, checks free space first, and when it does not fit it stops with the numbers. Override when needed:
 
 | Variable | Meaning |
@@ -2072,10 +2075,10 @@ that imitates it receives nothing.
    touches a drive.
 2. From then on leave the drive plugged in: after each copy the run unmounts it, and the next night's copy mounts it again. If you plug it in by hand, wait (on a Windows host with the Warehouse USB task, plug it into the same port and wait;
    without the task, attach it with `usbipd attach`: [Backups off the host](#backups-off-the-host-windows)). The run takes minutes at first and longer as the photos grow (it reads the backup,
-   writes and reads back one archive, and checks every archive it keeps); when the drive disappears from the file manager
+   writes one archive and reads it back, and reads one of the older archives in full); when the drive disappears from the file manager
    (or `lsblk` shows no mount point for it), it is unmounted and safe to remove. Do not unplug during a copy; an
    interrupted archive is left as a `.partial` file that the next run removes, together with any checksum or signature file
-   left without its archive. The run holds the operator lock from the copy to the end (it hashes every archive it keeps), so
+   left without its archive. The run gives way to the live work (low priority for the processor and the disk) and holds the operator lock from the copy to the end, so
    `setup.sh`, `upgrade.sh` and the other operator commands wait for it, and the monitoring checker keeps only some of its checks going meanwhile, the cold rooms among them
    ([MONITORING.md](MONITORING.md#usb-run-and-the-checker)).
 3. Check the result as the installation user:
@@ -2094,10 +2097,13 @@ that imitates it receives nothing.
 **What a run deletes, and what it never does.** The `images` folder is replaced whole when the installation's folder changes (the new
 one is written beside it and read back first) and is never pruned; a run deletes no archive to make room for it. After a run that finished without a failure, the drive keeps the newest
 three valid archives of this installation (`--keep N`) and deletes the older ones with their `.sha256` and `.hmac` files. Valid
-means the bytes match the checksum and the signature is one of the current backup key. An archive that is damaged, has no signature,
+means the bytes match the checksum and the signature is one of the current backup key. To know that, a run reads the archive it wrote in
+full, and **one older archive**, the one whose last full reading is the longest ago; for the others the signature, the size and the
+outcome of their last full reading count (`config/usb-backup.reads`). So a fault in an older archive can go unseen for a few runs. An
+archive that has never been read this way, such as those on the drive when you upgrade to this release, is read in full once. An archive that is damaged, has no signature,
 or was signed with another key (after a key replacement, see [Backup key](#backup-key)) is **reported by name and never counted or
 deleted**; neither is any other file on the drive. An archive without a signature is kept as well, and the run names it **on every run** until you remove it yourself. The newest valid archive is
-never deleted. A run that fails deletes nothing, with
+never deleted, and before a run deletes the last archive but one to make room, it reads the one that stays in full. A run that fails deletes nothing, with
 one exception: if the new archive will not fit, it deletes the oldest valid archives, one at a time while more than one remains, until
 it does; it deletes nothing at all when even all of them would not make room, and if it still will not fit the run fails with
 `drive too small: needs X, has Y`; use a larger drive, because the drive must hold the new archive next to the newest one it already has.
@@ -2165,7 +2171,9 @@ bash scripts/data-fingerprint.sh > ~/fingerprint-<backup name>.txt
 It prints a row count and a SHA-256 for every business table (customers, items, prices, GRNs, dispatches, invoices, stock
 movements, users, orders with their lines and revisions, and payments), for the three append-only histories (invoice
 discounts, zero charges, item prices), the storage catalog and the stored files. Take both fingerprints to compare on the
-same release: a fingerprint from another release can differ in its lines, so a restore does not print `IDENTICAL` against it; take a new one after upgrading. It holds no secrets; keep a copy off the host (for example next to the archive on the drive). After a restore the same command must
+same release: a fingerprint from another release can differ in its lines, so a restore does not print `IDENTICAL` against it; take a new one after upgrading.
+**From this release on the numbers of the tables are computed another way** (row by row, so that a table of any size needs little memory):
+they differ from the numbers an older release printed for the same data. It holds no secrets; keep a copy off the host (for example next to the archive on the drive). After a restore the same command must
 print identical lines.
 
 ### In-place restore of the same instance

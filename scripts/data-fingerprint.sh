@@ -8,7 +8,7 @@
 # Every sort uses the C collation, so the fingerprint does not depend on the database's
 # collation and survives a glibc or major-version change. --all also hashes tables that change on
 # their own (OTPs, rate limits, the audit log, auth_config), so use it only on a quiet system and
-# compare two runs of --all with each other.
+# compare two runs of --all with each other. Compare only fingerprints made by the same release: a later one may hash the rows another way.
 # Read-only fingerprint of a running instance's business data: a row count and a SHA-256
 # of every business table's rows, the storage catalog and the stored files. Take one
 # before a backup and one after restoring it elsewhere; `diff` of the two must be empty.
@@ -60,15 +60,31 @@ if [[ "$all" == true ]]; then
   done <<< "$extra"
 fi
 # Pin the settings that shape the text of a row, so r::text does not depend on the session or role defaults.
-sql="SET TimeZone='UTC'; SET DateStyle='ISO, MDY'; SET extra_float_digits=1; SET bytea_output='hex'; SET IntervalStyle='postgres';"$'\n'
+settings="SET TimeZone='UTC'; SET DateStyle='ISO, MDY'; SET extra_float_digits=1; SET bytea_output='hex'; SET IntervalStyle='postgres'"
+# Each table is read as a stream of rows, one line per row (COPY writes a line feed in a value as \n), and counted and hashed on the way:
+# neither the database nor this command holds a whole table in memory, however large it is (a sort larger than work_mem goes to the disk).
+queries=()
 for t in "${names[@]}"; do
-  sql+="SELECT 'table $t rows=' || count(*) || ' sha256=' || encode(sha256(convert_to(coalesce(string_agg(r::text, E'\n' ORDER BY r::text COLLATE \"C\"), ''), 'UTF8')), 'hex') FROM $t r;"$'\n'
+  queries+=("table $t" "SELECT r::text FROM $t r ORDER BY r::text COLLATE \"C\"")
 done
-sql+="SELECT 'table storage.objects rows=' || count(*) || ' sha256=' || encode(sha256(convert_to(coalesce(string_agg(bucket_id || '/' || name || ' ' || coalesce(metadata->>'size', '') || ' ' || coalesce(metadata->>'eTag', ''), E'\n' ORDER BY bucket_id COLLATE \"C\", name COLLATE \"C\"), ''), 'UTF8')), 'hex') FROM storage.objects;"$'\n'
+queries+=("table storage.objects" "SELECT bucket_id || '/' || name || ' ' || coalesce(metadata->>'size', '') || ' ' || coalesce(metadata->>'eTag', '') FROM storage.objects ORDER BY bucket_id COLLATE \"C\", name COLLATE \"C\"")
 if [[ "$all" == true ]]; then
-  sql+="SELECT 'table storage.buckets rows=' || count(*) || ' sha256=' || encode(sha256(convert_to(coalesce(string_agg(id || ' ' || public || ' ' || coalesce(file_size_limit::text, '') || ' ' || coalesce(allowed_mime_types::text, ''), E'\n' ORDER BY id COLLATE \"C\"), ''), 'UTF8')), 'hex') FROM storage.buckets;"$'\n'
+  queries+=("table storage.buckets" "SELECT id || ' ' || public || ' ' || coalesce(file_size_limit::text, '') || ' ' || coalesce(allowed_mime_types::text, '') FROM storage.buckets ORDER BY id COLLATE \"C\"")
 fi
-compose exec -T db psql -X -q -A -t -v ON_ERROR_STOP=1 -U supabase_admin -d postgres <<< "$sql"
-# Stored files, hashed inside the storage container (the files belong to its user).
-files="$(compose exec -T storage sh -c 'cd /var/lib/storage && find . -type f | LC_ALL=C sort | while IFS= read -r f; do sha256sum "$f"; done')"
-printf 'storage files=%s sha256=%s\n' "$(grep -c . <<< "$files" || true)" "$(printf '%s' "$files" | sha256sum | cut -d' ' -f1)"
+count_file="$(mktemp)"
+trap 'rm -f -- "$count_file"' EXIT
+# fingerprint LABEL COMMAND...: "<label><number of lines> sha256=<hash>" of what the command prints; the script ends when the command fails.
+fingerprint() {
+  local label="$1" sum lines
+  shift
+  sum="$({ "$@" | tee /dev/fd/3 | wc -l > "$count_file"; } 3>&1 | sha256sum)"
+  lines="$(tr -d '[:space:]' < "$count_file")"
+  printf '%s%s sha256=%s\n' "$label" "$lines" "${sum%% *}"
+}
+rows() { compose exec -T db psql -X -q -A -t -v ON_ERROR_STOP=1 -U supabase_admin -d postgres -c "$settings" -c "COPY ($1) TO STDOUT"; }
+for ((i = 0; i < ${#queries[@]}; i += 2)); do
+  fingerprint "${queries[i]} rows=" rows "${queries[i + 1]}"
+done
+# Stored files, hashed inside the storage container (the files belong to its user), many files per process; sorted here by their path.
+stored_files() { compose exec -T storage sh -c 'cd /var/lib/storage && find . -type f -print0 | xargs -0 -r sha256sum' | LC_ALL=C sort -k 2; }
+fingerprint 'storage files=' stored_files

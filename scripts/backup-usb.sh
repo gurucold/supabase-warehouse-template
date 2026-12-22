@@ -36,6 +36,9 @@
 # the copy from the drive without unpacking the photos, and then keeps the newest N valid archives of this installation
 # (setup --keep N, default 3), deleting older ones, and, once an encrypted archive is written and verified, the readable
 # archives an earlier release left. Archives that are damaged, unsigned or signed with another key are reported and never deleted.
+# An archive is as large as all photos together, so a run does not read every one it keeps: the archive of this run is read back in full,
+# and of the older ones one, the one whose last full reading is the oldest; the others count by their signature and their size. When each
+# was last read, and how that ended, is kept per drive in <state>/config/usb-backup.reads; an archive that is not in it is read in full.
 # The saved images (<state>/images, written and signed by scripts/build-images.sh) are copied too, as a folder beside the archives,
 # warehouse-backups/<state name>/images: once, and again only when the folder's signed list (SHA256SUMS) is no longer the one on the
 # drive. db:restore-host looks for an `images` folder next to the archive it is given, so a lost-host restore from the drive finds them.
@@ -547,7 +550,7 @@ cmd_scan() {
 STATE=''; RESULT_FILE=''; DEST=''; DEVICE=''; ENCRYPT=0; KEEP=3; SUFFIX=tar
 COPIED=0; PRESENT=0; FAILED=0; FAILURES=''; PRUNED=0; PLAIN_REMOVED=0; FRESH_TAKEN=0; ENC_VERIFIED=0; ROOM_MSG=''
 ARCHIVE_NAME='^warehouse-[0-9]{8}T[0-9]{6}Z\.tar(\.enc)?$'
-declare -A VCACHE=()
+declare -A VCACHE=() READ_NOW=()
 fail() { echo "FAILED: $*" >&2; FAILED=$((FAILED + 1)); FAILURES="${FAILURES:+$FAILURES; }$*"; }
 human() { numfmt --to=iec-i --suffix=B "$1" 2>/dev/null || echo "$1 bytes"; }
 # The free bytes of the file system holding $1. Returns 1, printing nothing, when no number can be read: an unreadable figure is
@@ -575,22 +578,63 @@ archive_ok() {
   [[ -f "$1.sha256" ]] && [[ "$(media_hash "$1")" == "$(cut -d' ' -f1 "$1.sha256")" ]] || return 1
   if [[ -e "$1.hmac" || "$1" == *.enc ]]; then backup_check_archive "$1" "$BACKUP_KEY" || return 2; fi
 }
-# archive_ok, remembered for the run, and whether the archive counts as one of this installation's: it matches its checksum and
-# carries a valid signature of the current backup key (archive_ok alone also passes an archive from before signing).
+# archive_ok (the archive is read in full), remembered for the run and in the list of readings, and whether the archive counts as one of
+# this installation's: it matches its checksum and carries a valid signature of the current backup key (archive_ok alone also passes an
+# archive from before signing).
 archive_state() {
   local file="$1" state=0
   archive_ok "$file" || state=$?
   if ((state == 0)) && [[ -f "$file.hmac" && ! -L "$file.hmac" ]]; then VCACHE[$file]=ok; else VCACHE[$file]=bad; fi
+  READ_NOW[$file]=1
+  note_reading "$file" "${VCACHE[$file]}"
   return "$state"
 }
-archive_valid() {
-  case "${VCACHE[$1]:-}" in ok) return 0 ;; bad) return 1 ;; esac
-  archive_state "$1" || true
+# Good according to a full reading in this run.
+archive_read_good() {
+  [[ -n "${READ_NOW[$1]:-}" ]] || archive_state "$1" || true
   [[ "${VCACHE[$1]}" == ok ]]
+}
+# Counts as one of this installation's, without reading it when a run has read it in full before: its signature, its size and the outcome
+# of that reading decide. An archive that no run has read yet (an earlier release wrote it, or somebody put it there) is read in full.
+archive_valid() {
+  local hash size when outcome
+  case "${VCACHE[$1]:-}" in ok) return 0 ;; bad) return 1 ;; esac
+  if ! backup_check_archive "$1" "$BACKUP_KEY"; then VCACHE[$1]=bad; return 1; fi
+  if read -r hash size when outcome < <(last_reading "$1"); then
+    if [[ "$outcome" == ok && "$size" == "$(stat -c %s -- "$1" 2>/dev/null)" ]]; then VCACHE[$1]=ok; else VCACHE[$1]=bad; fi
+  else
+    archive_state "$1" || true
+  fi
+  [[ "${VCACHE[$1]}" == ok ]]
+}
+# config/usb-backup.reads, one line per archive and drive: "<filesystem UUID> <archive> <sha256> <size> <epoch of the last full reading> <ok|bad>".
+# last_reading FILE prints the last four fields, and nothing when there is no line for this archive with this checksum.
+last_reading() {
+  awk -v drive="$D_UUID" -v name="${1##*/}" -v hash="$(cut -d' ' -f1 "$1.sha256" 2>/dev/null)" \
+    '$1 == drive && $2 == name && $3 == hash && NF == 6 { print $3, $4, $5, $6; exit }' "$STATE/config/usb-backup.reads" 2>/dev/null
+}
+# note_reading FILE ok|bad. The lines of archives that are no longer on this drive go. A list that cannot be written costs time, not safety:
+# the archive is read in full again at the next run.
+note_reading() {
+  local file="$STATE/config/usb-backup.reads" tmp drive name rest hash
+  hash="$(cut -d' ' -f1 "$1.sha256" 2>/dev/null || true)"
+  tmp="$(mktemp "$STATE/config/.usb-backup.reads.XXXXXX")" || return 0
+  { if [[ -f "$file" && ! -L "$file" ]]; then
+      while read -r drive name rest; do
+        [[ "$drive" != "$D_UUID" || ( "$name" != "${1##*/}" && "$name" =~ $ARCHIVE_NAME && -e "$DEST/$name" ) ]] || continue
+        printf '%s %s %s\n' "$drive" "$name" "$rest"
+      done < "$file"
+    fi
+    if [[ "$hash" =~ ^[0-9a-f]{64}$ && "${1##*/}" =~ $ARCHIVE_NAME ]]; then
+      printf '%s %s %s %s %s %s\n' "$D_UUID" "${1##*/}" "$hash" "$(stat -c %s -- "$1" 2>/dev/null || echo 0)" "$(date +%s)" "$2"
+    fi
+  } > "$tmp" && mv -fT -- "$tmp" "$file" && return 0
+  rm -f -- "$tmp"
+  return 0
 }
 # Archive files in the drive folder, newest name first (an encrypted archive before a readable one of the same backup).
 drive_archives() { find "$DEST" -maxdepth 1 -type f \( -name 'warehouse-*.tar' -o -name 'warehouse-*.tar.enc' \) -printf '%f\n' | LC_ALL=C sort -r; }
-drop_archive() { rm -f -- "$DEST/$1" "$DEST/$1.sha256" "$DEST/$1.hmac"; unset "VCACHE[$DEST/$1]"; }
+drop_archive() { rm -f -- "$DEST/$1" "$DEST/$1.sha256" "$DEST/$1.hmac"; unset "VCACHE[$DEST/$1]" "READ_NOW[$DEST/$1]"; }
 
 # Local backups the run may copy, newest first: the ones the daily check verified (config/backups-verified.list, "name epoch"
 # per line, written by scripts/watch.mjs; the file may not exist) that are still there, else every signed one. With `all`
@@ -667,6 +711,11 @@ make_room() {
     return 1
   fi
   while ((avail <= need && ${#own[@]} > 1)); do
+    # When this deletion leaves only one, that one is read in full first: the last good archive never rests on its size alone.
+    if ((${#own[@]} == 2)) && ! archive_read_good "$DEST/${own[0]}"; then
+      echo "The archive ${own[0]} on the drive no longer matches its checksum; the older ${own[1]} is kept in its place."
+      own=("${own[1]}"); break
+    fi
     f="${own[${#own[@]} - 1]}"
     echo "Making room for the new archive: deleting the oldest valid archive on the drive, $f"
     drop_archive "$f"; unset "own[${#own[@]} - 1]"; sync; PRUNED=$((PRUNED + 1))
@@ -716,7 +765,7 @@ copy_backup() {
     rm -f -- "$partial" "$archive.sha256" "$archive.hmac"; fail "moving the archive of $n into place failed"; return 2
   fi
   sync -f "$archive" 2>/dev/null || sync
-  VCACHE[$archive]=ok
+  VCACHE[$archive]=ok; READ_NOW[$archive]=1; note_reading "$archive" ok
   COPIED=$((COPIED + 1)); echo "Copied and verified from the drive: ${archive##*/}"
 }
 
@@ -735,14 +784,45 @@ remove_plaintext() {
     echo "NOTE: deleting a file does not wipe it from an exFAT drive: the readable archives just deleted can still be recovered with data-recovery tools until the space is overwritten, which is not certain. Before this drive leaves your hands, rotate the credentials they held (rotate-keys.sh, the MSG91 key, the tunnel credential) or retire the drive: docs/OPERATOR_INSTALL.md, \"USB backup drive\"."
   fi
 }
-# Keeps the newest KEEP valid archives of this installation. Damaged archives, unsigned ones and ones signed with another key
-# are not counted and never deleted.
-prune_drive() {
-  local f listed
-  local -a own=() other=()
+# Fills own (the valid archives of this installation, newest first) and other of prune_drive.
+sort_archives() {
+  local f
+  own=(); other=()
   while IFS= read -r f; do
     if [[ "$f" =~ $ARCHIVE_NAME ]] && archive_valid "$DEST/$f"; then own+=("$f"); else other+=("$f"); fi
   done < <(drive_archives)
+}
+# The older archive whose turn it is to be read in full: of the ones that stay on the drive, and the ones an earlier reading found damaged
+# (that can have been the cable), the one whose last reading is the oldest. Prints nothing when an older one was already read in this run.
+next_to_read() {
+  local newest="$1" f hash size when outcome chosen='' least=''
+  local -a may=()
+  for f in "${own[@]:0:KEEP}" "${other[@]}"; do
+    [[ "$f" != "$newest" && "$f" =~ $ARCHIVE_NAME ]] || continue
+    [[ -z "${READ_NOW[$DEST/$f]:-}" ]] || return 0
+    may+=("$f")
+  done
+  for f in "${may[@]}"; do
+    # Of a damaged one that is still signed and as long as it was: a shorter or longer one need not be read to be known as damaged.
+    backup_check_archive "$DEST/$f" "$BACKUP_KEY" && read -r hash size when outcome < <(last_reading "$DEST/$f") || continue
+    [[ "$when" =~ ^[0-9]+$ && "$size" == "$(stat -c %s -- "$DEST/$f" 2>/dev/null)" ]] || continue
+    if [[ -z "$least" ]] || ((when < least)); then least="$when"; chosen="$f"; fi
+  done
+  [[ -z "$chosen" ]] || printf '%s\n' "$chosen"
+}
+# Keeps the newest KEEP valid archives of this installation. Damaged archives, unsigned ones and ones signed with another key
+# are not counted and never deleted. $1 is the newest archive on the drive: it has been read in full in this run, and it always stays.
+prune_drive() {
+  local f listed
+  local -a own=() other=()
+  [[ -z "$1" ]] || archive_read_good "$DEST/$1" || true
+  sort_archives
+  f="$(next_to_read "$1")"
+  if [[ -n "$f" ]]; then
+    if archive_read_good "$DEST/$f"; then echo "Read in full from the drive and found good: the older archive $f. The others were checked by their signature and size."
+    else echo "WARNING: the older archive $f was read in full from the drive and does not match its checksum: it is damaged." >&2; fi
+    sort_archives
+  fi
   for f in "${own[@]:KEEP}"; do
     echo "Deleting the archive $f: the drive keeps the newest $KEEP valid archives of this installation."
     drop_archive "$f"; PRUNED=$((PRUNED + 1))
@@ -928,6 +1008,10 @@ cmd_run() {
     if ((daily)); then RECORDED=1; echo "Another operator command held the lock for ${LOCK_WAIT}s; the daily copy waits for the next check."; exit 0; fi
     die "Another operator command held the lock for ${LOCK_WAIT}s; nothing was copied."
   fi
+  # The copy gives way to the live work, for the processor and for the disk. Only from here on: a fresh backup (above) keeps the API closed
+  # for as long as it takes, so it runs at normal priority. A host that refuses either still gets its copy.
+  renice -n 10 -p "$$" >/dev/null 2>&1 || true
+  ionice -c 3 -p "$$" >/dev/null 2>&1 || true
   # From here to its end the run holds the lock and stops no service. The mark names it (as scripts/backup.sh names itself in
   # config/maintenance-owner), so that the 5-minute checker keeps watching the cold rooms meanwhile (scripts/watch.mjs, runningUsbCopy).
   boot_id="$(tr -d '[:space:]' < /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
@@ -1014,7 +1098,7 @@ cmd_run() {
   elif [[ "${WAREHOUSE_USB_BACKUP_VERIFY_RESTORE:-yes}" != no ]]; then
     # The archive is hashed and its signature checked before anything is read out of it: the size estimate below lists it.
     small=''
-    if ! archive_valid "$DEST/$newest"; then
+    if ! archive_read_good "$DEST/$newest"; then
       fail "restore verification of $n from the drive failed: the archive $newest does not match its checksum or its signature (it is damaged); it was not opened"
     elif small="$(backup_archive_small_bytes "$DEST/$newest")"; then
       # Only the small files are unpacked, onto the data disk: the photos are vouched for by the manifest the signature covers
@@ -1055,7 +1139,7 @@ cmd_run() {
   # here otherwise).
   if ((FAILED == 0)); then
     if ((ENCRYPT && ENC_VERIFIED)); then remove_plaintext; fi
-    prune_drive
+    prune_drive "$newest"
   fi
 
   # The saved images come last: the room they need is measured on the drive as it is after the pruning, and a problem with them is
