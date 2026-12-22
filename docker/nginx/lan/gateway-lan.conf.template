@@ -40,6 +40,14 @@ map $http_host $lan_host_ok {
     "localhost:8080"                     1;
 }
 
+# "Do not store" (api-locations.conf, WH-768). The signer passes on only the headers it signs, and this is not one of them, so the mark of the
+# inner server is put on again here, for the answers of the database and the functions. Any other answer keeps what the signer sent: its
+# refusals and the download page say no-store themselves, and a photo comes without a value, as before.
+map $request_uri $lan_cache_control {
+    default                          $upstream_http_cache_control;
+    "~^/(?:rest|functions)/v1/"      no-store;
+}
+
 # The LAN signer (docker-compose.yml, service lan-signer), looked up by name every 5 s like the other upstreams (api-http.conf).
 upstream lan_signer_up {
     zone lan_signer_up 64k;
@@ -78,18 +86,21 @@ server {
         types { }
         default_type "application/json; charset=utf-8";
         add_header X-Warehouse-Path lan always;
+        add_header Cache-Control no-store always;
         return 403 '{"message":"This address may not use the warehouse network listener","code":"lan_address"}';
     }
     location @lan_404 {
         types { }
         default_type "application/json; charset=utf-8";
         add_header X-Warehouse-Path lan always;
+        add_header Cache-Control no-store always;
         return 404 '{"message":"no Route matched with those values"}';
     }
     location @lan_413 {
         types { }
         default_type "application/json; charset=utf-8";
         add_header X-Warehouse-Path lan always;
+        add_header Cache-Control no-store always;
         return 413 '{"message":"Request size limit exceeded"}';
     }
     location @lan_429 {
@@ -97,18 +108,21 @@ server {
         default_type "application/json; charset=utf-8";
         add_header Retry-After 1 always;
         add_header X-Warehouse-Path lan always;
+        add_header Cache-Control no-store always;
         return 429 '{"message":"API rate limit exceeded"}';
     }
     location @lan_502 {
         types { }
         default_type "application/json; charset=utf-8";
         add_header X-Warehouse-Path lan always;
+        add_header Cache-Control no-store always;
         return 502 '{"message":"The warehouse network signer does not answer","code":"lan_signer_down"}';
     }
     location @lan_504 {
         types { }
         default_type "application/json; charset=utf-8";
         add_header X-Warehouse-Path lan always;
+        add_header Cache-Control no-store always;
         return 504 '{"message":"The upstream server is timing out"}';
     }
 
@@ -147,6 +161,8 @@ server {
         proxy_redirect off;
         proxy_hide_header X-Warehouse-Path;
         add_header X-Warehouse-Path lan always;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control $lan_cache_control always;
         proxy_pass http://lan_signer_up;
     }
 

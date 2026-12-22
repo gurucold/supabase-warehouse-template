@@ -507,6 +507,9 @@ are stable: they are the interface, and a change to them is announced here.
 1. **Which path answered.** The response header `X-Warehouse-Path` is `lan` or `public` on every answer the gateway makes: success and
    401/403/404/413/429/502/503/504, and the preflight. Answers that Cloudflare makes (530, 52x) do not carry it; a public-path error
    **without** the header is a Cloudflare or tunnel failure, not the server. The LAN `403` (an HTML page, not JSON) carries it.
+   Every answer of `/rest/v1/` and `/functions/v1/`, and every error the gateway makes itself, also says `Cache-Control: no-store` on both
+   paths (WH-768): no part of the phone may keep it outside the app's locked copy. Files of `/storage/v1/` keep the value they were
+   uploaded with (`max-age=3600` for the server's own PDFs).
 2. **Probe before sending credentials to the LAN origin.** `GET <lan>/functions/v1/get-public-config` with no `Authorization` header.
    Accept the path only if the status is 200, `X-Warehouse-Path: lan` is present, and `data.instanceId` equals the saved
    `OperatorServer.instanceId`. Liveness only: `GET <lan>/functions/v1/hello` (public, 200, body `"Hello from Edge Functions!"`).
@@ -610,7 +613,7 @@ unchanged. It replaces rule 2 of the hand-off below (the `instanceId` probe) wit
      www-authenticate:<v>\nx-request-id:<v>")
    ```
    (one string; the line breaks inside the block are only for reading; values as in item 4, empty when absent). Only these eight
-   answer headers, `X-Warehouse-Path` and the `X-Lan-*` headers are passed on. Use the request id the phone sent, not the echo. Check
+   answer headers, `X-Warehouse-Path`, `Cache-Control` (not signed) and the `X-Lan-*` headers are passed on. Use the request id the phone sent, not the echo. Check
    the signature in constant time over the whole body before using any of it; on success, update the offset from `X-Lan-Server-Time`.
 6. **Refusals and unsigned answers.** The signer's refusals are JSON `{"message", "code"}` with `X-Warehouse-Path: lan`:
 
