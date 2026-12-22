@@ -65,11 +65,17 @@ BEGIN
 END
 $policy$;
 -- A signed upload address (POST /object/upload/sign/...) lets its holder write the file for a minute without these rules, so one asked for
--- while a photo is on its way could replace the picture after it was saved. The app asks for none; nobody signed in gets one. An upload
--- always passes the INSERT rule, also when it writes over a file, so this one policy is enough.
+-- while a photo is on its way could replace the picture after it was saved. The app asks for none; nobody signed in gets one.
+-- The rule names the two ways a signed-in person may send a file (POST and PUT /object/<bucket>/<path>; every app version uses the first) and
+-- refuses every other one, also when Storage gives no operation (NULL or empty) or a name that is not known here: a signed address, a
+-- resumable or S3 upload, a copy. Read in storage-api v1.98.5: dist/http/routes/operations.js holds the names, and every request sets
+-- storage.operation in its transaction. This one policy is enough there: with or without x-upsert Storage asks the permission for an address
+-- with an INSERT (upsert: INSERT ... ON CONFLICT DO UPDATE), and PostgreSQL holds each proposed row to the INSERT rules before it looks for
+-- the conflict; a file is never sent through a bare UPDATE (that is a move, held to the UPDATE rule above). Check the names again with every
+-- new Storage version (docker/storage/README.md): a renamed one stops all photo uploads.
 DROP POLICY IF EXISTS starter_no_signed_uploads ON storage.objects;
 CREATE POLICY starter_no_signed_uploads ON storage.objects AS RESTRICTIVE FOR INSERT TO authenticated
-WITH CHECK ((SELECT storage.operation()) IS DISTINCT FROM 'storage.object.sign_upload_url');
+WITH CHECK (COALESCE((SELECT storage.operation()) IN ('storage.object.upload','storage.object.upload_update'), false));
 -- The held-photo clause (migration 240, held_item_photos_upload) is added only when its helper exists: this script also runs against a
 -- schema that has not had migration 240 yet, and setup.sh runs it again after every migrate, so the next run creates the full policy.
 DROP POLICY IF EXISTS starter_manager_images_delete ON storage.objects;

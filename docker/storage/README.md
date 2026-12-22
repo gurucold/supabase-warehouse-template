@@ -33,7 +33,12 @@ old tag's dependency set under the new application.
    rewrites `package-lock.json` (sha256 compared before and after `npm install`) or if
    `npm ls --omit=dev --all` finds an invalid package; regenerate the lockfile as in step 3.
 5. Move the Storage schema version with the tag (the section below): `migrations-head.txt` and `DB_MIGRATIONS_FREEZE_AT`.
-6. Update the version in `docs/CONTAINER_SECURITY.md`, then run the operator
+6. Look up `CREATE_OBJECT` and `UPDATE_OBJECT` in the new image
+   (`docker run --rm --entrypoint grep supabase/storage-api:<tag> -E 'CREATE_OBJECT|UPDATE_OBJECT' /app/dist/http/routes/operations.js`).
+   The policy `starter_no_signed_uploads` of `scripts/configure-storage.sql` lets a signed-in person send a file only under these two names
+   (`storage.object.upload`, `storage.object.upload_update`) and refuses every other: with another name no photo can be uploaded, so
+   change the policy in the same commit.
+7. Update the version in `docs/CONTAINER_SECURITY.md`, then run the operator
    API tests, which upload and read photos and documents.
 
 ## The Storage schema version, and the quarterly move

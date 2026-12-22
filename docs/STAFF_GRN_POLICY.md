@@ -53,7 +53,8 @@ RPC signature changed.
 Administrators and supervisors can delete an image object only when no image row, document header column or held-item photo still
 names it. The file of a saved photo cannot be overwritten, moved or renamed by anybody signed in, administrators included, and no file can be put
 where a saved photo's file is missing; to change a photo, delete it and add a new one. A photo still on its way may be sent again. Nobody signed
-in gets a signed upload address (`scripts/configure-storage.sql`, run by every setup).
+in gets a signed upload address, and only a plain upload is let in: a resumable or S3 upload, a copy inside the store, and a request whose kind
+Storage does not name are refused (`scripts/configure-storage.sql`, run by every setup).
 
 **Topics:** [Roles: who may do what](#roles-who-may-do-what); [Orders and dispatches](#orders-and-dispatches); [Invoices, zero charge and item pricing](#invoices-zero-charge-and-item-pricing); [Documents: lock order, input rules and retries](#documents-lock-order-input-rules-and-retries); [Direct table access, images and storage](#direct-table-access-images-and-storage).
 
