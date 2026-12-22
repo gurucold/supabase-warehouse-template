@@ -6,7 +6,7 @@
 # that already clash, a constraint that existing rows break) is found here, before the backup, the checkout or any change to the
 # live database, and the refusal names the file and the database's message. The live facility is only read: its backup files.
 #
-# From the preflight, in the environment: STATE (the installation's state directory), TO_LABEL. Exit 0: the migrations apply, or
+# From the preflight, in the environment: STATE (the installation's state directory), TO_LABEL, DRY (yes for --dry-run). Exit 0: the migrations apply, or
 # there was nothing to rehearse them on (no verified backup on record yet, which is warned about). Exit 1: refused; the message says
 # "Nothing was changed". The disposable container is removed on every exit.
 set -euo pipefail
@@ -32,6 +32,12 @@ if [[ -f "$verified_list" && ! -L "$verified_list" ]]; then
 fi
 if [[ -z "$backup" ]]; then
   printf '%s\n' "Warning: the migrations were NOT rehearsed: no verified backup is on record yet, so there is no copy of your data to apply them to. The upgrade's own backup is taken next, and setup applies the migrations to the facility itself, after the checkout." >&2
+  exit 0
+fi
+# A dry run loads no image of an offline bundle, and without internet the disposable database could not start: the check would refuse an upgrade
+# that is fine. The real run loads the bundle first and makes this rehearsal before anything is closed.
+if [[ -n "${WAREHOUSE_OFFLINE_BUNDLE:-}" && "${DRY:-no}" == yes ]] && proof="$(bash "$HERE/db-image.sh")" && ! docker image inspect --format '{{.Id}}' "$proof" >/dev/null 2>&1; then
+  say "Rehearsal of the migrations: not made in this dry run: the database image of $TO_LABEL is in the offline bundle and not on this host yet. The real run loads it first and rehearses before the API is closed."
   exit 0
 fi
 [[ -d "$TREE/migrations" && -f "$TREE/scripts/migration-plan.mjs" ]] || refuse "the preflight of $TO_LABEL did not receive its migrations (migrations/ and scripts/migration-plan.mjs), so they cannot be rehearsed."

@@ -104,7 +104,10 @@ for ref in "${refs[@]}"; do
   bash "$HERE/verify-image-signature.sh" "$ref" || sig_rc=$?
   case "$sig_rc" in
     0) verified+=("$ref") ;;
-    10) break ;;
+    # A tree without docker/images-signed says that its images are not signed. With a bundle that tree came with the bundle: it is no answer there.
+    10)
+      [[ -z "$BUNDLE" ]] || refuse "no key that the installed checkout lists has signed this offline bundle (the reason is above), so nobody can say who made its images. Use the bundle that the maintainers made, on a checkout whose .github/allowed_signers lists the release key."
+      break ;;
     11)
       [[ -z "$BUNDLE" ]] || refuse "no key that the installed checkout lists has signed this offline bundle (the reason is above), and cosign is not installed to check its images online, so nobody can say who made them; --unsigned does not change that for a bundle. Use the bundle that the maintainers made, on a checkout whose .github/allowed_signers lists the release key."
       if [[ "${WAREHOUSE_UNSIGNED:-}" == yes ]]; then

@@ -68,7 +68,8 @@ refuse a wrong identity there). `build-images.sh --from-release` and the upgrade
   `config/upgrades.log`. Nothing is ever pulled unchecked without that flag;
 - **an offline bundle** (`--from-bundle`): the online check is left out only for an image that the bundle's own signature covers (`scripts/offline-bundle.sh covers`): `SHA256SUMS`
   is signed by a key of `.github/allowed_signers`, the bundle's two lists are the ones it names, and they name the image by digest. In an upgrade the keys are those of the installed
-  checkout, never those of the release in the bundle. A bundle that was opened with only a warning (a checkout that lists no key) covers nothing, and `--unsigned` does not change that. The digest and the commit label
+  checkout, never those of the release in the bundle. A bundle that was opened with only a warning (a checkout that lists no key) covers nothing, and neither `--unsigned` nor a release tree without
+  `docker/images-signed` (that tree came with the bundle) changes that. The digest and the commit label
   are checked as always, and an image that is not covered is neither downloaded nor built: the command stops.
 
 A local build is the documented fallback and carries no signature. The release depends on one maintainer account (the workflow runs from this

@@ -1345,7 +1345,8 @@ it holds every image by digest, the official postgres image in which a backup is
    no key, stops setup with `Refusing: the offline bundle does not supply these images`. The neutral app is copied to `<state>/public/app/`.
 5. `node scripts/doctor.mjs --local` checks the services and the warehouse network listener. It does not look for a public address, a tunnel, Slack or SMS.
 
-**Upgrade with no internet.** `bash upgrade.sh --from-bundle /path/warehouse-bundle-vX.Y.Z.tar` (add `--dry-run` first). It checks the bundle against the keys of **this** checkout, not the
+**Upgrade with no internet.** `bash upgrade.sh --from-bundle /path/warehouse-bundle-vX.Y.Z.tar` (add `--dry-run` first; a dry run loads no image, so when the release
+brings a new database image it says that the migrations are rehearsed only in the real run, before the API is closed). It checks the bundle against the keys of **this** checkout, not the
 bundle's own copy, takes the tag from the bundle's source, then does what an online upgrade does: the tag's signature check, a refusal to go backward, the maintenance window, a pre-upgrade backup
 that is proved to restore, the images from the bundle, setup of the new release. An older bundle than the installed release is refused. **No part of it needs the internet:** the postgres image in
 which a backup is proved (`scripts/db-image.sh`) is in the bundle and stays on the host, for this proof and for the nightly one. Before the API is closed the preflight looks whether every image is there

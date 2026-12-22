@@ -329,7 +329,9 @@ pull_release_image() {
     bash "$ROOT/scripts/verify-image-signature.sh" "$ref" || sig_rc=$?
   fi
   case "$sig_rc" in
-    0|10) ;;
+    0) ;;
+    # Not checked, because the tree says that its release has no signed images. The tree came with the bundle, so there that says nothing.
+    10) [[ -z "${WAREHOUSE_OFFLINE_BUNDLE:-}" ]] || { echo "Warning: the $service image of release $release_tag_used ($ref) is not used because nobody vouches for it: the signature of the offline bundle does not cover it; $instead." >&2; return 1; } ;;
     11)
       if [[ "${WAREHOUSE_UNSIGNED:-}" == yes && -z "${WAREHOUSE_OFFLINE_BUNDLE:-}" ]]; then echo "Warning: the signature of the $service image of release $release_tag_used ($ref) is NOT checked: cosign is not installed and unsigned images were accepted (--unsigned)." >&2
       else echo "Warning: the $service image of release $release_tag_used ($ref) is not used because its signature cannot be checked without cosign (bash scripts/install-cosign.sh); $instead_unsigned." >&2; return 1; fi ;;
