@@ -13,8 +13,9 @@ The operator branch implements five mobile endpoints:
 `generate-accountant-pack` (`{ "from_date": "YYYY-MM-DD", "to_date": "YYYY-MM-DD" }`, WH-158, migration 204) is not a PDF: it answers the
 accountant pack itself, a zip (`application/zip`, `Cache-Control: no-store`), built from `get_accountant_pack` read with the caller's token
 (administrators and supervisors). Nothing is uploaded. Refusals are `{ success: false, error, code }`: 400 `INVALID_REQUEST`, 403
-`PACK_FORBIDDEN`, 400 `INVALID_PERIOD` or `PERIOD_ACROSS_YEARS`, 404 `NOTHING_IN_PERIOD`, 400 `PACK_TOO_LONG` (read timeout, more than 50,000
-CSV rows, or a zip over 25 MB), 503 `PACK_UNAVAILABLE`.
+`PACK_FORBIDDEN`, 400 `INVALID_PERIOD` or `PERIOD_ACROSS_YEARS`, 404 `NOTHING_IN_PERIOD`, 400 `PACK_TOO_LONG` (more than 50,000
+CSV rows, or a zip over 25 MB: a shorter period helps), 503 `PACK_TOO_SLOW` (the database's time limit, SQLSTATE 57014: try again
+later; until WH-745 it was answered as `PACK_TOO_LONG`), 503 `PACK_UNAVAILABLE`.
 
 Each of the five PDF endpoints requires a valid, active custom user session and returns
 `{ success, pdf_url, expires_in, document }`. Customer access follows assignment

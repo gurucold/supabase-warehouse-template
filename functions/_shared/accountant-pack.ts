@@ -27,6 +27,8 @@ export interface AccountantPackDeps {
 const JSON_HEADERS = { ...securityHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
 const UNAVAILABLE = 'The accountant pack could not be made now. Try again later.';
 const TOO_LONG = 'The accountant pack is too large. Choose a shorter period.';
+// The database stopped the read at its time limit. A shorter period is not the advice: the time goes into the store's history, too.
+const TOO_SLOW = 'The server took too long to make the pack. Try again later.';
 
 function refusal(status: number, code: string, error: string, req: Request): Response {
   if (status >= 500) console.error(`generate-accountant-pack status=${status} code=${code} request_id=${requestId(req)}`);
@@ -80,7 +82,7 @@ export function makeAccountantPackHandler(deps: AccountantPackDeps): (req: Reque
     }
     if (answer.error) {
       if (answer.error.code === '42501') return refusal(403, 'PACK_FORBIDDEN', 'Only administrators and supervisors can make the accountant pack.', req);
-      if (answer.error.code === '57014') return refusal(400, 'PACK_TOO_LONG', TOO_LONG, req);
+      if (answer.error.code === '57014') return refusal(503, 'PACK_TOO_SLOW', TOO_SLOW, req);
       return refusal(503, 'PACK_UNAVAILABLE', UNAVAILABLE, req);
     }
     const result = answer.data as { success?: unknown; reason?: unknown; error?: unknown; data?: unknown } | null;
