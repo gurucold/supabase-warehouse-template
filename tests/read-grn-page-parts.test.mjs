@@ -607,3 +607,184 @@ test('matchName orders duplicate item names deterministically by packing then id
     assert.deepEqual(res.choices, expected);
   }
 });
+
+// ----- WH-706 criterion 11b & WH-710 #2 -------------------------------------------------------------------------------------------------
+
+const MULTI_PACK_LISTS = {
+  ...SAMPLE_LISTS,
+  items: [
+    { id: 'item-potato-50', name: 'Potato', packing: '50 kg Bag', weighed: true },
+    { id: 'item-potato-25', name: 'Potato', packing: '25 kg Crate', weighed: true },
+    { id: 'item-potato-10', name: 'Potato', packing: '10 kg Box', weighed: true },
+    { id: 'item-onion-25', name: 'Onion', packing: '25 kg Crate', weighed: false },
+  ],
+};
+
+test('heading group carries changed packing down to blank and same-name lines with single notExact (criterion 11b)', () => {
+  // Form 1a: line above NAMES the item with a new packing; blank line below inherits it.
+  // Form 2: same-name line without packing below another packing also inherits it with notExact.
+  const namedChange = buildReading(makePage({
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' }, // heading (dropped)
+      { quantity: '10' }, // covered -> index 0
+      { particulars: 'Potato', packing: '25 kg Crate', quantity: '20' }, // index 1 (own packing, not carried)
+      { quantity: '30' }, // index 2 (blank item + blank packing -> carries 25 kg Crate, notExact)
+      { particulars: 'Potato', quantity: '40' }, // index 3 (same name, blank packing -> carries 25 kg Crate, notExact)
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+
+  assert.equal(namedChange.lines.length, 4);
+  assert.ok(namedChange.headingItem);
+  assert.equal(namedChange.headingItem.value, 'item-potato-50');
+  assert.deepEqual(namedChange.headingItem.lines, [0]);
+  assert.equal(namedChange.lines[0].item.value, 'item-potato-50');
+  assert.deepEqual(namedChange.lines[0].item.marks, []);
+
+  assert.equal(namedChange.lines[1].item.value, 'item-potato-25');
+  assert.deepEqual(namedChange.lines[1].item.marks, []);
+
+  assert.equal(namedChange.lines[2].item.value, 'item-potato-25');
+  assert.equal(namedChange.lines[2].item.read, null);
+  assert.deepEqual(namedChange.lines[2].item.marks, [{ reason: 'notExact' }]);
+
+  assert.equal(namedChange.lines[3].item.value, 'item-potato-25');
+  assert.equal(namedChange.lines[3].item.read, null);
+  assert.deepEqual(namedChange.lines[3].item.marks, [{ reason: 'notExact' }]);
+
+  // Form 1b: line above is BLANK (no item name) with a new packing; blank line below inherits it.
+  // Also verifies a spelling-drift heading name produces notExact ONCE (never duplicated).
+  const blankChange = buildReading(makePage({
+    lines: [
+      { particulars: 'Potat', packing: '50 kg Bag' }, // heading with drift (dropped)
+      { quantity: '5' }, // index 0 (covered)
+      { packing: '25 kg Crate', quantity: '6' }, // index 1 (blank name, new packing -> own packing, notExact from drift once)
+      { quantity: '7' }, // index 2 (blank name, blank packing -> carries 25 kg Crate, notExact ONCE)
+      { packing: '10 kg Box', quantity: '8' }, // index 3 (changes again)
+      { quantity: '9' }, // index 4 (carries 10 kg Box)
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+
+  assert.equal(blankChange.lines.length, 5);
+  assert.ok(blankChange.headingItem);
+  assert.equal(blankChange.headingItem.value, 'item-potato-50');
+  assert.deepEqual(blankChange.headingItem.marks, [{ reason: 'notExact' }]);
+  assert.deepEqual(blankChange.headingItem.lines, [0]);
+
+  assert.equal(blankChange.lines[1].item.value, 'item-potato-25');
+  assert.deepEqual(blankChange.lines[1].item.marks, [{ reason: 'notExact' }]);
+  assert.equal(blankChange.lines[2].item.value, 'item-potato-25');
+  assert.deepEqual(blankChange.lines[2].item.marks, [{ reason: 'notExact' }]);
+  assert.equal(blankChange.lines[3].item.value, 'item-potato-10');
+  assert.deepEqual(blankChange.lines[3].item.marks, [{ reason: 'notExact' }]);
+  assert.equal(blankChange.lines[4].item.value, 'item-potato-10');
+  assert.deepEqual(blankChange.lines[4].item.marks, [{ reason: 'notExact' }]);
+});
+
+test('carried packing gives NO notExact when the match fails (notInList or severalMatches) (criterion 11b)', () => {
+  // notInList: packing does not exist for Potato.
+  const noMatch = buildReading(makePage({
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      { quantity: '10' }, // index 0 (covered)
+      { packing: '99 kg Sack', quantity: '20' }, // index 1
+      { quantity: '30' }, // index 2 (carries 99 kg Sack -> notInList, NO notExact)
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+
+  assert.deepEqual(noMatch.headingItem?.lines, [0]);
+  assert.equal(noMatch.lines[2].item.value, null);
+  assert.deepEqual(noMatch.lines[2].item.marks, [{ reason: 'notInList' }]);
+
+  // severalMatches: ambiguous spelling with carried packing -> severalMatches, NO notExact.
+  const ambigLists = {
+    ...SAMPLE_LISTS,
+    items: [
+      { id: 'item-p-50', name: 'Potato', packing: '50 kg Bag', weighed: true },
+      { id: 'item-p-25a', name: 'Potato', packing: '25 kg Bag', weighed: true },
+      { id: 'item-p-25b', name: 'Potata', packing: '25 kg Bag', weighed: true },
+    ],
+  };
+  const ambig = buildReading(makePage({
+    lines: [
+      { particulars: 'Potat', packing: '50 kg Bag' },
+      { quantity: '1' }, // index 0 (covered)
+      { packing: '25 kg Bag', quantity: '2' }, // index 1
+      { quantity: '3' }, // index 2 (carries 25 kg Bag -> severalMatches, NO notExact)
+    ],
+  }), ambigLists, { today: '2026-12-22', numberUsed: false });
+
+  assert.deepEqual(ambig.headingItem?.lines, [0]);
+  assert.equal(ambig.lines[2].item.value, null);
+  assert.deepEqual(ambig.lines[2].item.marks, [{ reason: 'severalMatches' }]);
+});
+
+test('pure heading row stays as a line when covered is empty, may be struck out, or has its own box cut off (WH-710 #2)', () => {
+  // 1. No blank line uses all[0]'s packing (covered has no blank line) -> headingItem is null, all[0] stays with its marks.
+  const emptyCovered = buildReading(makePage({
+    lines: [
+      { particulars: field('Potato', true, 'faint ink'), packing: '50 kg Bag' }, // alone, no amount/place
+      { packing: '25 kg Crate', quantity: '10' }, // changes packing immediately
+      { quantity: '20' }, // inherits 25 kg Crate (not 50 kg Bag)
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+
+  assert.equal(emptyCovered.headingItem, null);
+  assert.equal(emptyCovered.lines.length, 3);
+  assert.equal(emptyCovered.lines[0].item.value, 'item-potato-50');
+  assert.deepEqual(emptyCovered.lines[0].item.marks, [{ reason: 'hardToRead' }]);
+  assert.equal(emptyCovered.lines[1].item.value, 'item-potato-25');
+  assert.equal(emptyCovered.lines[2].item.value, 'item-potato-25');
+  assert.deepEqual(emptyCovered.lines[2].item.marks, [{ reason: 'notExact' }]);
+
+  // 2. all[0] may be struck out -> stays as lines[0] with struckOut mark; headingItem.lines includes 0.
+  const struckTop = buildReading(makePage({
+    lines: [
+      { particulars: field('Potato', true, 'crossed out line'), packing: '50 kg Bag' },
+      { quantity: '10' },
+      { quantity: '20' },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+
+  assert.equal(struckTop.lines.length, 3);
+  assert.deepEqual(struckTop.lines[0].marks, [{ reason: 'struckOut' }]);
+  assert.ok(struckTop.headingItem);
+  assert.deepEqual(struckTop.headingItem.lines, [0, 1, 2]);
+  assert.equal(struckTop.lines[1].item.value, 'item-potato-50');
+
+  // 3. all[0] has one of its own boxes cut off (not cut off on all[1]) -> stays as lines[0] with cutOff mark.
+  const cutOwnBox = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[0].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      { quantity: '10' },
+      { quantity: '20' },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+
+  assert.equal(cutOwnBox.lines.length, 3);
+  assert.deepEqual(cutOwnBox.lines[0].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(cutOwnBox.lines[1].quantity.marks, []);
+  assert.ok(cutOwnBox.headingItem);
+  assert.deepEqual(cutOwnBox.headingItem.lines, [0, 1, 2]);
+
+  // 4. When the whole column is cut off (both all[0] and all[1]), all[0] IS dropped as heading
+  // and headingItem.lines indices match the emitted lines array accurately.
+  const cutColumn = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' }, // dropped heading
+      { quantity: '10' }, // emitted index 0 (covered)
+      { packing: '25 kg Crate', quantity: '20' }, // emitted index 1 (not covered)
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '30' }, // emitted index 2 (covered again)
+      { quantity: '40' }, // emitted index 3 (covered)
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+
+  assert.equal(cutColumn.lines.length, 4);
+  assert.ok(cutColumn.headingItem);
+  assert.deepEqual(cutColumn.headingItem.lines, [0, 2, 3]);
+  assert.equal(cutColumn.lines[0].item.value, 'item-potato-50');
+  assert.equal(cutColumn.lines[1].item.value, 'item-potato-25');
+  assert.equal(cutColumn.lines[2].item.value, 'item-potato-50');
+  assert.equal(cutColumn.lines[3].item.value, 'item-potato-50');
+});
