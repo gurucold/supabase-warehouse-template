@@ -42,6 +42,7 @@ function makeWatchCtx(state, data, { now = Date.now(), dbReply, run } = {}) {
   return {
     state,
     root: state,
+    proc: '/proc',
     data,
     memo: {},
     dailyAt: '02:00',

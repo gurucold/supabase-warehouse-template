@@ -842,7 +842,7 @@ SELECT pg_temp.t_assert(
 );
 SELECT pg_temp.t_assert(
   (SELECT array_agg(e->>'disp_no' ORDER BY ord)
-     FROM jsonb_array_elements(public.get_own_dispatch_list(jsonb_build_object('customer_ids', jsonb_build_array(:'cust_alpha')), 'disp_no', 'asc', 10, 0, true)#>'{data,dispatches}') WITH ORDINALITY t(e, ord))
+     FROM jsonb_array_elements(public.get_own_dispatch_list(jsonb_build_object('disp_no_from', 'W766D1', 'disp_no_to', 'W766D4', 'customer_ids', jsonb_build_array(:'cust_alpha')), 'disp_no', 'asc', 10, 0, true)#>'{data,dispatches}') WITH ORDINALITY t(e, ord))
   = ARRAY['W766D1', 'W766D2'],
   'WH-766 M21: filter by own customer_ids + sort disp_no asc'
 );
