@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, existsSync, rmSync, chmodSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, existsSync, rmSync, chmodSync, readdirSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -58,6 +58,11 @@ case "$1 $2" in
     echo "$3" ;;
   "image inspect")
     case "$4" in
+      *Id*)
+        case " $FAKE_HAVE_IMAGES " in
+          *" $5 "*) echo "\${FAKE_LOCAL_IMAGE_ID:-sha256:$(printf '1%.0s' $(seq 64))}" ;;
+          *) echo "Error: No such image: $5" >&2; exit 1 ;;
+        esac ;;
       # As Docker does: a pulled image is listed as repository@digest, and the tag of a tag-and-digest reference is not kept.
       *RepoDigests*)
         name="\${5%%@*}"; case "\${name##*/}" in *:*) name="\${name%:*}" ;; esac
@@ -65,6 +70,8 @@ case "$1 $2" in
         if [ -n "$other" ]; then echo "$name@sha256:$(printf 'e%.0s' $(seq 64))"; else echo "$name@\${5##*@}"; fi ;;
       *Labels*) echo "\${FAKE_REVISION-${SHA}}" ;;
     esac ;;
+  "ps -a")
+    for svc in $FAKE_USED_SERVICES; do echo "$svc"; done ;;
   "image rm") ;;
   *) echo "unexpected docker $*" >&2; exit 9 ;;
 esac`);
@@ -88,9 +95,9 @@ test('every image of release-images.json and every digest-pinned image of the co
     assert.deepEqual(pulls(r.calls), [`${REGISTRY}/db@${digest('a')}`, `${REGISTRY}/functions@${digest('b')}`, HUB]);
     assert.ok(!r.calls.some(line => /^docker tag\b/.test(line)), `docker tag must never run: ${r.calls.join(' | ')}`);
     assert.ok(!r.calls.some(line => /busybox|-gateway/.test(line)), 'an image without a digest is not pulled');
-    assert.match(r.stdout, /Pre-pull of images: pulling 2 image\(s\) of v1\.2\.3 and 1 base image\(s\) while the facility still serves/);
+    assert.match(r.stdout, /Pre-pull of images: pulling 2 of the 2 image\(s\) of v1\.2\.3 \(the others did not change or are not used here\) and 1 base image\(s\) while the facility still serves/);
     assert.match(r.stdout, /Pre-pull of images: done \(2 image\(s\) of v1\.2\.3, 1 base image\(s\)\)\./);
-    assert.deepEqual(r.leftovers, [], 'the downloaded file is removed');
+    assert.deepEqual(r.leftovers.sort(), [`prepull-${SHA}.json`, `prepull-${SHA}.verified`], 'only the checked list and verified record stay for offline setup');
   } finally { w.cleanup(); }
 });
 
@@ -149,7 +156,7 @@ test('a dry run fetches and checks the file and says what a real run pulls, and 
   try {
     const r = w.run({ DRY: 'yes' });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.match(r.stdout, /a real run would pull 2 image\(s\) of v1\.2\.3 and 1 base image\(s\) before the API is closed \(this dry run pulls nothing\)/);
+    assert.match(r.stdout, /a real run would pull 2 of the 2 image\(s\) of v1\.2\.3 \(the changed ones that are used here\) and 1 base image\(s\), except those already on this host, before the API is closed \(this dry run pulls nothing\)/);
     assert.equal(r.calls.length, 1);
     assert.match(r.calls[0], /^curl /);
     const bad = w.run({ DRY: 'yes', FAKE_JSON: manifest({ commit: 'f'.repeat(40) }) });
@@ -303,5 +310,85 @@ test('a dry run checks the signatures too, and writes no log line', () => {
     const unsigned = w.run({ DRY: 'yes', PATH: NO_COSIGN_PATH(w.bin), WAREHOUSE_UNSIGNED: 'yes' });
     assert.equal(unsigned.status, 0, unsigned.stderr);
     assert.equal(existsSync(join(w.state, 'config/upgrades.log')), false);
+  } finally { w.cleanup(); }
+});
+
+test('WH-757: absent config/compose.env does not exit 2 and pulls every listed image', () => {
+  const w = world();
+  try {
+    assert.equal(existsSync(join(w.state, 'config/compose.env')), false);
+    const r = w.run();
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(pulls(r.calls), [`${REGISTRY}/db@${digest('a')}`, `${REGISTRY}/functions@${digest('b')}`, HUB]);
+    assert.match(r.stdout, /Pre-pull of images: pulling 2 of the 2 image\(s\) of v1\.2\.3/);
+  } finally { w.cleanup(); }
+});
+
+test('WH-757 (L30): with config/compose.env naming a project, unchanged and unused optional images are skipped, and already-present images are not re-pulled', () => {
+  const w = world();
+  try {
+    const project = 'warehouse-demo';
+    const localId = `sha256:${'1'.repeat(64)}`;
+    const dbFingerprint = createHash('sha256').update('db').digest('hex');
+    const json = manifest({ services: { db: 'a', functions: 'b', printer: 'f' } });
+    writeFileSync(join(w.tree, 'docker/docker-compose.yml'), `services:
+  gateway:
+    image: \${WAREHOUSE_PROJECT_NAME:?Run setup.sh to write the project name}-gateway
+  printer:
+    profiles:
+      - printing
+    build: ./printer
+  rest:
+    # Index digest.
+    image: ${HUB}
+  other:
+    image: busybox:latest
+`);
+    writeFileSync(join(w.state, 'config/compose.env'), `WAREHOUSE_PROJECT_NAME=${project}\n`);
+    writeFileSync(join(w.state, 'config/image-recipes.sha256'), `${dbFingerprint}  db  ${localId}\n`);
+    const r = w.run({
+      FAKE_JSON: json,
+      FAKE_LOCAL_IMAGE_ID: localId,
+      FAKE_HAVE_IMAGES: `${project}-db ${HUB}`,
+      FAKE_USED_SERVICES: 'db functions',
+    });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    // db is unchanged (matching fingerprint + local ID), printer is optional & unused, HUB is already present locally by digest; only functions is pulled.
+    assert.deepEqual(pulls(r.calls), [`${REGISTRY}/functions@${digest('b')}`]);
+    assert.match(r.stdout, /Pre-pull of images: pulling 1 of the 3 image\(s\) of v1\.2\.3 \(the others did not change or are not used here\) and 1 base image\(s\)/);
+    assert.match(r.stdout, /Pre-pull of images: done \(1 image\(s\) of v1\.2\.3, 1 base image\(s\)\)\./);
+    // Even though HUB was skipped for pull, its digest check still runs and refuses a wrong digest.
+    const badHub = w.run({
+      FAKE_JSON: json,
+      FAKE_LOCAL_IMAGE_ID: localId,
+      FAKE_HAVE_IMAGES: `${project}-db ${HUB}`,
+      FAKE_USED_SERVICES: 'db functions',
+      FAKE_DIGEST_OTHER_FOR: HUB,
+    });
+    assert.equal(badHub.status, 1);
+    assert.match(badHub.stderr, /the pulled image does not carry the digest sha256:d{64} that was asked for/);
+  } finally { w.cleanup(); }
+});
+
+test('WH-757 (M11): prepull-<SHA>.json and .verified stay behind (mode 0600) for offline setup, replacing any earlier prepull-* files', () => {
+  const w = world();
+  try {
+    SIGNED(w.tree);
+    const oldSha = '0'.repeat(40);
+    writeFileSync(join(w.state, `config/prepull-${oldSha}.json`), 'stale');
+    writeFileSync(join(w.state, `config/prepull-${oldSha}.verified`), 'stale');
+    const json = manifest();
+    const r = w.run({ FAKE_COSIGN: 'ok', FAKE_JSON: json });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(r.leftovers.sort(), [`prepull-${SHA}.json`, `prepull-${SHA}.verified`]);
+    const savedJsonPath = join(w.state, `config/prepull-${SHA}.json`);
+    const savedVerifiedPath = join(w.state, `config/prepull-${SHA}.verified`);
+    assert.equal(readFileSync(savedJsonPath, 'utf8'), json);
+    assert.deepEqual(
+      readFileSync(savedVerifiedPath, 'utf8').trim().split('\n'),
+      [`${REGISTRY}/db@${digest('a')}`, `${REGISTRY}/functions@${digest('b')}`],
+    );
+    assert.equal(statSync(savedJsonPath).mode & 0o777, 0o600);
+    assert.equal(statSync(savedVerifiedPath).mode & 0o777, 0o600);
   } finally { w.cleanup(); }
 });
