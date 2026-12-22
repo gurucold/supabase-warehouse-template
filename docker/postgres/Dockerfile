@@ -2,15 +2,15 @@
 # the image ships gosu 1.19 built with an old Go toolchain, and Trivy reports fixable Go standard-library CVEs in
 # that binary. The shim below does the same job with util-linux's setpriv, so no Go build is needed.
 FROM postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
-# Debian published security fixes for Kerberos (krb5), zlib, OpenSSL, zstd and glibc (2.41-12+deb13u6,
-# CVE-2026-136270) after the 18.7 base image was built, and Trivy reports them as HIGH/CRITICAL rows with a fix, which
-# the image scan gate (docker/image-exceptions.json) does not allow. Upgrade only these named packages, as
-# docker/nginx/Dockerfile does with `apk upgrade`. The glibc 2.41-12+deb13u5 and 2.41-12+deb13u6 changelogs were
-# inspected and contain only security/bug fixes with zero localedata, LC_COLLATE or Unicode changes (pg_collation.collversion
+# Debian published security fixes for Kerberos (krb5), zlib, OpenSSL, zstd, shadow (login.defs and passwd,
+# 1:4.17.5-0+deb13u1, CVE-2026-150246) and glibc (2.41-12+deb13u6, CVE-2026-136270) after the 18.7 base image was built,
+# and Trivy reports them as HIGH/CRITICAL rows with a fix, which the image scan gate (docker/image-exceptions.json)
+# does not allow. Upgrade only these named packages, as docker/nginx/Dockerfile does with `apk upgrade`. The glibc
+# 2.41-12+deb13u5 and 2.41-12+deb13u6 changelogs were inspected and contain only security/bug fixes with zero localedata, LC_COLLATE or Unicode changes (pg_collation.collversion
 # stays 2.41); the collation guard below pins that verified version and fails the build if a future bump moves it.
 # Remove a name when the base image carries the fix.
 RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --only-upgrade libgssapi-krb5-2 libkrb5-3 libk5crypto3 libkrb5support0 zlib1g libssl3t64 openssl openssl-provider-legacy libzstd1 zstd libc-bin libc-l10n libc6 locales \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --only-upgrade libgssapi-krb5-2 libkrb5-3 libk5crypto3 libkrb5support0 zlib1g libssl3t64 openssl openssl-provider-legacy libzstd1 zstd login.defs passwd libc-bin libc-l10n libc6 locales \
     && rm -rf /var/lib/apt/lists/*
 # Delete the base image's binary in a layer of its own first: an image scanner (Trivy) reads each layer, and a file that is
 # only overwritten would still be reported as the Go binary it was.
