@@ -2571,10 +2571,14 @@ export async function pingExternalHeartbeat(ctx) {
 // only from what the checker already knows, never blocks the run past a short timeout and never raises an alert at the store.
 const readJson = (ctx, path) => { try { return JSON.parse(ctx.readText(join(ctx.state, path)) ?? 'null'); } catch { return null; } };
 // 'upgrade', 'backup' or 'operator_command' while a command that stops services on purpose runs (its markers: the operator lock, config/upgrade-in-progress,
-// and the maintenance owner tag a live backup.sh writes); null otherwise or when the lock is stuck.
+// and the maintenance owner tag a live backup.sh writes); null otherwise, when the lock is stuck, or when a copy to the USB drive holds it (it stops none).
 export function plannedStop(ctx, { stuck = false, passHolds = false } = {}) {
   if (stuck) return null;
-  if (lockIsHeld(ctx)) return upgradeRecordExists(ctx.state) ? 'upgrade' : passHolds || dailyPassRunning(ctx.data, ctx.now()) ? 'backup' : 'operator_command';
+  if (lockIsHeld(ctx)) {
+    if (upgradeRecordExists(ctx.state)) return 'upgrade';
+    if (runningUsbCopy(ctx)) return null;
+    return passHolds || dailyPassRunning(ctx.data, ctx.now()) ? 'backup' : 'operator_command';
+  }
   if (maintenanceMarked(ctx.state) && !upgradeRecordExists(ctx.state) && backupProcess(ctx, readBackupOwner(ctx.state)) === 'running') return 'backup';
   return null;
 }
@@ -2641,20 +2645,23 @@ export async function runOnce(deps, { checks = CHECKS, heal = selfHeal, reopen =
   let stuck = false;
   let passHolds = false;
   let usbHolds = false;
+  let heldSince = null;
   if (lockIsHeld(ctx)) {
     // Backup, restore, setup and stop stop services on purpose: judge nothing while one runs, unless it hangs. The daily pass
     // is such a command that runs for hours by design: the checks that do not need the stopped services go on, and the lock
     // is called stuck only after the pass's own limit (jobStaleMs, 4 h, the daily unit's TimeoutStartSec) instead of 2 hours. So is a copy
-    // to the USB drive, counted from its own start: it follows the pass, and no run may have seen the lock free between the two.
+    // to the USB drive. It says itself since when it has the lock, so nothing is remembered for it: neither the pass before it nor a command
+    // that follows it is counted together with it when no run saw the lock free between the two.
     // Any other command: after 2 hours, an upgrade after upgradeStuckMs (2 hours at least). Either way a lock cannot stay unnoticed for longer than a day.
-    if (data.busySince === null || data.busySince > now) data.busySince = now;
     const usbCopy = runningUsbCopy(ctx);
     usbHolds = usbCopy !== null;
-    if (usbHolds) data.busySince = Math.max(data.busySince, Math.min(usbCopy.startedAt, now));
+    if (usbHolds) data.busySince = null;
+    else if (data.busySince === null || data.busySince > now) data.busySince = now;
+    heldSince = usbHolds ? Math.min(usbCopy.startedAt, now) : data.busySince;
     passHolds = !usbHolds && dailyPassRunning(data, now);
     // An upgrade holds the lock for a backup, the proof that it restores and the migrations: its limit follows how long those took last time.
     const limit = usbHolds ? LIMITS.usbCopyMs : passHolds ? LIMITS.jobStaleMs : upgradeRecordExists(deps.state) ? upgradeStuckMs(deps.state) : LIMITS.busyGiveUpMs;
-    if (now - data.busySince >= limit) { stuck = true; passHolds = false; usbHolds = false; }
+    if (now - heldSince >= limit) { stuck = true; passHolds = false; usbHolds = false; }
     else if (!passHolds && !usbHolds) {
       saveState(deps.state, data, deps.fsApi, { claim: keepEnded(ctx) });
       await pingExternalHeartbeat(ctx);   // the checker is alive; it is the operator command that is busy
@@ -2684,7 +2691,7 @@ export async function runOnce(deps, { checks = CHECKS, heal = selfHeal, reopen =
     results.push(...followed.results);
     for (const name of followed.ran) ran.add(name);
   }
-  const heldHours = stuck ? Math.floor((now - data.busySince) / HOUR) : 0;
+  const heldHours = stuck ? Math.floor((now - heldSince) / HOUR) : 0;
   results.push(result('operator_lock', 'operator_lock_stuck', !stuck, `An operator command has held the lock for ${heldHours} h or more`, 'Look for a hung setup, backup or restore, or an upgrade.sh waiting at a terminal for Enter after the operator actions (it stops by itself after 30 minutes of no answer): node scripts/watch.mjs status'));
   ran.add('operator_lock');
   // Immediate, and listed among NEVER_MUTED: the backup goes on, but a long pass now holds the 5-minute checks off, and an
@@ -2704,7 +2711,7 @@ export async function runOnce(deps, { checks = CHECKS, heal = selfHeal, reopen =
   saveState(deps.state, data, deps.fsApi, { claim: keepEnded(ctx) });
   ctx.alertLog().ensure();   // the record exists after the first run, whether or not a channel is set
   await pingExternalHeartbeat(ctx);
-  await sendSupportReport(ctx, { planned: plannedStop(ctx, { stuck, passHolds: partial }) });
+  await sendSupportReport(ctx, { planned: plannedStop(ctx, { stuck, passHolds }) });
   // The old unit's pass, as it always ran (the old unit allows it 4 hours): after the checks, the alert and the ping, so none
   // of them waits for it and a crash of the pass loses nothing already saved.
   if (legacy && !stuck && !partial) {

@@ -505,7 +505,7 @@ bash setup.sh --operator ... --support-link-file off                            
 | Field | Meaning |
 |---|---|
 | `state` | `ok`, `attention`, `planned_stop` or `switched_off`; `note` says "switched off by the store" for the last one |
-| `plannedStop` | `backup`, `upgrade` or `operator_command` while a command that stops services on purpose runs, else null |
+| `plannedStop` | `backup`, `upgrade` or `operator_command` while a command that stops services on purpose runs, else null (a copy to the USB drive stops none) |
 | `instanceId`, `facility` | the server identity number and the facility's display name |
 | `release`, `schemaHead` | the server release and database version |
 | `reportedAt`, `hostRestartedSinceLastReport` | the time of the report; whether the machine restarted since the last good send |
