@@ -551,8 +551,9 @@ These are the rules the app's forms already apply; the server did not.
 #### Other changes of migration 46
 
 - `delete_grn_safe` removes the cart lines of the receipt's lots, as before, and
-  now records them in the order history: one `order_revisions` entry with the
-  action `grn_deleted` per order, the removed lines at quantity 0.
+  now records them: one `order_revisions` entry with the action `grn_deleted`
+  per order, the removed lines at quantity 0. The order history in the app
+  (`get_order_change_log`) does not show this entry.
 - `delete_dispatch_with_order_cleanup` asks `is_admin_or_supervisor_strict()` in
   its body. It used the helper that also admits staff and, failing that, let
   through anyone assigned to the dispatch's customer; only the guard in front

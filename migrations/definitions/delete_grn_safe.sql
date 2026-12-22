@@ -145,6 +145,7 @@ BEGIN
           INTO v_removed_order_lines
           FROM (
               SELECT oi.order_id, jsonb_agg(jsonb_build_object(
+                         'grn_item_id', oi.grn_items_id,
                          'item_id', oi.grn_items_item_id,
                          'item_name', oi.grn_items_item_name,
                          'quantity', 0,

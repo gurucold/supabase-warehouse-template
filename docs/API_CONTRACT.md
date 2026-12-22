@@ -2240,6 +2240,16 @@ WH-580 (migration 272 `grn_prefixes_stock_quantity`): each entry also carries `s
 `G 14` gives `G`, `dv01` joins `DV`, `GRN/26-27/0001` gives `GRN/`. A number that starts with a digit has no such run: its prefix is its first character (`0001` gives `0`,
 `26-27/0001` gives `2`, as before 133), so no GRN with stock is left without a button. A prefix is a real leading part of the number, so the app's search for it (the anchored, case-insensitive pattern `<prefix>%<digits>%`, not a "contains" search) finds the GRNs. An older app that shows the prefix as given keeps working.
 
+### Order history by lot (migration 291 `order_history_knows_lot`, WH-729)
+
+`get_order_change_log`: same arguments and shape. Only the entries of the asked orders are read. Each `cart_items` line of a new `order_revisions` entry carries `grn_item_id`, the lot, and a line's quantity is followed per lot: two lots of one GRN with the same item and mark no longer give entries nobody made.
+
+- `grn_details` (received quantity, rack, weight, packaging) comes from the entry's own lot, and only while its GRN belongs to the order's customer; otherwise 0 and empty.
+- An entry written before migration 291 names no lot. A quantity change is left out when it is not certain which lot it was about, and so is the first change after it (after the upgrade: the first change of each look-alike lot already in an order). `total_count` and the paging follow. The stored entry is not changed.
+- An old `dispatch_deleted` entry without a lot is always shown. When several lots fit it, or a GRN of another customer with the same number, `grn_details` holds only what the entry itself says: received quantity and weight 0, rack and packaging empty.
+- The entry of a deleted GRN (`grn_deleted`) is recorded and not shown.
+- Entries of the same moment have a fixed order, so pages do not overlap.
+
 ### `get_items_without_rate(p_customer_id uuid, p_item_ids uuid[], p_on date DEFAULT today (India day), p_weights integer[] DEFAULT NULL, p_pricing_mode text DEFAULT 'monthly', p_grn_id uuid DEFAULT NULL)` (migration 133)
 
 For the GRN Review step: which of the items being entered have no rate yet. Administrators, supervisors and staff; a customer is refused (`Staff access required`, SQLSTATE `42501`).
