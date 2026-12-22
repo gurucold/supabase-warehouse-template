@@ -70,13 +70,15 @@ recorded separately before anyone is told the screen works.
   temperature (`temperature_at`) is older than the sensor's staleness threshold.
 - **Alerts (Slack).** The 5-minute checker (`scripts/watch.mjs`) posts to the sensor alert channel (the facility's channel when no sensor
   webhook is stored): `sensor_range:<sensor>` when a sensor with limits stays outside them for **15 minutes** (it names the sensor, its
-  location, the reading, the limit and the time; one recovery post when it has been back inside for 15 minutes), and
+  location, the reading, the limit and the time; one recovery post when it has been back inside for 15 minutes; an excursion that was over
+  before a check could run is posted once afterwards), and
   `sensor_silent:<sensor>` when a sensor that has reported before sends no reading for **30 minutes** while its hub is online (one
   recovery post when it reports again). A sensor with no limits gets only the silence alert. A hub that is down keeps the existing
   `sensors_stale` alert, not one per sensor; a sensor that was taken away is set inactive in the app so it stops alerting. Both times
   are facility settings in `config/compose.env`: `WAREHOUSE_SENSOR_OUT_OF_RANGE_MINUTES` (default 15) and
   `WAREHOUSE_SENSOR_SILENT_MINUTES` (default 30), whole minutes from 1 to 1440. Only temperature limits exist today, so there is no
-  humidity alert; SMS or call alerts wait for the alert-channel work. The alerts are not tested against a real sensor yet.
+  humidity alert; SMS or call alerts wait for the alert-channel work. The checks also run during the nightly backup: MONITORING.md,
+  "What it checks". The alerts are not tested against a real sensor yet.
 - **Hub offline.** After three failed polls of a hub (about 10 minutes with the
   5-minute poll) the bridge sends heartbeats
   with `online=false` for it and keeps reconnecting with backoff; the app shows
