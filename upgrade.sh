@@ -237,6 +237,8 @@ finish() {
   trap - EXIT
   rm -f -- "$BACKUP_OUT" "$DB_ERR"
   [[ -z "$SIGNERS_TMP" ]] || rm -rf -- "$SIGNERS_TMP"
+  # The opened offline bundle (about as large as the file) goes on every way out: setup has used it, and a rerun opens the file again.
+  [[ -z "$BUNDLE_DIR" ]] || rm -rf -- "$BUNDLE_DIR"
   if [[ "$LOGGING" == yes ]]; then
     local result=ok
     ((code == 0)) || result="failed at: $STEP (exit $code)"
@@ -484,6 +486,14 @@ main() {
   FROM_LABEL="$(git describe --tags --exact-match --match 'v[0-9]*' HEAD 2>/dev/null || git rev-parse --short HEAD)"
   FROM_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null || true)"
   [[ -n "$BUNDLE_FILE" ]] || git remote get-url origin >/dev/null 2>&1 || refuse "this checkout has no remote named origin. Add it: git remote add origin https://github.com/gurucold/supabase-warehouse-template.git"
+
+  # An opened bundle that an earlier upgrade left beside the state (a release before WH-739 left each one; a run that was killed leaves its own)
+  # goes first: the bundle opened next needs the room.
+  if compgen -G "$(dirname "$STATE")/.warehouse-bundle.*" >/dev/null; then
+    local -a CLEAN=(clean "$(dirname "$STATE")")
+    [[ "$DRY" == no ]] || CLEAN+=(--dry-run)
+    bash "$ROOT/scripts/offline-bundle.sh" "${CLEAN[@]}" || warn 'could not look for the opened bundles of earlier upgrades (message above).'
+  fi
 
   if [[ -n "$BUNDLE_FILE" ]]; then
     # WH-146: the bundle is checked against the keys THIS checkout trusts (.github/allowed_signers at HEAD, never the bundle's own copy), then

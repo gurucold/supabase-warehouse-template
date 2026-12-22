@@ -23,6 +23,9 @@ umask 077
 #                longer than WAREHOUSE_IMAGE_PULL_TIMEOUT seconds (default 1200, 20 minutes), a host that is not x86-64 (the only platform the
 #                images are built for), and a checkout that is not at a tag (main, a branch, a development copy) build here as
 #                always, with one line that says why. Nothing is fetched when no image needs building.
+#                With WAREHOUSE_OFFLINE_BUNDLE (an opened offline bundle, scripts/offline-bundle.sh; setup.sh and upgrade.sh set it) the list
+#                and the images come from the bundle, and nothing is fetched and nothing is built: an image the bundle does not supply ends
+#                the command. The online signature check is left out for an image that the bundle's own signature vouches for (covers).
 #   --replace-optional
 #                build nothing: replace the running optional services
 #                (printing, sensors, pooler) whose image or configuration
@@ -202,25 +205,45 @@ declare -A release_ref=() release_why=()
 release_tag_used=''
 release_commit=''
 release_file=''
-trap '[[ -z "$release_file" ]] || rm -f -- "$release_file"' EXIT
+bundle_signers=''
+trap '[[ -z "$release_file" ]] || rm -f -- "$release_file"; [[ -z "$bundle_signers" ]] || rm -f -- "$bundle_signers"' EXIT
+# What happens to an image the release cannot supply: it is built here, except with an offline bundle, where nothing is built.
+otherwise='the images are built here' instead='it is built here' instead_unsigned='it is built here (an unsigned local build)'
+if [[ -n "${WAREHOUSE_OFFLINE_BUNDLE:-}" ]]; then otherwise='none of them can be used' instead='with an offline bundle nothing is downloaded or built'; instead_unsigned="$instead"; fi
+# Does the signature of the offline bundle vouch for this image (scripts/offline-bundle.sh covers)? The keys are those that this facility trusted
+# before the bundle came: during an upgrade those of the commit it started from (config/upgrade-in-progress), since the checkout is the
+# bundle's own by now and a release cannot name its own signers; at an installation those of this checkout, as `open` uses them.
+bundle_covers() {
+  local from=''
+  if [[ -z "$bundle_signers" ]]; then
+    bundle_signers="$(mktemp)" || return 1
+    if [[ -f "$state/config/upgrade-in-progress" && ! -L "$state/config/upgrade-in-progress" ]]; then
+      from="$(sed -n 's/^from_sha=//p' "$state/config/upgrade-in-progress" | head -n 1)"
+      [[ "$from" =~ ^[0-9a-f]{40}$ ]] && git -C "$ROOT" show "$from:.github/allowed_signers" > "$bundle_signers" 2>/dev/null || : > "$bundle_signers"
+    else
+      cat -- "$ROOT/.github/allowed_signers" > "$bundle_signers" 2>/dev/null || : > "$bundle_signers"
+    fi
+  fi
+  bash "$ROOT/scripts/offline-bundle.sh" covers "$WAREHOUSE_OFFLINE_BUNDLE" "$1" --signers "$bundle_signers"
+}
 select_release_images() {
   local tag commit url file selection kind service fingerprint value why arch
   local -a items=()
-  tag="$(release_tag)" || { echo 'Not pulling release images: this checkout is not at a release tag, so the images are built here.'; return 0; }
+  tag="$(release_tag)" || { echo 'Not pulling release images: this checkout is not at a release tag, so '"$otherwise."; return 0; }
   # The release images are x86-64 only (docs/OPERATOR_INSTALL.md, requirements): on another architecture a pull could succeed and the
   # container then fail to start, where a build here would have worked.
   arch="$(uname -m 2>/dev/null || true)"
-  [[ "$arch" == x86_64 ]] || { echo "Not pulling the images of release $tag: they are built for x86-64 and this host is ${arch:-of an unknown architecture}, so the images are built here."; return 0; }
-  commit="$(git -C "$ROOT" rev-parse HEAD)" || { echo "Not pulling the images of release $tag: this checkout's commit cannot be read, so the images are built here."; return 0; }
+  [[ "$arch" == x86_64 ]] || { echo "Not pulling the images of release $tag: they are built for x86-64 and this host is ${arch:-of an unknown architecture}, so $otherwise."; return 0; }
+  commit="$(git -C "$ROOT" rev-parse HEAD)" || { echo "Not pulling the images of release $tag: this checkout's commit cannot be read, so $otherwise."; return 0; }
   url="https://github.com/gurucold/supabase-warehouse-template/releases/download/${tag//+/%2B}/release-images.json"
-  file="$(mktemp "$state/config/.release-images.XXXXXX" 2>/dev/null)" || { echo "Not pulling the images of release $tag: a temporary file cannot be made in $state/config, so the images are built here."; return 0; }
+  file="$(mktemp "$state/config/.release-images.XXXXXX" 2>/dev/null)" || { echo "Not pulling the images of release $tag: a temporary file cannot be made in $state/config, so $otherwise."; return 0; }
   release_file="$file"
   if [[ -n "${WAREHOUSE_OFFLINE_BUNDLE:-}" ]]; then
     # An offline bundle (scripts/offline-bundle.sh, WH-146) supplies release-images.json; its images were loaded onto this host by digest
     # beforehand, and pull_release_image finds them there. Nothing is fetched.
     if ! cp -- "$WAREHOUSE_OFFLINE_BUNDLE/release-images.json" "$file"; then
       rm -f -- "$file"
-      echo "Not using the offline bundle's images of release $tag: $WAREHOUSE_OFFLINE_BUNDLE/release-images.json cannot be read, so the images are built here."
+      echo "Not using the offline bundle's images of release $tag: $WAREHOUSE_OFFLINE_BUNDLE/release-images.json cannot be read, so $otherwise."
       return 0
     fi
   elif ! command -v curl >/dev/null; then
@@ -237,7 +260,7 @@ select_release_images() {
   done <<< "$plan"
   if ! selection="$(node "$ROOT/scripts/image-recipes.mjs" release-select "$file" "$tag" "$commit" "${items[@]}" 2>&1)"; then
     rm -f -- "$file"
-    echo "Not pulling the images of release $tag: $selection; the images are built here."
+    echo "Not pulling the images of release $tag: $selection; $otherwise."
     return 0
   fi
   rm -f -- "$file"
@@ -258,23 +281,33 @@ pull_release_image() {
   # A release whose tree carries docker/images-signed has signed images (scripts/verify-image-signature.sh): one whose signature does not
   # check, or that cannot be checked here (no cosign), is not pulled, and the image is built on this host, which is unsigned. An older
   # release (no marker) is not checked, as before.
+  # With an offline bundle its own signature stands in for the online check, and only for an image that it covers; any other image goes through
+  # the online check like every image of a release, and without internet it is then not used. --unsigned changes nothing there: it is for a list
+  # that came from the release page over https, and a bundle that nobody checked came from anywhere.
   local sig_rc=0
-  bash "$ROOT/scripts/verify-image-signature.sh" "$ref" || sig_rc=$?
+  if [[ -n "${WAREHOUSE_OFFLINE_BUNDLE:-}" ]] && bundle_covers "$ref"; then
+    echo "Image signature of $ref: covered by the signature of the offline bundle (made with a release key that this facility lists)."
+  else
+    bash "$ROOT/scripts/verify-image-signature.sh" "$ref" || sig_rc=$?
+  fi
   case "$sig_rc" in
     0|10) ;;
     11)
-      if [[ "${WAREHOUSE_UNSIGNED:-}" == yes ]]; then echo "Warning: the signature of the $service image of release $release_tag_used ($ref) is NOT checked: cosign is not installed and unsigned images were accepted (--unsigned)." >&2
-      else echo "Warning: the $service image of release $release_tag_used ($ref) is not used because its signature cannot be checked without cosign (bash scripts/install-cosign.sh); it is built here (an unsigned local build)." >&2; return 1; fi ;;
-    *) echo "Warning: the $service image of release $release_tag_used ($ref) is not used because its signature did not check; it is built here (an unsigned local build)." >&2; return 1 ;;
+      if [[ "${WAREHOUSE_UNSIGNED:-}" == yes && -z "${WAREHOUSE_OFFLINE_BUNDLE:-}" ]]; then echo "Warning: the signature of the $service image of release $release_tag_used ($ref) is NOT checked: cosign is not installed and unsigned images were accepted (--unsigned)." >&2
+      else echo "Warning: the $service image of release $release_tag_used ($ref) is not used because its signature cannot be checked without cosign (bash scripts/install-cosign.sh); $instead_unsigned." >&2; return 1; fi ;;
+    *) echo "Warning: the $service image of release $release_tag_used ($ref) is not used because its signature did not check; $instead_unsigned." >&2; return 1 ;;
   esac
   # A pull that stalls would hold setup inside the downtime window of an upgrade; after the limit the image is built here instead.
   # An image of this digest that is already on the host (the upgrade preflight pulled it before the API was closed, scripts/upgrade-prepull.sh)
   # is not fetched again: the digest and revision checks below are made on it all the same, and the downtime needs no registry.
   if docker image inspect --format '{{.Id}}' "$ref" >/dev/null 2>&1; then echo "The $service image of release $release_tag_used is already on this host ($ref)."; already_here=$((already_here + 1))
+  elif [[ -n "${WAREHOUSE_OFFLINE_BUNDLE:-}" ]]; then
+    echo "Warning: the $service image of release $release_tag_used ($ref) is not on this host, although the offline bundle was loaded; $instead." >&2
+    return 1
   elif command -v timeout >/dev/null; then out="$(timeout -k 10 "$limit" docker pull --quiet "$ref" 2>&1)" || rc=$?
   else out="$(docker pull --quiet "$ref" 2>&1)" || rc=$?; fi
   if ((rc != 0)); then
-    if ((rc == 124 || rc == 137)); then echo "Warning: pulling the $service image of release $release_tag_used ($ref) took longer than $limit seconds and was stopped; it is built here." >&2
+    if ((rc == 124 || rc == 137)); then echo "Warning: pulling the $service image of release $release_tag_used ($ref) took longer than $limit seconds and was stopped; $instead." >&2
     else echo "Warning: could not pull the $service image of release $release_tag_used ($ref): ${out##*$'\n'}" >&2; fi
     return 1
   fi
@@ -323,10 +356,20 @@ for service in "${order[@]}"; do
   elif [[ -n "${release_why[$service]:-}" ]]; then
     reason="$reason; not taken from release $release_tag_used: ${release_why[$service]}"
   fi
-  echo "Building the $service image: $reason."
+  if [[ -n "${WAREHOUSE_OFFLINE_BUNDLE:-}" ]]; then echo "The offline bundle does not supply the $service image: $reason." >&2
+  else echo "Building the $service image: $reason."; fi
   services+=("$service")
   built+=("$service=$fingerprint=$image")
 done
+if ((${#services[@]})) && [[ -n "${WAREHOUSE_OFFLINE_BUNDLE:-}" ]]; then
+  cat >&2 <<MSG
+Refusing: the offline bundle does not supply these images: ${services[*]} (the reasons are above). With a bundle nothing is
+downloaded and nothing is built on this host. No service was started or stopped by this step, and nothing of this run was
+recorded as built. Use the bundle of this release as it was downloaded, on a checkout without changed files, and run the same
+command again.
+MSG
+  exit 1
+fi
 if ((${#services[@]})) && ! compose --profile '*' build "${build_args[@]}" "${services[@]}"; then
   cat >&2 <<'MSG'
 Image build failed. No service was started or stopped by this step, and nothing

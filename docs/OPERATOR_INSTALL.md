@@ -1307,6 +1307,9 @@ Changing the address or header later: rerun setup with the new values.
 
 ## Local-only facility: no domain, no internet
 
+**Not tried yet on a machine without internet.** The installation, the nightly proof of a backup, the restore and the upgrade from the offline bundle were built and read, but not yet run
+on such a machine. Do not set up a working facility this way until this note is gone.
+
 A cold storage that works only on its own Wi-Fi. The server, the phones and the backups need no internet, and a stranger on the Wi-Fi cannot
 change records. Product's spec: WH-146. **Needs the signed warehouse network (WH-133, the `lan-signer` service)**: `setup.sh --ingress local-only`
 refuses on a release without it.
@@ -1322,21 +1325,32 @@ were paired with; if it changes, a new pairing code carries the new one); a **ti
 ([USB backup](#backup-and-restore)); Docker 29 or newer (its containerd image store keeps the image digests across `docker save` and `docker load`).
 Android phones only: the app comes as the neutral APK.
 
-**Install from the offline bundle.** On a machine with internet, download the release's bundle `warehouse-bundle-vX.Y.Z.tar` and carry it on a USB drive.
-(A maintainer makes it with `bash scripts/offline-bundle.sh make --tag vX.Y.Z --release-images release-images.json --signing-key <release key> --out warehouse-bundle-vX.Y.Z.tar [--apk neutral.apk]`;
-it holds every image by digest, the tagged source as a git bundle, the neutral APK, `SHA256SUMS` and a signature of that list made with the release key.)
+**Install from the offline bundle.** The bundle is made on demand, not with every release: ask the maintainers for the bundle of the release you need.
+On a machine with internet, download the file `warehouse-bundle-vX.Y.Z.tar` they give you and carry it on a USB drive.
+(The maintainer who holds the release key makes it, by hand and never in the release workflow, because that key is not given to GitHub: `bash scripts/offline-bundle.sh make --tag vX.Y.Z --release-images release-images.json --signing-key <release key> --out warehouse-bundle-vX.Y.Z.tar [--apk neutral.apk]`;
+it holds every image by digest, the official postgres image in which a backup is proved among them, the tagged source as a git bundle, the neutral APK, `SHA256SUMS` and a signature of that list made with the release key.)
 
 1. Check the signature **before** you trust the file, with the key fingerprint published in the README (Security): `tar -xf warehouse-bundle-vX.Y.Z.tar SHA256SUMS SHA256SUMS.sig`, then
    `ssh-keygen -Y verify -f <a file with: release namespaces="warehouse-offline-bundle" <the public key line>> -I release -n warehouse-offline-bundle -s SHA256SUMS.sig < SHA256SUMS`.
-2. Unpack the source: `tar -xf warehouse-bundle-vX.Y.Z.tar source.bundle && git clone --branch vX.Y.Z source.bundle warehouse && cd warehouse`.
-3. `bash setup.sh --operator --state-dir /srv/warehouse/<name> --admin-phone 91XXXXXXXXXX --admin-name NAME --company "NAME" --ingress local-only --from-bundle /path/warehouse-bundle-vX.Y.Z.tar`.
+   It must say `Good "warehouse-offline-bundle" signature for release` with the fingerprint of the README. Anything else: **stop**, do not use the file.
+2. Compare the program file with that signed list, **before** you unpack or run anything of it (step 1 checked only the list, and `setup.sh` comes out of this file, so it
+   cannot check itself): `tar -xf warehouse-bundle-vX.Y.Z.tar source.bundle`, then `grep ' source.bundle$' SHA256SUMS | sha256sum --check`.
+   It must say `source.bundle: OK`. If it says `source.bundle: FAILED`, or anything else: **stop**. The program is not the one that was signed. Clone nothing and run nothing;
+   delete the file, get it again from the maintainers, and start at step 1. If it fails again, tell the maintainers.
+3. Unpack the source you just compared: `git clone --branch vX.Y.Z source.bundle warehouse && cd warehouse`.
+4. `bash setup.sh --operator --state-dir /srv/warehouse/<name> --admin-phone 91XXXXXXXXXX --admin-name NAME --company "NAME" --ingress local-only --from-bundle /path/warehouse-bundle-vX.Y.Z.tar`.
    Setup opens the bundle (file names, every checksum, the signature against `.github/allowed_signers`), refuses a checkout that is not the bundle's commit, loads the images
-   with `docker load`, and goes on as an online setup does. The neutral app is copied to `<state>/public/app/`.
-4. `node scripts/doctor.mjs --local` checks the services and the warehouse network listener. It does not look for a public address, a tunnel, Slack or SMS.
+   with `docker load`, and goes on as an online setup does, but downloads nothing and builds nothing: the bundle's own signature, checked with a key that this checkout lists, takes
+   the place of the online [image signature check](#check-the-image-signatures), so `cosign` is not needed. An image that the signed bundle does not supply, or a checkout that lists
+   no key, stops setup with `Refusing: the offline bundle does not supply these images`. The neutral app is copied to `<state>/public/app/`.
+5. `node scripts/doctor.mjs --local` checks the services and the warehouse network listener. It does not look for a public address, a tunnel, Slack or SMS.
 
 **Upgrade with no internet.** `bash upgrade.sh --from-bundle /path/warehouse-bundle-vX.Y.Z.tar` (add `--dry-run` first). It checks the bundle against the keys of **this** checkout, not the
 bundle's own copy, takes the tag from the bundle's source, then does what an online upgrade does: the tag's signature check, a refusal to go backward, the maintenance window, a pre-upgrade backup
-that is proved to restore, the images from the bundle, setup of the new release. An older bundle than the installed release is refused.
+that is proved to restore, the images from the bundle, setup of the new release. An older bundle than the installed release is refused. **No part of it needs the internet:** the postgres image in
+which a backup is proved (`scripts/db-image.sh`) is in the bundle and stays on the host, for this proof and for the nightly one. Before the API is closed the preflight looks whether every image is there
+and vouched for, and refuses with "Nothing was changed" when one is not. The bundle is unpacked beside the state (`.warehouse-bundle.<number>`, about as large as the file) and removed when the command
+ends, whatever the end; a folder that an earlier upgrade left there is removed first.
 
 **Signing in: pairing codes.** There is no SMS. An administrator opens Users, the person, **Make sign-in code**; the first administrator gets a code from the host:
 `bash scripts/pairing-code.sh <10-digit mobile>` (a terminal QR; it needs `qrencode`, `sudo apt install qrencode`, and stops before making a code without it). Pairing is **by QR only**: no code is shown or typed. The QR is valid for 10 minutes, once, for that person only (a new one replaces the earlier one; the person needs a profile first, and a customer is added by an administrator in person). The phone scans the QR and sends the code in it over the Wi-Fi; the server proves
@@ -1860,7 +1874,8 @@ this backup either (the bridge's volume holds only readings not yet delivered).
 **`$WAREHOUSE_STATE_DIR/images` is not in a backup; the USB copy carries it beside the archives.** It holds the images this
 installation uses and built or pulled (`db`, `functions`, `storage`, `pdf-renderer`, and any optional one in use) as `docker save` tarballs,
 written by `scripts/build-images.sh` after every successful build or pull, with a copy of the build record. They are what lets a
-lost-host restore run without Debian, npm and Chrome for Testing answering (Docker Hub is still needed for the official postgres image that the restore check runs and for PostgREST, which are pulled, not built; they need about 2.5 GiB of disk;
+lost-host restore run without Debian, npm and Chrome for Testing answering (they need about 2.5 GiB of disk. Two images are pulled, not built, and are not in this folder: the official postgres image that the restore check runs, and PostgREST. A host
+with internet gets them from Docker Hub; a facility without internet gets them from the offline bundle of its release, which holds both: [Local-only facility](#local-only-facility-no-domain-no-internet);
 a save that would leave under 5 GiB free, or less than the size of the newest backup when that is larger, is skipped with a
 warning, and the tarball of that service is removed because the record then names a newer image than it holds; tarballs of
 services the record no longer names are removed too). The folder is **signed like a backup**: `SHA256SUMS` lists every file in it and
@@ -2388,8 +2403,10 @@ JSON, or the dashboard token file). If this facility's central sign-in reads its
 keys from a file, backups carry that file too
 (`central-jwks.json`); keep the key set the association sent
 you as well (step 7). The drive carries the old host's saved images beside the archive (`warehouse-backups/<state name>/images`,
-[Backup and restore](#backup-and-restore)), so **no Debian, npm or Chrome for Testing mirror has to answer** to rebuild the images of a lost host. **Docker Hub is still needed:** the restore
-check runs the official postgres image (`scripts/db-image.sh`) and Compose pulls PostgREST from it, and neither is in the saved images. If the drive has no such folder, bring a copy of the old host's `images` folder if you have one (step 3). Without
+[Backup and restore](#backup-and-restore)), so **no Debian, npm or Chrome for Testing mirror has to answer** to rebuild the images of a lost host. **Two images are not in the saved ones:** the official postgres
+image that the restore check runs (`scripts/db-image.sh`) and PostgREST. A host with internet gets them from Docker Hub. A facility without internet gets them from the offline bundle of the release you clone in step 1, which holds both:
+check and clone it as in [Local-only facility](#local-only-facility-no-domain-no-internet), steps 1 to 3, and before step 3 below run, in the checkout, `bash scripts/offline-bundle.sh open /path/warehouse-bundle-vX.Y.Z.tar "$HOME/bundle-open"`,
+`bash scripts/offline-bundle.sh load "$HOME/bundle-open"` and `export WAREHOUSE_OFFLINE_BUNDLE="$HOME/bundle-open"` (the images that the drive does not have then come from the bundle too); remove the folder after the restore. If the drive has no such folder, bring a copy of the old host's `images` folder if you have one (step 3). Without
 saved images, a checkout that is exactly at a release tag pulls the images the release published for its recipes (`restore-host` runs
 `build-images.sh --from-release` before the restore, which needs GitHub and `ghcr.io`) and builds the rest; any other checkout builds them all
 (the fallback below). **Do not run `setup.sh` before the restore**: on the new host it
@@ -2868,13 +2885,14 @@ A dropped connection, an HTTP 408, 429 or 5xx is retried after a short, growing 
 finished file. If the download still fails, `setup.sh` goes on with the warning `cosign could not be installed ..., so the release images will NOT be signature-checked`:
 the images are then built on this host (an unsigned local build), or used as they are if you passed `--unsigned`. To check them later, once the cause is fixed, run `bash scripts/install-cosign.sh "$WAREHOUSE_STATE_DIR"` from the checkout you ran `setup.sh` in, then `setup.sh` again with the same options; it checks every release image before using it. During an upgrade the install is the printed command (`git show vX.Y.Z:scripts/install-cosign.sh | bash -s -- "$WAREHOUSE_STATE_DIR"`): if it fails, run that same command again, not `upgrade.sh`. The refusal names what failed (for example `HTTP 404 from github.com`, a stalled connection, or a write error that points at the disk space or permissions of the state folder).
 
-- `Image signature of <image>: verified` is the normal answer.
+- `Image signature of <image>: verified` is the normal answer. `covered by the signature of the offline bundle` is the normal answer with `--from-bundle`: no `cosign` and no internet are needed.
 - `Refusing: cosign is not installed, so the signatures ... cannot be checked`: the **first** upgrade into the signed era, on a host whose setup has not installed cosign yet.
   Nothing was changed. Install it with the command the message prints (`git show vX.Y.Z:scripts/install-cosign.sh | bash -s -- "$WAREHOUSE_STATE_DIR"`) and run the
   upgrade again. Or, knowing the images are then not verified, skip the check. **Which form works depends on the `upgrade.sh` you run**, which is the installed one, not the release's: an
   installation on v0.7.0 or v0.8.0-rc.1 has an `upgrade.sh` from before the option and rejects `--unsigned` ("Unknown option"), so put the variable before the command:
   `WAREHOUSE_UNSIGNED=yes bash upgrade.sh vX.Y.Z`. From the first release that has the option, `bash upgrade.sh --unsigned vX.Y.Z` does the same (the refusal names the form
   that fits the `upgrade.sh` that is running). Both print a warning and add a line to `config/upgrades.log`.
+  With either, setup does not download `cosign` while the facility is closed; it prints the command to run once the upgrade has finished.
 - `NOT VERIFIED` (or `Refusing: the signature of the image ... did not check`): nothing was changed, and `--unsigned` does not override it. Do not use that image. Check the network (the check
   reaches Sigstore's public services), run the upgrade again, and if it still fails, stop and report it to the maintainers with the image name: it
   may be a release that was not published correctly or an image that was replaced. Building locally (a checkout that is not at the tag) is the fallback, and its images are unsigned.
@@ -2982,7 +3000,8 @@ start then replaces only the containers whose image changed. What to expect:
   the registry during the downtime. A download or a pull that fails, or an image of another digest or commit, refuses the upgrade with
   "Nothing was changed"; run the command again when the network answers. `--ref` and a host that is not x86-64 pull nothing, and
   `--dry-run` only downloads and checks the list. A release that published no `release-images.json` (the download answers 404) is not
-refused: the preflight says so in one warning and setup pulls or builds inside the downtime, as before. The pull runs under the same
+refused: the preflight says so in one warning and setup pulls or builds inside the downtime, as before. With `--from-bundle` nothing is downloaded:
+the images were loaded from the bundle, and the preflight checks that all are there and that the bundle's signature covers them. The pull runs under the same
 operator lock as the rest of the upgrade; if a later check refuses, or you stop, the pulled images stay on the host (they are not tagged
 and cost only disk; `docker image rm <ref>` removes one).
 - **At a release tag, an image that needs building is pulled when the release published it.** A checkout exactly at a tag
