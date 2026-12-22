@@ -230,6 +230,11 @@ CANCEL_FAILED` when CUPS could not be reached; `400 INVALID_REQUEST` for a missi
 written. Cancelled invoices of the range and numbers that do not exist do not count; an invoice that is in the range and is then
 skipped because it does not fit the form does. A request cannot change the limit.
 
+**The customer on the pre-printed invoice (migration 292, WH-733).** For a document made with the GST details (`doc_type` other than
+`invoice`) `get_invoice_range_for_print` answers `gstin` and `address` as they were saved with the document (`address` without the PIN code)
+and `city` null, because the saved address already names the city; both can be empty. For an `invoice` they are the customer's record of today.
+`mobile` is always today's.
+
 ### Removed in migration 123 (2026-10-21) and the public configuration
 
 `tests/rpc_callers_exist.sql` lists every function the app, the edge functions and fas-sync call and proves it exists after all
