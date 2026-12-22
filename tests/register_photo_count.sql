@@ -42,14 +42,19 @@ SELECT pg_temp.rp_assert(NOT has_function_privilege('service_role', 'public.regi
 
 -- Fictional fixtures (one customer, two GRNs: one active, one soft-deleted).
 INSERT INTO warehouse_security.auth_config(key, value) VALUES
-  ('sms_provider', 'msg91'), ('sms_enabled', 'true'), ('otp_hmac_secret', 'fictional-test-secret-0123456789abcdef')
+  ('jwt_secret', 'isolated-test-secret-not-for-any-deployment-70601'),
+  ('auth_mode', 'operator'),
+  ('demo_auth_enabled', 'false')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
+UPDATE public.sms_config SET provider = 'msg91', production_mode = true, msg91_auth_key = 'isolated-test-key',
+  msg91_template_id = '000000000000000000000001', msg91_pe_id = '0000000000000000001', msg91_sender_id = 'CITEST'
+WHERE id = (SELECT id FROM public.sms_config ORDER BY id DESC LIMIT 1);
 
-INSERT INTO public.user_profiles(id, auth_user_id, name, display_name, mobile, role, active) VALUES
-  ('70600000-0000-4000-8000-000000000001', '70600000-0000-4000-9000-000000000001', 'Demo Admin', 'Demo Admin', '9000070601', 'admin', true),
-  ('70600000-0000-4000-8000-000000000002', '70600000-0000-4000-9000-000000000002', 'Demo Supervisor', 'Demo Supervisor', '9000070602', 'supervisor', true),
-  ('70600000-0000-4000-8000-000000000003', '70600000-0000-4000-9000-000000000003', 'Demo Staff', 'Demo Staff', '9000070603', 'staff', true),
-  ('70600000-0000-4000-8000-000000000004', '70600000-0000-4000-9000-000000000004', 'Demo Customer', 'Demo Customer', '9000070604', 'customer', true);
+INSERT INTO public.user_profiles(id, auth_user_id, name, display_name, mobile, role, active, enrollment_status) VALUES
+  ('70600000-0000-4000-8000-000000000001', '70600000-0000-4000-9000-000000000001', 'Demo Admin', 'Demo Admin', '919000070601', 'admin', true, 'approved'),
+  ('70600000-0000-4000-8000-000000000002', '70600000-0000-4000-9000-000000000002', 'Demo Supervisor', 'Demo Supervisor', '919000070602', 'supervisor', true, 'approved'),
+  ('70600000-0000-4000-8000-000000000003', '70600000-0000-4000-9000-000000000003', 'Demo Staff', 'Demo Staff', '919000070603', 'staff', true, 'approved'),
+  ('70600000-0000-4000-8000-000000000004', '70600000-0000-4000-9000-000000000004', 'Demo Customer', 'Demo Customer', '919000070604', 'customer', true, 'approved');
 
 INSERT INTO public.customers(id, name, mobile) VALUES
   ('70600000-0000-4000-7000-000000000001', 'Sample Farms', '9000070610');
@@ -97,12 +102,13 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
 
 SET LOCAL ROLE authenticated;
 SELECT set_config('request.jwt.claims', :'staff_claims', true);
-SELECT public.register_photo_take() AS t1, public.register_photo_take() AS t2, public.register_photo_take() AS t3,
-       public.register_photo_check() AS after_hit \gset
+SELECT public.register_photo_take() AS t1, public.register_photo_take() AS t2, public.register_photo_take() AS t3 \gset
+-- Separate statement so STABLE register_photo_check() sees the committed statement snapshot from the takes above.
+SELECT public.register_photo_check() AS after_hit \gset
 SELECT pg_temp.rp_assert((:'t1'::jsonb#>>'{data,taken}')::boolean = true AND (:'t1'::jsonb#>>'{data,used}')::int = 1, 'staff take 1 succeeds');
 SELECT pg_temp.rp_assert((:'t2'::jsonb#>>'{data,taken}')::boolean = true AND (:'t2'::jsonb#>>'{data,used}')::int = 2, 'staff take 2 succeeds');
 SELECT pg_temp.rp_assert((:'t3'::jsonb#>>'{data,taken}')::boolean = false AND (:'t3'::jsonb#>>'{data,used}')::int = 2, 'staff take 3 refused at limit');
-SELECT pg_temp.rp_assert((:'after_hit'::jsonb#>>'{data,reached}')::boolean = true, 'check reports reached after limit');
+SELECT pg_temp.rp_assert((:'after_hit'::jsonb#>>'{data,reached}')::boolean = true AND (:'after_hit'::jsonb#>>'{data,used}')::int = 2, 'check reports reached and used=2 after limit');
 
 -- Second person (supervisor) still succeeds!
 SELECT set_config('request.jwt.claims', :'sup_claims', true);
