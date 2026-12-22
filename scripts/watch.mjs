@@ -331,8 +331,8 @@ export function withOldKeys(persisted) {
   return out;
 }
 export const DAILY_KEYS = ['lastDailyRun', 'dailyAttempt', 'dailyRunning', 'dailySkipped'];
-// `claim(other)` is called under the lock with the state as it is on disk (null when there is none), before ours replaces it: it may change
-// `data` in place, so of two runs at the same time only one takes what is to be posted (claimEnded).
+// `claim(other, ours)` is called under the lock with the state as it is on disk (null when there is none), before `ours` replaces it: it may change
+// `ours`, and `data` in place, so of two runs at the same time only one takes what is to be posted (keepEnded).
 export function saveState(state, data, api, { daily = false, readText = readFileOrNull, lock = {}, claim = null } = {}) {
   const { muteUntil, mutes, ...persisted } = data;
   withStateLock(state, () => {
@@ -344,7 +344,7 @@ export function saveState(state, data, api, { daily = false, readText = readFile
         for (const key of Object.keys(persisted)) if (DAILY_KEYS.includes(key) !== daily) persisted[key] = other[key];
       } catch { /* an unreadable file is replaced by ours */ }
     }
-    claim?.(other);
+    claim?.(other, persisted);
     writeFileAtomic(statePath(state), `${JSON.stringify(withOldKeys(persisted), null, 2)}\n`, api);
   }, lock);
 }
@@ -1502,9 +1502,12 @@ function endedToPost(ctx, now) {
 // saveState, under its lock); `change` gets `through` and this run's own holds.
 // A hold older than POSTING_MS is of a run that died (a post takes 10 seconds per channel at most): `through` stays, for the message may be out.
 const POSTING_MS = 10 * MIN;
-const keepEnded = (ctx, change = null) => other => {
+const keepEnded = (ctx, change = null) => (other, ours) => {
   const own = ctx.data.sensorsEnded;
-  if (!own) return;
+  if (!own) {   // this run never knew where to begin; the other run may have found it since
+    if (other?.sensorsEnded) ours.sensorsEnded = other.sensorsEnded;
+    return;
+  }
   const { through } = own;
   const theirs = {};
   if (other?.sensorsEnded) {
@@ -2634,7 +2637,7 @@ export async function runOnce(deps, { checks = CHECKS, heal = selfHeal, reopen =
     const limit = passHolds ? LIMITS.jobStaleMs : upgradeRecordExists(deps.state) ? upgradeStuckMs(deps.state) : LIMITS.busyGiveUpMs;
     if (now - data.busySince >= limit) { stuck = true; passHolds = false; }
     else if (!passHolds) {
-      saveState(deps.state, data, deps.fsApi);
+      saveState(deps.state, data, deps.fsApi, { claim: keepEnded(ctx) });
       await pingExternalHeartbeat(ctx);   // the checker is alive; it is the operator command that is busy
       await sendSupportReport(ctx, { planned: plannedStop(ctx) });
       return { skipped: 'operator lock is held', data };
