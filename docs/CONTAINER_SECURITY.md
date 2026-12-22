@@ -723,6 +723,10 @@ Since migration 307 one save of an invoice writes one entry for each document an
 for each step of the save). An edit stores its lines anew: a changed line is an `UPDATE` of `invoice_trl` whose `old_data` and `new_data` have
 the same `invoice_id` and `disp_trl_id` and different ids; a line that stayed as it was has no entry.
 
+Since migration 308 an entry `held_items` with the action `RATES_DROPPED` says that a held GRN was accepted without rates that staff had put
+into it: `old_data` has the item, its recorder (a profile id) and the rates, `new_data` the GRN, `user_id` the manager who accepted. The app never
+sends such rates, so somebody made that request by hand.
+
 **Who did it.** `user_id` is the sign-in id (`user_profiles.auth_user_id`), NULL for the server's own work. Entries of `facility_gst`,
 `facility_legal`, `accountant_export` and of `items` with the action `GST_TREATMENT` written before migration 305 hold the profile id
 (`user_profiles.id`) instead. This finds the name for both kinds (run it on the server; a deleted login shows as "Deleted User"):

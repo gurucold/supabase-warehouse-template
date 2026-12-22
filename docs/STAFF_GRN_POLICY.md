@@ -424,7 +424,9 @@ The owner decided that item pricing is for administrators and supervisors only
 - **Rates typed on the GRN sheet.** A staff call of `save_grn` or `update_grn`
   that carries `p_rates` (any value that is not NULL, `[]` included) is answered
   `{success: false, error_code: 'RATES_MANAGER_ONLY'}` before anything is written.
-  The same calls without `p_rates` work for staff as before.
+  The same calls without `p_rates` work for staff as before. The holding list is no way around it (migration 308, WH-751): rates in a held new
+  GRN of a person who was not an administrator or a supervisor from its recorded time to its hand-over are dropped when it is accepted, and
+  the history log says so.
 - **`get_grn_details`** answers `grn.rates` = `[]` to staff, as it does to customers;
   administrators, supervisors and the service role get the rates as before.
 - **What staff keep:** `get_grn_item_rates` (the rate each line of a GRN is

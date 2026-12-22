@@ -1716,7 +1716,7 @@ Items the server refused wait here for a supervisor or administrator; nothing in
   `kind` one of `newGrn`, `newDispatch`, `grnEdit`, `lotChange`, `photos`. `p_recorder` (an administrator only) is another person's auth id: their unsent
   items are moved (`source` moved). Answer `{success, held: [{request_key, id, state} | {request_key, id, state, idempotent: true} |
   {request_key, reason: "REQUEST_KEY_REUSED"}]}` in the order of `p_items`; a repeated key answers its first row. Whole-call refusals (nothing
-  written): `HELD_TOO_MANY_ITEMS`, `HELD_ITEM_INVALID`, `HELD_BODY_TOO_LARGE` (body and `what` over 65,536 bytes), `HELD_MOVE_ADMIN_ONLY`,
+  written): `HELD_TOO_MANY_ITEMS`, `HELD_ITEM_INVALID`, `HELD_BODY_TOO_LARGE` (`body`, `what`, `refusal` and the request key together over 65,536 bytes; migration 308), `HELD_MOVE_ADMIN_ONLY`,
   `HELD_RECORDER_UNKNOWN` (no such profile), `HELD_RECORDER_INVALID` (`p_recorder` is a profile without a warehouse role, such as a customer
   account, or a deleted profile; a deactivated staff, supervisor or administrator profile is allowed). An item follows only an item of the same recorder, and the
   row's customer is taken from the saved body (a GRN's `p_customer_id`, a dispatch's `customer_id`, else the customer of the record it
@@ -1751,7 +1751,10 @@ Items the server refused wait here for a supervisor or administrator; nothing in
 - `decide_held_item(p_id uuid, p_action text, p_decision_key text, p_reason text DEFAULT NULL, p_body jsonb DEFAULT NULL)`, administrators and
   supervisors: `accept` runs the kind's own save under the item's request key, as the recorder (creator, recorded time, request key owner),
   checked as the caller; the document notes `accepted_by`. `p_body` is an accept with changes. The save's own refusal is answered unchanged and
-  the item stays held. `reject` needs `p_reason` (trimmed, at most 500 characters). Success `{success, id, state, result, decided_by_name,
+  the item stays held. Rates (`args.p_rates`) of a new GRN that was recorded by a person who may not set them are not saved (WH-751,
+  migration 308; the role the server knows, at the recorded time and until the hand-over): the GRN is accepted without them, `get_held_item`
+  leaves them out of `body`, and the history log gets an entry `held_items` / `RATES_DROPPED`. Rates a manager recorded, or entered in an accept
+  with changes, are saved. `reject` needs `p_reason` (trimmed, at most 500 characters). Success `{success, id, state, result, decided_by_name,
   decided_at, now_acceptable[]}` with `result` `{grn_id, gr_no}` or `{dispatch_id, disp_no}`; a repeated `p_decision_key` answers the first with
   `idempotent: true`. Refusals: `HELD_NOT_FOUND`, `HELD_ALREADY_DECIDED` (+ `state`, `decided_by_name`, `decided_at`), `HELD_NO_DECISION`,
   `HELD_FOLLOWS_UNDECIDED` (accept only), `HELD_REASON_REQUIRED` (reject only), `HELD_ACTION_INVALID`.
