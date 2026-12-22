@@ -254,7 +254,10 @@ three-argument path does not range-check the submitted header `total`, `labour`
 and `tax_amount` any more (migration 120): they are the phone's estimates, the
 server discards them and stores its own figures, so an estimate is never a
 reason to refuse a save (an amount that does not fit its stored column is still
-refused). The discount keeps its range check. Every save validates line ownership,
+refused). The discount keeps its range check (a number from -99999999 to
+99999999), at the first save and at every edit (`Invalid invoice data`; WH-727,
+migration 289), and the table refuses a discount, total, tax or labour that is
+not a number (`invoice_amounts_are_numbers`). Every save validates line ownership,
 GRN/customer consistency and dispatch references and rolls the whole save back
 on a missing, duplicate or unrelated line. The mobile client computes the same
 numbers for display; the stored values are authoritative.

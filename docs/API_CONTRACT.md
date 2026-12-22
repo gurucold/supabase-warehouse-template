@@ -2020,7 +2020,10 @@ too. `update_grn`: a line without `id` while the GRN is invoiced is `GRN_INVOICE
   other reasons. Stored rows are never changed by these rules.
 - **Discount**: when the recalculated total is exactly 0 although the lines charge something (subtotal plus tax above 0) and the discount is
   above 0, `DISCOUNT_TOTAL_ZERO`. A discount above the amount keeps its own refusal (`Discount exceeds the invoice amount`, no `reason`).
-  The way to bill nothing is a charge of 0 with its reason.
+  The way to bill nothing is a charge of 0 with its reason. A discount that is not a number (`NaN`, infinity) or is outside -99999999 to
+  99999999 is `{success:false, error:'Invalid invoice data', validation_errors:[{valid:false, field:'discount', error}]}` (no `error_code`, no
+  `reason`) before anything is written, from `update_invoice` too (WH-727, migration 289; before, only the first save checked it). An empty
+  text sent to `update_invoice` stays "no discount".
 - **Looked-up rates**: a line of `p_invoice_items` may carry `looked_up` = `{charge, labour_rate, tax}` (the figures the form looked up when
   it opened) and `typed` = `true` (all three typed by hand) or a list of the names `charge`, `labour_rate`, `tax` typed by hand. Each
   figure not typed is compared (two decimals) with what the invoice form looks up now (`build_invoice_form_lines`: the GRN's own rate, else the item's);
