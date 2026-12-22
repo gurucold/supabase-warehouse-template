@@ -1,12 +1,12 @@
 import { restClient } from '../_shared/supabase-rest.ts'
 import { monitorPrintJobStatus } from '../_shared/print-status-monitor.ts'
 import { submitRawJob, jobOutcome, printFailureBody, configuredPrinterName } from '../_shared/print-transport.ts'
-import { readRequestId, startPrintJob, finishPrintJob, duplicateResponse } from '../_shared/print-request.ts'
+import { readRequestId, readPrintRange, startPrintJob, finishPrintJob, duplicateResponse } from '../_shared/print-request.ts'
 import { PRINT_READ_LIMIT, tooManyDocuments } from '../_shared/print-limit.ts'
 import { groupInvoiceLines, paginateInvoiceRows } from '../_shared/invoice-print-layout.ts'
 import type { InvoicePrintPage } from '../_shared/invoice-print-layout.ts'
 import { lineStorageAmount, cumulativeStorageAmount, resolveInvoiceFinYear, printedMonths } from '../_shared/invoice-print-amounts.ts'
-import { validatePrintAccess, createAuthErrorResponse } from '../_shared/auth-helpers.ts'
+import { validatePrintAccess, createAuthErrorResponse, errorName, requestId as gatewayRequestId } from '../_shared/auth-helpers.ts'
 import { sanitizeForPrinter, encodeLatin1 } from '../_shared/printer-text.ts'
 import { headerFit, keepEnd, madeWithGstDetails, preprintedFit, preprintedRefusal, preprintedState, preprintedTaxFields, PrintFitError, IGST_PLAIN_PAPER } from '../_shared/invoice-print-fit.ts'
 
@@ -528,20 +528,22 @@ Deno.serve(async (req) => {
     const userName = userProfile.name;
     const userId = userProfile.auth_user_id;
 
-    const { start_inv_no_str, end_inv_no_str, inv_fin_year, debug, request_id } = await req.json();
+    const { start_inv_no_str: start_asked, end_inv_no_str: end_asked, inv_fin_year, debug, request_id } = await req.json();
     // Optional: one uuid per user print action, reused for its retries; a repeat is answered without printing (print-request.ts).
     const requestIdRead = readRequestId(request_id);
     if (!requestIdRead.ok) return requestIdRead.response;
     const requestId = requestIdRead.requestId;
 
-    if (!start_inv_no_str || !end_inv_no_str) {
+    if (!start_asked || !end_asked) {
       throw new Error('Missing required parameters: start_inv_no_str and end_inv_no_str');
     }
+    // WH-754: nothing is read, logged or recorded from a start or end that is not a document number by its length and form.
+    const range = readPrintRange(start_asked, end_asked);
+    if (!range.ok) return range.response;
+    const start_inv_no_str = range.start;
+    const end_inv_no_str = range.end;
     // The financial year asked for, or India's current one (1 April to 31 March); used for the query and both answers.
     const finYear = resolveInvoiceFinYear(inv_fin_year, new Date());
-
-    console.log(`print-invoice-preprinted: User ${userName} (${userProfile.role}) printing Invoice range:`, start_inv_no_str, 'to', end_inv_no_str, 'FY:', finYear);
-    console.log('Debug mode:', debug || false);
 
     // Call get_invoice_range_for_print RPC
     const { data: printData, error: rpcError } = await supabase
@@ -553,7 +555,7 @@ Deno.serve(async (req) => {
       });
 
     if (rpcError || !printData) {
-      console.error('print-invoice-preprinted: RPC error:', rpcError);
+      console.error('print-invoice-preprinted: RPC error:', rpcError?.code);
       throw new Error(`Failed to fetch Invoice range: ${rpcError?.message || 'No data'}`);
     }
 
@@ -611,7 +613,8 @@ Deno.serve(async (req) => {
       return allSkipped(`No invoice in the range can be printed on the form: ${skipped.filter((item: any) => item.message).map((item: any) => item.message).join(' ')}`);
     }
 
-    console.log('print-invoice-preprinted: Retrieved', results.length, 'Invoices');
+    // Kind, role, number of papers and request number only: no name, and nothing as it came from outside (docs/CONTAINER_SECURITY.md, Logs).
+    console.log(`print-invoice-preprinted: kind=Invoice role=${userProfile.role} documents=${printed.length} request_id=${gatewayRequestId(req)}`);
 
     console.log('print-invoice-preprinted: Generated content, length:', printContent.length, 'bytes');
 
@@ -672,6 +675,7 @@ Deno.serve(async (req) => {
       printer_name: configuredPrinterName()
     };
     const started = await startPrintJob(supabase, jobMeta, requestId);
+    if (started.kind === 'refused') return started.response;
     if (started.kind === 'duplicate') {
       console.log('print-invoice-preprinted: repeated request_id, nothing printed');
       return duplicateResponse(started.row, { start: String(start_inv_no_str), end: String(end_inv_no_str) });
@@ -690,7 +694,7 @@ Deno.serve(async (req) => {
     const jobId = result.jobId;
     const jobUri = result.jobUri ?? '';
 
-    // Record the outcome on the queued row (or insert the row now when there is none: no request_id, or no column yet)
+    // Record the outcome on the queued row (or insert the row now when the database has no request_id column yet)
     const printJobRecord = { id: await finishPrintJob(supabase, started, jobMeta, outcome) };
 
     if (outcome.kind === 'unconfirmed') {
@@ -743,7 +747,7 @@ Deno.serve(async (req) => {
       }
     )
   } catch (error) {
-    console.error('print-invoice-preprinted ERROR:', error);
+    console.error(`print-invoice-preprinted ERROR: error=${errorName(error)} request_id=${gatewayRequestId(req)}`);
 
     // Handle auth errors and a refused request (400) with proper status codes
     if (error.status && (error.status === 400 || error.status === 401 || error.status === 403)) {

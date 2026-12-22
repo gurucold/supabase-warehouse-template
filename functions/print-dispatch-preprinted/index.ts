@@ -1,9 +1,9 @@
 import { restClient } from '../_shared/supabase-rest.ts'
 import { monitorPrintJobStatus } from '../_shared/print-status-monitor.ts'
 import { submitRawJob, jobOutcome, printFailureBody, configuredPrinterName } from '../_shared/print-transport.ts'
-import { readRequestId, startPrintJob, finishPrintJob, duplicateResponse } from '../_shared/print-request.ts'
+import { readRequestId, readPrintRange, startPrintJob, finishPrintJob, duplicateResponse } from '../_shared/print-request.ts'
 import { PRINT_READ_LIMIT, tooManyDocuments } from '../_shared/print-limit.ts'
-import { validatePrintAccess, createAuthErrorResponse } from '../_shared/auth-helpers.ts'
+import { validatePrintAccess, createAuthErrorResponse, errorName, requestId as gatewayRequestId } from '../_shared/auth-helpers.ts'
 import { sanitizeForPrinter, encodeLatin1 } from '../_shared/printer-text.ts'
 
 // ESC/P Control Codes for Epson LQ 1310
@@ -394,17 +394,20 @@ Deno.serve(async (req) => {
     const userName = userProfile.name;
     const userId = userProfile.auth_user_id;
 
-    const { start_disp_no, end_disp_no, request_id } = await req.json();
+    const { start_disp_no: start_asked, end_disp_no: end_asked, request_id } = await req.json();
     // Optional: one uuid per user print action, reused for its retries; a repeat is answered without printing (print-request.ts).
     const requestIdRead = readRequestId(request_id);
     if (!requestIdRead.ok) return requestIdRead.response;
     const requestId = requestIdRead.requestId;
 
-    if (!start_disp_no || !end_disp_no) {
+    if (!start_asked || !end_asked) {
       throw new Error('Missing required parameters: start_disp_no and end_disp_no');
     }
-
-    console.log(`print-dispatch-preprinted: User ${userName} (${userProfile.role}) printing Dispatch range:`, start_disp_no, 'to', end_disp_no);
+    // WH-754: nothing is read, logged or recorded from a start or end that is not a document number by its length and form.
+    const range = readPrintRange(start_asked, end_asked);
+    if (!range.ok) return range.response;
+    const start_disp_no = range.start;
+    const end_disp_no = range.end;
 
     // Call get_dispatch_range_for_print RPC
     const { data: printData, error: rpcError } = await supabase
@@ -415,7 +418,7 @@ Deno.serve(async (req) => {
       });
 
     if (rpcError || !printData) {
-      console.error('print-dispatch-preprinted: RPC error:', rpcError);
+      console.error('print-dispatch-preprinted: RPC error:', rpcError?.code);
       throw new Error(`Failed to fetch Dispatch range: ${rpcError?.message || 'No data'}`);
     }
 
@@ -431,7 +434,8 @@ Deno.serve(async (req) => {
     const tooMany = tooManyDocuments(results.length, 'dispatches');
     if (tooMany) return tooMany;
 
-    console.log('print-dispatch-preprinted: Retrieved', results.length, 'Dispatches');
+    // Kind, role, number of papers and request number only: no name, and nothing as it came from outside (docs/CONTAINER_SECURITY.md, Logs).
+    console.log(`print-dispatch-preprinted: kind=Dispatch role=${userProfile.role} documents=${results.length} request_id=${gatewayRequestId(req)}`);
 
     // Generate print content for all Dispatches - simple continuous printing
     let printContent = '';
@@ -463,6 +467,7 @@ Deno.serve(async (req) => {
       printer_name: configuredPrinterName()
     };
     const started = await startPrintJob(supabase, jobMeta, requestId);
+    if (started.kind === 'refused') return started.response;
     if (started.kind === 'duplicate') {
       console.log('print-dispatch-preprinted: repeated request_id, nothing printed');
       return duplicateResponse(started.row, { start: String(start_disp_no), end: String(end_disp_no) });
@@ -481,7 +486,7 @@ Deno.serve(async (req) => {
     const jobId = result.jobId;
     const jobUri = result.jobUri ?? '';
 
-    // Record the outcome on the queued row (or insert the row now when there is none: no request_id, or no column yet)
+    // Record the outcome on the queued row (or insert the row now when the database has no request_id column yet)
     const printJobRecord = { id: await finishPrintJob(supabase, started, jobMeta, outcome) };
 
     if (outcome.kind === 'unconfirmed') {
@@ -532,7 +537,7 @@ Deno.serve(async (req) => {
       }
     )
   } catch (error) {
-    console.error('print-dispatch-preprinted ERROR:', error);
+    console.error(`print-dispatch-preprinted ERROR: error=${errorName(error)} request_id=${gatewayRequestId(req)}`);
 
     // Handle auth errors with proper status codes
     if (error.status && (error.status === 401 || error.status === 403)) {

@@ -63,7 +63,7 @@ export function requestId(req?: Request): string {
 }
 
 // The class of the error (TypeError, TimeoutError, ...), never its message: a message can quote a URL or a value. Plain thrown objects have none.
-function errorName(error: unknown): string {
+export function errorName(error: unknown): string {
   const name = typeof error === 'object' && error !== null && 'name' in error ? String(error.name) : '';
   return /^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(name) ? name : 'unknown';
 }

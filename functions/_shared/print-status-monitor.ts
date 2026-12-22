@@ -60,7 +60,7 @@ async function updateDatabaseStatus(
   if (error) {
     console.error(
       `[Status Monitor] Database update failed for job ${printJobId}:`,
-      error
+      error.code // never the message or the details: they can hold the row, with the person's name
     );
     throw error;
   }

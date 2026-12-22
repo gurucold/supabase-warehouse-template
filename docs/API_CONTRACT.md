@@ -224,10 +224,12 @@ The four printing functions (`print-grn-preprinted`, `print-dispatch-preprinted`
 action and reused for that action's retries (migration 151: `print_jobs.request_id`, unique with `user_id`). A request already handled
 is answered `200 {"success": true, "duplicate": true, "print_job": {...}}` and nothing is printed again; a repeat of a job the printer
 never confirmed answers the same `502 PRINT_UNCONFIRMED` plus `duplicate: true`; a repeat of a request whose send failed
-(status `failed`) prints. A malformed `request_id` is `400 INVALID_REQUEST_ID`. Without `request_id` (older apps), or before migration
-151, the row is written after the send. `POST cancel-print-job {"print_job_id": "<uuid>"}` (admin, supervisor, staff): `200` once CUPS
+(status `failed`) prints. A malformed `request_id` is `400 INVALID_REQUEST_ID`. A `request_id` used for another kind or
+range is `409 REQUEST_ID_REUSED`; a start or end number that is not a text of 1 to 40 characters is `400 INVALID_RANGE` (WH-754). The row is
+written before the send, also without `request_id` (older apps); when it cannot be written nothing is printed and the answer is
+`502 PRINTER_FAILED`. Before migration 151 a request with an id is recorded after the send. `POST cancel-print-job {"print_job_id": "<uuid>"}` (admin, supervisor, staff): `200` once CUPS
 cancelled the job and the row is `cancelled`; `409 INVALID_STATUS` for a finished or cancelled job; `409 CANNOT_CANCEL` for a job the
-print service cannot stop (a bridge job, an `unknown` job, a `queued` row without a CUPS id, or one CUPS no longer holds); `502
+print service cannot stop (a bridge job, a row without a CUPS id, or one CUPS no longer holds; an `unknown` job that CUPS still holds is cancelled, WH-754); `502
 CANCEL_FAILED` when CUPS could not be reached; `400 INVALID_REQUEST` for a missing id.
 
 **At most 100 documents in one print.** A range that holds more is refused by the three preprinted functions with
