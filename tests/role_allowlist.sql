@@ -167,7 +167,7 @@ INSERT INTO ra_rpc(name,staff,customer) VALUES
  -- migration 85: the standard rate (staff refused by the guard since migration 90)
  ('get_standard_rate',false,'no'),('set_standard_rate',false,'no'),
  ('get_sensor_polling_data',true,'no'),('get_sensor_history',true,'no'),('get_sensor_hourly',true,'no'),
- -- migration 74: one sensor; cancel_print_job dropped in WH-744 (migration 302)
+ -- migration 74: one sensor; cancel_print_job refuses every caller with 42501 in WH-744 (migration 302)
  ('get_sensor_device',true,'no'),('get_print_jobs',true,'no'),
  ('delete_grn_image',true,'no'),('delete_dispatch_image',true,'no'),
  -- administrators and supervisors only
@@ -201,7 +201,7 @@ GRANT SELECT ON ra_rpc TO authenticated;
 CREATE FUNCTION pg_temp.ra_unguarded() RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
   SELECT ARRAY['check_session','refresh_jwt_token','logout_session','get_current_user_profile_id',
     'get_current_user_role','user_accessible_customers','get_my_language','set_my_language','get_my_access_status',
-    'operator_review_enrollment','get_available_stock'] $$;
+    'operator_review_enrollment','get_available_stock','cancel_print_job'] $$;
 -- Runs as the caller. Calls every granted, guarded function whose name is not
 -- in `admitted` and names those the guard did NOT refuse; the result is empty
 -- when all are refused. Every argument is NULL, except that with `unknown_ids`

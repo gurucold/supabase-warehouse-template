@@ -1,7 +1,7 @@
 -- Migration 123, section 8 (updated by WH-744 migration 302): the print "View jobs" sheet (get_print_jobs) is open to administrators,
--- supervisors and staff with their own session; customers and anon are refused. The old cancel_print_job(uuid) RPC is dropped in migration 302
--- (the app stops jobs through the cancel-print-job Edge Function since migration 151). Fictional data; runs in migrations.sh's disposable,
--- network-disabled database and rolls back.
+-- supervisors and staff with their own session; customers and anon are refused. The old cancel_print_job(uuid) RPC stays for 0.6.0
+-- compatibility but unconditionally refuses with 42501 and touches no row (the app stops jobs through cancel-print-job since migration 151).
+-- Fictional data; runs in migrations.sh's disposable, network-disabled database and rolls back.
 \set ON_ERROR_STOP on
 BEGIN;
 CREATE FUNCTION pg_temp.pj_assert(ok boolean, label text) RETURNS void LANGUAGE plpgsql AS $$
@@ -46,11 +46,13 @@ SELECT pg_temp.pj_login('9888888952') AS supervisor_claims \gset
 SELECT pg_temp.pj_login('9888888953') AS staff_claims \gset
 SELECT pg_temp.pj_login('9888888954') AS customer_claims \gset
 
--- Grants: signed-in sessions and the service role, never PUBLIC or anon. WH-744 (migration 302) dropped cancel_print_job(uuid).
+-- Grants: signed-in sessions and the service role, never PUBLIC or anon. WH-744 (migration 302) keeps cancel_print_job(uuid) as a 42501 stub.
 SELECT pg_temp.pj_assert(has_function_privilege('authenticated','public.get_print_jobs(integer,text,text)','EXECUTE')
   AND has_function_privilege('service_role','public.get_print_jobs(integer,text,text)','EXECUTE')
   AND NOT has_function_privilege('anon','public.get_print_jobs(integer,text,text)','EXECUTE')
-  AND to_regprocedure('public.cancel_print_job(uuid)') IS NULL,'grants and cancel_print_job dropped');
+  AND has_function_privilege('authenticated','public.cancel_print_job(uuid)','EXECUTE')
+  AND has_function_privilege('service_role','public.cancel_print_job(uuid)','EXECUTE')
+  AND NOT has_function_privilege('anon','public.cancel_print_job(uuid)','EXECUTE'),'grants for get_print_jobs and cancel_print_job');
 -- The body calls the guard first.
 SELECT pg_temp.pj_assert((SELECT prosrc ~ 'authorize_rpc\(''get_print_jobs'''
   FROM pg_proc WHERE oid='public.get_print_jobs(integer,text,text)'::regprocedure),'body calls authorize_rpc');
@@ -98,9 +100,17 @@ SET LOCAL ROLE authenticated;
 SELECT pg_temp.pj_call('SELECT public.get_print_jobs()') AS answer \gset
 SELECT pg_temp.pj_assert(:'answer'::jsonb->>'success'='true' AND jsonb_array_length(:'answer'::jsonb->'data')=5,'staff lists 5 jobs: '||:'answer');
 
--- WH-744 (migration 302): cancel_print_job(uuid) is dropped; staff, customer and anon can no longer call it.
-SELECT pg_temp.pj_assert(to_regprocedure('public.cancel_print_job(uuid)') IS NULL,'cancel_print_job(uuid) is dropped');
+-- WH-744 (migration 302): cancel_print_job(uuid) unconditionally raises 42501 for staff and admin and leaves the queued job untouched.
+SELECT pg_temp.pj_call('SELECT public.cancel_print_job(''00000000-0000-4000-8000-0000000000a2''::uuid)') AS answer \gset
+SELECT pg_temp.pj_assert(:'answer'::jsonb->>'state'='42501','staff refused cancel_print_job: '||:'answer');
 RESET ROLE;
+SELECT set_config('request.jwt.claims',:'admin_claims',true);
+SET LOCAL ROLE authenticated;
+SELECT pg_temp.pj_call('SELECT public.cancel_print_job(''00000000-0000-4000-8000-0000000000a1''::uuid)') AS answer \gset
+SELECT pg_temp.pj_assert(:'answer'::jsonb->>'state'='42501','admin refused cancel_print_job: '||:'answer');
+RESET ROLE;
+SELECT pg_temp.pj_assert((SELECT status FROM public.print_jobs WHERE id='00000000-0000-4000-8000-0000000000a1')='queued'
+  AND (SELECT status FROM public.print_jobs WHERE id='00000000-0000-4000-8000-0000000000a2')='queued','cancel_print_job left queued jobs untouched');
 
 -- A customer, also the owner of job a3's user, is refused get_print_jobs; nothing changes.
 SELECT set_config('request.jwt.claims',:'customer_claims',true);
@@ -116,5 +126,5 @@ SET LOCAL ROLE anon;
 SELECT pg_temp.pj_call('SELECT public.get_print_jobs()') AS answer \gset
 SELECT pg_temp.pj_assert(:'answer'::jsonb->>'state'='42501','anon refused get_print_jobs: '||:'answer');
 RESET ROLE;
-\echo 'Print jobs access: staff, supervisor and administrator list; cancel_print_job dropped (WH-744); customer and anon refused.'
+\echo 'Print jobs access: staff, supervisor and administrator list; cancel_print_job refuses all with 42501 (WH-744); customer and anon refused.'
 ROLLBACK;
