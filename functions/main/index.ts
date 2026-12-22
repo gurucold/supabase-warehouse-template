@@ -77,9 +77,18 @@ async function registerPhotoReady(): Promise<boolean> {
   }
 }
 
+// The runtime hands a request to a worker only when it carries the runtime's own mark (the "supabase tag"), which a request made here does
+// not have. The worker gets a clean request with the mark of the one that asked, so no header or body of a stranger reaches it. The mark
+// names the connection the question came in on and only tells the runtime when it may close the worker's side: when the asker hangs up,
+// before or during the start, the worker still answers, so those who wait for the same start get their answer.
 const answerHello = helloAnswerer({
   now: () => performance.now(),
-  start: async () => await (await startWorker('hello', {})).fetch(new Request('http://localhost/hello')),
+  start: async asker => {
+    const worker = await startWorker('hello', {});
+    const question = new Request('http://localhost/hello');
+    EdgeRuntime.applySupabaseTag(asker, question);
+    return await worker.fetch(question);
+  },
 });
 
 // Every worker starts here. The limits written here are those of every function that worker-limits.ts does not name. The computing
@@ -103,7 +112,7 @@ Deno.serve(async (req: Request) => {
   const name = path.split('/')[1];
   if (!allowed.has(name)) return new Response('Function not found', { status: 404, headers: securityHeaders });
   try {
-    if (name === 'hello') return await answerHello(path);
+    if (name === 'hello') return await answerHello(path, req);
     // Each function still checks its caller itself; this keeps the anon key out
     // of any function added later without that check.
     if (!publicFunctions.has(name) && !serviceFunctions.has(name)) await verifySignedInRequest(req);

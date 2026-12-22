@@ -11,21 +11,22 @@ export const PROOF_LASTS_MS = 5 * 60 * 1000;
 
 export const helloResponse = () => new Response(HELLO_TEXT, { headers: { 'Content-Type': 'application/json' } });
 
-// `start` starts the worker of functions/hello and gives its answer.
-export function helloAnswerer({ now, start }: { now: () => number; start: () => Promise<Response> }): (path: string) => Promise<Response> {
+// `start` starts the worker of functions/hello and gives its answer. It gets the request of the one whose question began the start: the
+// runtime wants to know for whom a worker is asked. The start does not end when that one hangs up.
+export function helloAnswerer({ now, start }: { now: () => number; start: (asker: Request) => Promise<Response> }): (path: string, asker: Request) => Promise<Response> {
   let provedAt: number | null = null;
   let starting: Promise<boolean> | null = null;
-  const prove = async () => {
-    const answer = await start();
+  const prove = async (asker: Request) => {
+    const answer = await start(asker);
     const proved = answer.status === 200 && await answer.text() === HELLO_TEXT;
     if (proved) provedAt = now();
     return proved;
   };
-  return async path => {
+  return async (path, asker) => {
     if (path !== WORKER_PROOF_PATH) return helloResponse();
     if (provedAt !== null && now() - provedAt < PROOF_LASTS_MS) return helloResponse();
     // All who ask while a worker is starting wait for that one start; when it is over, however it ended, the next question starts anew.
-    starting ??= prove().finally(() => { starting = null; });
+    starting ??= prove(asker).finally(() => { starting = null; });
     return await starting ? helloResponse() : new Response('A worker did not answer', { status: 503 });
   };
 }
