@@ -2197,9 +2197,11 @@ bash setup.sh --operator ...   # only if you use central sign-in: makes the rest
 A restore returns the instance to the moment of the backup: everything recorded
 after it is gone. **The users go back too, so the last step is yours:** somebody who was switched off, given a lower role or taken off a
 customer after the backup has the old rights again. Open the list of users in the app and again switch off, lower or remove whom you
-changed since the time the command names. While the replaced database is still there the command reads it and names the people whose
-state, role or customers differ (a separate container without a network, which only reads; if that database cannot be read it says so, and
-the whole list has to be gone through). **Everybody is signed out** by a restore, so nobody is in with a sign-in from before it: each person
+changed since the time the command names. The command also names the people whose state, role or customers differ from the
+replaced database. That database is your way back, so it is never started or changed: a copy of it is read, in a container without a
+network, and removed again. The copy needs the size of the database and 1 GiB to spare on the disk of `data/`, for a short time. When
+there is no room, or the replaced database had not been shut down in order (a power cut before the restore), the command says that this
+list could not be made, and why; go through the whole list of users then, and look at the state, the role and the customers of each. **Everybody is signed out** by a restore, so nobody is in with a sign-in from before it: each person
 signs in once more (an SMS code each at a facility that sends its own), and open sign-in codes from the backup are ended. What waits unsent
 on a phone is kept there and is sent after the same person signs in. To rehearse a restore without losing current data, take a
 fresh `db:backup` immediately beforehand and restore that one.

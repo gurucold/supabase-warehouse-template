@@ -23,25 +23,71 @@ restore_users_text() {
 }
 
 RESTORE_USERS_CONTAINER=''
-# Takes the container on the replaced database away again; scripts/restore.sh calls it on every way out. The directory stays as it is.
+RESTORE_USERS_COPY=''
+RESTORE_USERS_IMAGE=''
+RESTORE_USERS_WHY=''
+# Takes the container and the copy of the replaced database away again; scripts/restore.sh calls it on every way out.
 restore_users_cleanup() {
-  [[ -n "$RESTORE_USERS_CONTAINER" ]] || return 0
-  docker stop -t 60 "$RESTORE_USERS_CONTAINER" >/dev/null 2>&1 || true
-  docker rm -f -v "$RESTORE_USERS_CONTAINER" >/dev/null 2>&1 || true
-  RESTORE_USERS_CONTAINER=''
+  if [[ -n "$RESTORE_USERS_CONTAINER" ]]; then
+    docker stop -t 60 "$RESTORE_USERS_CONTAINER" >/dev/null 2>&1 || true
+    docker rm -f -v "$RESTORE_USERS_CONTAINER" >/dev/null 2>&1 || true
+    RESTORE_USERS_CONTAINER=''
+  fi
+  if [[ -n "$RESTORE_USERS_COPY" ]]; then
+    # The files of the copy belong to the postgres user of the image, so the image removes them.
+    docker run --rm --pull never --network none --user 0:0 -v "$RESTORE_USERS_COPY:/copy" --entrypoint /bin/rm "$RESTORE_USERS_IMAGE" -rf /copy/data >/dev/null 2>&1 || true
+    rmdir -- "$RESTORE_USERS_COPY" 2>/dev/null ||
+      echo "Warning: the copy of the replaced database could not be removed. It holds the data of the facility; remove it by hand: sudo rm -rf $RESTORE_USERS_COPY" >&2
+    RESTORE_USERS_COPY=''
+  fi
 }
 
-# restore_users_read_replaced DIRECTORY OUT: the users of the database a restore set aside, read by a server of its own in a container
-# without a network. The image is the one the restore has just proved the backup with. The server reads only and is stopped in order, so
-# the directory stays good for the way back. It gets no password, and the image refuses to make a new database without one, so an
-# empty directory stays empty. Fails when the server does not start on it (a damaged database, or one of another PostgreSQL version).
-restore_users_read_replaced() {
-  local directory="$1" out="$2" image i ready=false status=0
-  image="$(bash "$ROOT/scripts/db-image.sh")" || return 1
+# A container of the database image that sees the replaced database read-only, at /replaced, and has no network: restore_users_tool DIRECTORY
+# [docker run option]... -- SHELL_COMMAND
+restore_users_tool() {
+  local directory="$1" status=0
+  local -a options=()
+  shift
+  while [[ "$1" != -- ]]; do options+=("$1"); shift; done
   RESTORE_USERS_CONTAINER="warehouse-replaced-db-$(openssl rand -hex 6)"
-  docker run -d --pull missing --name "$RESTORE_USERS_CONTAINER" --label purpose=warehouse-replaced-db --network none --memory 512m --cpus 1 \
-    --tmpfs /var/lib/postgresql:size=16m -v "$directory:/var/lib/postgresql/data" -e PGDATA=/var/lib/postgresql/data -e POSTGRES_USER=supabase_admin \
-    "$image" postgres -c listen_addresses= -c autovacuum=off -c default_transaction_read_only=on -c shared_buffers=32MB -c jit=off >/dev/null 2>&1 \
+  docker run --rm --pull missing --name "$RESTORE_USERS_CONTAINER" --label purpose=warehouse-replaced-db --network none --user 0:0 -e LC_ALL=C \
+    -v "$directory:/replaced:ro" "${options[@]}" --entrypoint /bin/sh "$RESTORE_USERS_IMAGE" -c "$2" 2>/dev/null || status=1
+  # It is gone when the command has ended; only an interrupted one is left for restore_users_cleanup.
+  ((status != 0)) || RESTORE_USERS_CONTAINER=''
+  return "$status"
+}
+
+# restore_users_read_replaced DIRECTORY OUT: the users of the database a restore set aside. That directory is the only way back, and a server
+# writes to its directory even when every query only reads (its control file, checkpoints, and a replay of its log when it was not shut down
+# in order). So no server ever starts on it: it is mounted read-only, and a server reads a copy beside it, which is removed again.
+# Nothing is copied when the database was not shut down in order, or when the disk has no room for the copy and 1 GiB to spare.
+# Fails, with the reason in RESTORE_USERS_WHY, when the users could not be read; also for a damaged database or one of another PostgreSQL
+# version. The image is the one the restore has just proved the backup with. The server has no network and gets no password, and the image
+# refuses to make a new database without one.
+restore_users_read_replaced() {
+  local directory="$1" out="$2" facts size free parent i ready=false status=0
+  RESTORE_USERS_WHY='the replaced database could not be read'
+  RESTORE_USERS_IMAGE="$(bash "$ROOT/scripts/db-image.sh")" || return 1
+  restore_users_tool "$directory" -- 'pg_controldata /replaced && du -sk /replaced' > "$out.facts" || { restore_users_cleanup; return 1; }
+  facts="$(cat "$out.facts")"
+  if ! grep -Eq '^Database cluster state: +shut down$' <<<"$facts"; then
+    ! grep -q '^Database cluster state:' <<<"$facts" || RESTORE_USERS_WHY='the replaced database had not been shut down in order, so it was not read'
+    return 1
+  fi
+  size="$(sed -n 's#^\([0-9][0-9]*\)[[:space:]]*/replaced$#\1#p' <<<"$facts" | tail -n 1)"
+  parent="$(dirname "$directory")"
+  free="$(df -B1K --output=avail -- "$parent" 2>/dev/null | tail -n 1 | tr -d ' ')"
+  [[ "$size" =~ ^[0-9]{1,12}$ && "$free" =~ ^[0-9]{1,15}$ ]] || return 1
+  if ((free < size + 1048576)); then
+    RESTORE_USERS_WHY="reading the replaced database needs a copy of it, $((size / 1024)) MiB and 1 GiB to spare, and only $((free / 1024)) MiB are free in $parent"
+    return 1
+  fi
+  RESTORE_USERS_COPY="$(mktemp -d "$parent/.replaced-db-copy.XXXXXX")" || { RESTORE_USERS_COPY=''; return 1; }
+  restore_users_tool "$directory" -v "$RESTORE_USERS_COPY:/copy" -- 'cp -a /replaced /copy/data' || { restore_users_cleanup; return 1; }
+  RESTORE_USERS_CONTAINER="warehouse-replaced-db-$(openssl rand -hex 6)"
+  docker run -d --pull never --name "$RESTORE_USERS_CONTAINER" --label purpose=warehouse-replaced-db --network none --memory 512m --cpus 1 \
+    --tmpfs /var/lib/postgresql:size=16m -v "$RESTORE_USERS_COPY/data:/var/lib/postgresql/data" -e PGDATA=/var/lib/postgresql/data -e POSTGRES_USER=supabase_admin \
+    "$RESTORE_USERS_IMAGE" postgres -c listen_addresses= -c autovacuum=off -c default_transaction_read_only=on -c shared_buffers=32MB -c jit=off >/dev/null 2>&1 \
     || { restore_users_cleanup; return 1; }
   for ((i = 0; i < 60; i++)); do
     if docker exec "$RESTORE_USERS_CONTAINER" pg_isready -q -U supabase_admin -d postgres >/dev/null 2>&1; then ready=true; break; fi
@@ -79,6 +125,8 @@ restore_users_differences() {
 # restore_users_compare REPLACED_DIRECTORY SCRATCH: names the people who differ. `db_psql` is the restored database (scripts/restore.sh).
 restore_users_compare() {
   local before="$2/users-before.txt" now="$2/users-now.txt" differences
+  RESTORE_USERS_WHY='the restored database could not be read'
+  echo 'Comparing the users with those of the replaced database. It is read from a copy, which is removed again; the replaced database stays as it is.'
   if db_psql -d postgres -At -v "hidden=$HIDDEN_SIGNS" < "$ROOT/scripts/restore-users.sql" > "$now" 2>/dev/null && [[ -s "$now" ]] \
     && restore_users_read_replaced "$1" "$before" && differences="$(restore_users_differences "$before" "$now")"; then
     if [[ -n "$differences" ]]; then
@@ -87,6 +135,7 @@ restore_users_compare() {
       echo 'Compared with the replaced database, every user has the state, role and customers of before the restore.'
     fi
   else
-    echo 'The replaced database could not be read for a comparison: go through the whole list of users.'
+    printf 'The list of the people to switch off again could not be made: %s.\n' "$RESTORE_USERS_WHY"
+    echo 'Instead, go through the whole list of users: for each person, look whether the state (active or switched off), the role and the customers are what they should be today.'
   fi
 }
