@@ -1729,8 +1729,9 @@ one filesystem, which is the normal case (`backups/` of the state).
 > **Recovery point and recovery time**
 >
 > - **Recovery point (RPO), on the host:** about one day, the nightly backup (`backup_missing` fires after 26 hours without one).
->   **Off the host:** the last time the USB drive was plugged in, because the drive is the only copy that survives the loss of this
->   host ([USB backup drive](#usb-backup-drive)). Everything entered since is lost with the host.
+>   **Off the host:** the last copy on the USB drive, because the drive is the only copy that survives the loss of this
+>   host ([USB backup drive](#usb-backup-drive)): about one day while the drive stays plugged in (the daily copy), otherwise the last
+>   time it was plugged in. Everything entered since is lost with the host.
 > - **Recovery time (RTO):** how long a restore takes on this hardware. Every `db:restore` and `restore-host.sh` appends one line
 >   per phase to `<state>/restores.log` (`<utc> <script> phase=<name> seconds=<n>`, phases `verify`, `database`, `storage`, `start`
 >   and `total`), and `bash scripts/verify-restore.sh` prints its own seconds: the `total` of your last restore, or a drill, is your
@@ -1974,8 +1975,23 @@ the archives, once and not once per archive, so it needs that much room more ([B
 output says how much the images add now. The run copies the
 folder as soon as it exists (`bash scripts/build-images.sh --save` writes it on an installation that has none).
 
-The operator's only job is to **attach the drive**. `scripts/backup-usb.sh` installs a udev rule and a systemd unit once;
-after that, attaching an **enrolled** drive takes a fresh `db:backup` only if the newest verified backup is 20 hours old or more
+The operator's only job is to **attach the drive and leave it plugged in**. Each night's backup is then copied to it by itself:
+
+- **What the daily copy does.** Once an hour the host looks whether the nightly pass ([Monitoring](MONITORING.md)) has made and proved a
+  backup that the drive has not been given yet. If so, it copies that backup, so once a night, some time within the hour after the pass has ended. **It
+  makes no backup of its own**: no second full backup, the app is not closed a second time, and the 7 backups on the host stay 7
+  different nights. A night whose backup failed or could not be proved copies nothing, and the drive keeps what it has.
+- **It needs the nightly backup**, so install the timer (`sudo bash scripts/watch-timer.sh install --state <state>`).
+- **It is on by default.** To plug the drive in only now and then, switch it off:
+  `sudo bash scripts/backup-usb.sh setup --state <state> --no-daily`. Every later setup and upgrade keeps that; `--daily` switches it on again.
+- **An installation set up before this was the default** changes at its next `backup-usb.sh setup`, which prints a notice, not by an
+  upgrade alone. Only a `--no-daily` typed from this release on is kept: an earlier release did not record whether its "off" was a choice.
+- **When the copies stop** you are warned once the last good one is 2 days old; with the daily copy off, 7 days.
+- A drive that always stays plugged in is lost with the host in a fire or a theft. A second enrolled drive, swapped now and then and
+  kept elsewhere, covers that.
+
+`scripts/backup-usb.sh` installs a udev rule and a systemd unit once;
+after that, attaching an **enrolled** drive by hand takes a fresh `db:backup` only if the newest verified backup is 20 hours old or more
 (write-facing services stop briefly; a drive attached in the morning after the night's backup stops nothing), writes the newest
 verified backup (the daily check's verified list, else the newest signed one) as one archive, checks the signature and every file of
 that backup before a byte is written, reads the archive back from the drive and compares checksums, runs `db:verify-restore` on
@@ -2005,10 +2021,10 @@ that imitates it receives nothing.
    without that script, while USB backup is set up. Setup copies its root helper to
    `/usr/local/libexec/warehouse-usb-backup` and writes `/etc/warehouse-usb-backup.conf`, the enrolled-drive list
    `/etc/warehouse-usb-backup.drives` (root only, mode 0600), `/etc/udev/rules.d/90-warehouse-usb-backup.rules` and the
-   `warehouse-usb-backup@.service` unit. Options: `--daily` for a drive that stays attached (a daily timer starts the same
-   run), `--no-fresh-backup` to copy only existing backups, `--keep N` for how many archives a drive keeps (default 3), and
+   `warehouse-usb-backup@.service` unit. Options: `--no-daily` for a drive that is not left plugged in
+   (above), `--no-fresh-backup` to copy only existing backups, `--keep N` for how many archives a drive keeps (default 3), and
    `--no-encrypt` to write readable archives (not recommended; below). A later setup run that does not name one keeps what
-   you chose; switch one back with `--no-daily`, `--fresh-backup` or `--encrypt`.
+   you chose; switch one back with `--daily`, `--fresh-backup` or `--encrypt`.
    Enroll a second drive for rotation with `sudo bash scripts/backup-usb.sh enroll --device /dev/sdX1`; enrolling needs the
    backup key, so run `bash scripts/backup-key-escrow.sh show` (it creates the key if there is none) or `npm run db:backup` first on an
    installation that has none yet. **Run setup again after updating
@@ -2016,13 +2032,13 @@ that imitates it receives nothing.
    (`status` warns when they do not): the unit has a 6-hour time limit for a run and carries a keep count other than 3 if you chose one;
    both reach an installation only through this rerun. `sudo bash scripts/backup-usb.sh uninstall` removes everything it installed and never
    touches a drive.
-2. From then on: plug the drive in and wait (on a Windows host with the Warehouse USB task, plug it into the same port and wait;
+2. From then on leave the drive plugged in: after each copy the run unmounts it, and the next night's copy mounts it again. If you plug it in by hand, wait (on a Windows host with the Warehouse USB task, plug it into the same port and wait;
    without the task, attach it with `usbipd attach`: [Backups off the host](#backups-off-the-host-windows)). The run takes minutes at first and longer as the photos grow (it reads the backup,
    writes and reads back one archive, and checks every archive it keeps); when the drive disappears from the file manager
    (or `lsblk` shows no mount point for it), it is unmounted and safe to remove. Do not unplug during a copy; an
    interrupted archive is left as a `.partial` file that the next run removes, together with any checksum or signature file
    left without its archive. The run holds the operator lock from the copy to the end (it hashes every archive it keeps), so
-   `setup.sh`, `upgrade.sh` and the other operator commands wait for it, and the monitoring checker skips its checks meanwhile
+   `setup.sh`, `upgrade.sh` and the other operator commands wait for it, and the monitoring checker keeps only some of its checks going meanwhile, the cold rooms among them
    ([MONITORING.md](MONITORING.md#usb-run-and-the-checker)).
 3. Check the result as the installation user:
 
@@ -2033,8 +2049,8 @@ that imitates it receives nothing.
 
    Until the first run, `journalctl` answers "Failed to add filter for units: No data available"; that only means no run
    has happened yet. The result is also written to `warehouse-backups/<state name>/LAST-RESULT.txt` on the drive, and
-   `npm run doctor` warns when the last run failed, the last successful copy is older than 7 days
-   (`WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS`), or archives are encrypted and the [key copy](#backup-key) is not confirmed.
+   `npm run doctor` warns when the last run failed, the last successful copy is 2 days old or older (7 days with `--no-daily`;
+   `WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS` sets another number for both), or archives are encrypted and the [key copy](#backup-key) is not confirmed.
 
 **What a run deletes, and what it never does.** The `images` folder is replaced whole when the installation's folder changes (the new
 one is written beside it and read back first) and is never pruned; a run deletes no archive to make room for it. After a run that finished without a failure, the drive keeps the newest
@@ -2917,7 +2933,7 @@ sudo bash scripts/backup-usb.sh setup --state "$WAREHOUSE_STATE_DIR"   # only if
 7. The public `node scripts/doctor.mjs`, which `upgrade.sh` leaves to you.
 8. A line in `upgrades.log`, the record renamed to `config/upgrade-last`, and the `pre-` image tags of earlier upgrades removed.
 
-The last manual line keeps the USB choices of your earlier setup (`--no-encrypt` if you typed it, `--daily`, `--no-fresh-backup`, `--keep`); it prints them, so
+The last manual line keeps the USB choices of your earlier setup (`--no-encrypt` or `--no-daily` if you typed it, `--no-fresh-backup`, `--keep`); it prints them, so
 check that line. Database migrations need no separate step: setup applies them. If setup prints a
 `sudo bash scripts/watch-timer.sh install …` command, run it.
 
@@ -3519,8 +3535,8 @@ this order:
    The script reads the task back and prints `usbipd list` for the bus id; with the stick in, its state
    should be **Attached** within 2 minutes once the distro is up. It re-attached the drive after a host restart and after `wsl --shutdown`; whether it does so with no console session signed in is not verified.
 4. [Ubuntu] Inside the distro, `lsblk` shows the drive as `usb` and `exfat`. Then set up USB backup as written in
-   [USB backup drive](#usb-backup-drive), with `--daily` now that the drive stays attached:
-   `sudo bash scripts/backup-usb.sh setup --state "$WAREHOUSE_STATE_DIR" --daily --enroll /dev/sdX1`. Every re-attach (after a
+   [USB backup drive](#usb-backup-drive); the drive stays attached, which the daily copy (on by default) needs:
+   `sudo bash scripts/backup-usb.sh setup --state "$WAREHOUSE_STATE_DIR" --enroll /dev/sdX1`. Every re-attach (after a
    restart, a WSL update or a re-plug) also starts a USB run through the udev rule, as a plug-in does on Linux.
    Setup copies nothing to a drive that is already attached. Make the first copy with [PS] `usbipd detach --busid <id>`: the task's loop
    attaches it again within seconds and the run starts (the usbipd-win behaviour; not tested here). Check with
@@ -3533,8 +3549,8 @@ has to reach the distro (run from an elevated PowerShell in the test; the usbipd
 **Without the task the attach does not survive a restart.** After a host reboot the drive was listed as Shared, not Attached
 (verified); it is also expected to detach whenever the distro stops (`wsl --shutdown`, a WSL update; not read back in the test), and
 every plug-in on Windows needs an attach too. The "Warehouse USB" task is the answer to that: it was run through a host restart and a
-`wsl --shutdown`. Still check `usbipd list` for "Attached" after every restart and use the manual attach if it says "Shared". If nobody does, the `offhost_copy_missing` alert and `npm run doctor` warn once the last copy is over 7 days old
-(the default of `WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS`). Printing over USB has the same limits
+`wsl --shutdown`. Still check `usbipd list` for "Attached" after every restart and use the manual attach if it says "Shared". If nobody does, the `offhost_copy_missing` alert and `npm run doctor` warn once the last copy is 2 days old
+(7 days with `--no-daily`; `WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS` sets another number). Printing over USB has the same limits
 ([PRINTING.md](PRINTING.md)), and is not verified on this route. Copying files to a Windows drive through `/mnt/<drive>` loses the
 extended attributes and ownership that a restore needs from the stored photos, so it is not a substitute.
 

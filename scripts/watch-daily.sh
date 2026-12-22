@@ -20,6 +20,8 @@
 # NAME has a damaged copy"), and/or df gave no free space for the free-space check and stat -f stood in ("WARNING: df gave no
 # free space for DIR, so stat -f was used ..."); the pass stays ok, the sentences (joined by "; ") go into the daily state and the
 # status line.
+# The name of the backup goes into STATE/config/backup-nightly the moment its verify passed: the daily copy to the USB drive takes that one
+# (scripts/backup-usb.sh). What fails or is cut short after that (pruning, retention, the off-site copy, a power cut) does not undo the proof.
 # "skipped" for the backup means the database was not running or not healthy yet (a boot, a deliberate stop): not a
 # failure. Each step has its own time limit, below the systemd unit's, enforced with `timeout -k`.
 # Exit codes: 0 finished (see the file), 75 another operator command holds the lock, 2 bad usage.
@@ -87,7 +89,12 @@ fi
 verified=false
 if [[ "$backup_ok" == true ]]; then
   step "$VERIFY_SECS" bash "$ROOT/scripts/verify-restore.sh" "$dir"
-  if ((RC == 0)); then put verify ok; verified=true; else put verify failed; put verify_message "$(why)"; fi
+  if ((RC == 0)); then
+    put verify ok; verified=true
+    nightly="$state/config/backup-nightly"
+    { printf '%s\n' "$name" > "$nightly.partial" && mv -f -- "$nightly.partial" "$nightly"; } ||
+      echo "Warning: could not write $nightly, so the daily copy to the USB drive does not take the backup $name." >&2
+  else put verify failed; put verify_message "$(why)"; fi
 else
   put verify skipped; put verify_message 'no backup was made'
 fi

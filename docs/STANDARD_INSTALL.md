@@ -278,6 +278,11 @@ bash scripts/backup-usb.sh status
 terminal; `backup-usb.sh status` shows the enrolled drive and a last successful copy; the drive holds
 `warehouse-backups/<name>/warehouse-<time>.tar.enc`.
 
+**From now on the drive stays plugged in.** Each night, after the nightly backup of step 9 has been made and checked, that same backup is
+copied to the drive. No second backup is made and the app is not closed for it. If you would rather plug the drive in only now and
+then, switch the daily copy off; every later setup and upgrade keeps that choice:
+`sudo bash scripts/backup-usb.sh setup --state "$WAREHOUSE_STATE_DIR" --no-daily`.
+
 **If it fails**
 - `setup --enroll` refuses: the key copy is not confirmed; repeat `backup-key-escrow.sh show`.
 - `drive too small: needs X, has Y`: use a larger drive (it needs about three archives plus about 5 GiB of saved images).
@@ -342,7 +347,7 @@ the app. During an internet outage the app works on the warehouse Wi-Fi, but a p
 ## After the install
 
 - **Upgrades:** `bash upgrade.sh vX.Y.Z` from the checkout, with `WAREHOUSE_STATE_DIR` set ([Rerun and upgrade](OPERATOR_INSTALL.md#rerun-and-upgrade)).
-- **Backups:** plug the enrolled drive in; check with `bash scripts/backup-usb.sh status`
+- **Backups:** leave the enrolled drive plugged in, it gets each night's backup; you are warned when its last copy is 2 days old. Check with `bash scripts/backup-usb.sh status`
   ([USB backup drive](OPERATOR_INSTALL.md#usb-backup-drive)). Everything about restore is in [Backup and restore](OPERATOR_INSTALL.md#backup-and-restore).
 - **Off-site copy (optional):** a second copy of the backups in a cloud bucket; it needs `rclone` installed ([Off-site copy](OPERATOR_INSTALL.md#off-site-copy-optional)).
 - **Help:** [SUPPORT.md](../SUPPORT.md) (say your release, `git describe --tags`, and attach the output of `node scripts/doctor.mjs`).

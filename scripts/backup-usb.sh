@@ -3,16 +3,22 @@
 #   setup --state DIR [--enroll DEV] [--daily|--no-daily] [--fresh-backup|--no-fresh-backup] [--encrypt|--no-encrypt] [--keep N]
 #                          root (sudo): install the udev rule, systemd units and root helper; enroll a drive.
 #                          Run again after every checkout update: an option that is not given keeps the
-#                          value the previous setup stored (except that an installation set up before encryption became
-#                          the default, and never told `--no-encrypt`, is switched to encrypted archives).
+#                          value the previous setup stored (except that an installation set up before encryption, or the
+#                          daily copy, became the default, and never told `--no-encrypt` or `--no-daily`, is switched to it).
 #   enroll --device DEV    root: allow another drive (writes a signed enrolment marker onto it)
 #   uninstall              root: remove the rule, units, helper and configuration; drives are untouched
 #   status                 installation user, read-only: installation, enrolled drives, last result
 #   run --device NAME      installation user (the service runs this): a fresh backup only if the newest verified one is
 #                          older than 20 hours, copy the newest verified backup as one archive, verify it, prune, record
 #   mount NAME | unmount NAME | scan
-#                          root, run by systemd from the installed helper copy
+#                          root, run by systemd from the installed helper copy (scan: the hourly check of the daily copy)
 #   refused NAME UUID TEXT internal: the root helper, as the installation user, records a drive it did not mount
+#   due UUID               internal: the root helper, as the installation user, asks which nightly backup a drive is to get now
+# The daily copy (on unless `setup --no-daily` was typed) is for a drive that stays attached. Every hour `scan` looks whether the nightly
+# pass has proved a backup (<state>/config/backup-nightly, written by scripts/watch-daily.sh the moment its verify passed) that the attached
+# drive was not given yet, and then starts one run for it. So the copy follows the night's backup however long the pass takes, however often it is
+# tried again and whenever the host was off, without knowing the time of the pass. It copies that backup and never takes one itself. Each backup is
+# offered to a drive once (<state>/config/usb-backup.daily); a copy that failed is alerted, and the next night's is the next try.
 # Only enrolled drives receive a backup. Enrolment is not the volume serial alone, which is 32 bits
 # and can be copied: enroll writes warehouse-backups/.drive-enrolment onto the drive, an HMAC made
 # with the backup key (<state>/config/backup.key) over the filesystem UUID, the partition UUID and
@@ -57,8 +63,10 @@ HELPER="$LIBEXEC/warehouse-usb-backup"
 UNIT=warehouse-usb-backup
 TOP=warehouse-backups
 ENROLMENT=.drive-enrolment
+BACKUP_NAME='^warehouse-[0-9]{8}T[0-9]{6}Z$'
 LAST_ERR=''
 RECORDED=1
+COPY_MARK=''
 TMPDIRS=()
 
 die() { LAST_ERR="$*"; echo "$*" >&2; exit 1; }
@@ -98,11 +106,15 @@ enrolled() { [[ -f "$DRIVES" ]] && grep -qxF -- "$D_UUID $D_PARTUUID" "$DRIVES";
 # refusal is recorded where they read it, written as the installation user (the state
 # directory is that user's; root does not write into it).
 record_refusal() {
-  local name="$1" message="$2" uid gid
-  uid="$(conf_get UID)"; gid="$(conf_get GID)"
-  [[ "$uid" =~ ^[1-9][0-9]*$ && "$gid" =~ ^[0-9]+$ ]] || return 0
-  setpriv --reuid "$uid" --regid "$gid" --clear-groups -- /bin/bash "$SELF" refused "$name" "$D_UUID" "$message" ||
+  as_installation_user refused "$1" "$D_UUID" "$2" ||
     echo 'Could not record this in the installation state; bash scripts/backup-usb.sh status will not show it.' >&2
+}
+# A step of this script as the installation user. Its input is closed: the caller may be reading the root-only drive list.
+as_installation_user() {
+  local uid gid
+  uid="$(conf_get UID)"; gid="$(conf_get GID)"
+  [[ "$uid" =~ ^[1-9][0-9]*$ && "$gid" =~ ^[0-9]+$ ]] || return 1
+  setpriv --reuid "$uid" --regid "$gid" --clear-groups -- /bin/bash "$SELF" "$@" < /dev/null
 }
 not_enrolled() {
   local message
@@ -239,7 +251,7 @@ kept_setting() {
 }
 
 cmd_setup() {
-  local stack project state='' enroll='' daily='' fresh='' encrypt='' keep='' uid gid user group old legacy encrypt_set switched='' stored_encrypt escrow=unknown
+  local stack project state='' enroll='' daily='' fresh='' encrypt='' keep='' uid gid user group old legacy encrypt_set switched='' stored_encrypt escrow=unknown daily_set=default daily_switched=0 stored_daily
   while (($#)); do
     case "$1" in
       --state) (($# > 1)) || usage; state="$2"; shift 2 ;;
@@ -273,9 +285,18 @@ cmd_setup() {
   old="$(conf_get STATE)"
   [[ -z "$old" || "$old" == "$state" ]] || die "USB backup is already set up for $old; run uninstall first."
   # Setup is run again after every checkout update, usually with nothing but --state.
-  # That must not switch encryption or the daily timer off: only a named option changes a choice.
-  daily="$(kept_setting "$daily" DAILY no)"; fresh="$(kept_setting "$fresh" FRESH_BACKUP yes)"
+  # That must not switch encryption or the daily copy off: only a named option changes a choice.
+  fresh="$(kept_setting "$fresh" FRESH_BACKUP yes)"
   keep="$(kept_setting "$keep" KEEP 3 '^[1-9][0-9]?$')"
+  # The daily copy is the default. A stored `no` is kept only when the operator typed --no-daily (DAILY_SET=typed); one that is
+  # merely the old default, or a configuration from before the option, is switched to `yes`, with a notice below.
+  stored_daily="$(conf_get DAILY)"
+  if [[ -n "$daily" ]]; then daily_set=typed
+  elif [[ "$stored_daily" == yes || "$stored_daily" == no ]] && [[ "$(conf_get DAILY_SET)" == typed ]]; then daily="$stored_daily"; daily_set=typed
+  else
+    daily=yes
+    [[ -z "$old" || "$stored_daily" == yes ]] || daily_switched=1
+  fi
   # Encryption is the default. A stored `no` is kept only when the operator typed --no-encrypt (ENCRYPT_SET=typed); a `no`
   # that is merely the old default is switched to `yes`, with a notice below, because it was never a choice.
   stored_encrypt="$(conf_get ENCRYPT)"
@@ -302,7 +323,7 @@ cmd_setup() {
   (umask 022; mkdir -p "$LIBEXEC" "$UNITS")
   install -m 0755 -- "$SELF" "$HELPER"; chown root:root "$HELPER"
   local tmp; tmp="$(mktemp "$CONF.XXXXXX")"
-  printf 'STATE=%s\nCHECKOUT=%s\nUSER=%s\nUID=%s\nGID=%s\nFRESH_BACKUP=%s\nDAILY=%s\nENCRYPT=%s\nENCRYPT_SET=%s\nKEEP=%s\n' "$state" "$ROOT" "$user" "$uid" "$gid" "$fresh" "$daily" "$encrypt" "$encrypt_set" "$keep" > "$tmp"
+  printf 'STATE=%s\nCHECKOUT=%s\nUSER=%s\nUID=%s\nGID=%s\nFRESH_BACKUP=%s\nDAILY=%s\nENCRYPT=%s\nENCRYPT_SET=%s\nKEEP=%s\nDAILY_SET=%s\n' "$state" "$ROOT" "$user" "$uid" "$gid" "$fresh" "$daily" "$encrypt" "$encrypt_set" "$keep" "$daily_set" > "$tmp"
   chmod 0644 "$tmp"; mv -f -- "$tmp" "$CONF"
   # The enrolment list names the drives; only root reads it.
   [[ -f "$DRIVES" ]] || : > "$DRIVES"
@@ -330,20 +351,20 @@ TimeoutStartSec=6h
 EOF
   cat > "$UNITS/$UNIT-scan.service" <<EOF
 [Unit]
-Description=Start warehouse USB backups for attached enrolled drives
+Description=Copy the nightly warehouse backup to an attached enrolled drive that does not have it yet
 
 [Service]
 Type=oneshot
 ExecStart=$HELPER scan
 EOF
   cat > "$UNITS/$UNIT.timer" <<EOF
+# Every hour, not at one time of the night: the check starts a copy only when the nightly pass is over and has proved a backup that the
+# attached drive was not given yet, so once a night. It needs no Persistent=: a host that was off looks within the hour after its start.
 [Unit]
-Description=Daily warehouse USB backup for a drive that stays attached
+Description=Daily warehouse USB backup for a drive that stays attached (hourly check)
 
 [Timer]
-OnCalendar=daily
-RandomizedDelaySec=30min
-Persistent=true
+OnCalendar=hourly
 Unit=$UNIT-scan.service
 
 [Install]
@@ -355,6 +376,19 @@ EOF
   if [[ "$daily" == yes ]]; then systemctl enable --now "$UNIT.timer"; else systemctl disable --now "$UNIT.timer" >/dev/null 2>&1 || true; fi
 
   echo "USB backup is set up for $state, running as $user (fresh backup on attach: $fresh, daily timer: $daily, encrypted archives: $encrypt, archives kept on a drive: $keep)."
+  if [[ "$daily" == yes ]]; then
+    if ((daily_switched)); then
+      echo "NOTICE: the daily copy to the USB drive was off here, which was the default of earlier releases. It is now on by default, so this setup switched it on: while an enrolled drive stays plugged in, each night's backup is copied to it when it is finished. No second backup is made and the app is not closed for it. To switch it off, and keep it off: sudo bash scripts/backup-usb.sh setup --state $state --no-daily"
+    else
+      echo "Daily copy: on. Leave the drive plugged in; each night's backup is copied to it once. Switch it off with --no-daily."
+    fi
+    # The nightly pass (scripts/watch-timer.sh) is the only thing that makes the backup this copy takes. Its unit, or the checker unit of an
+    # installation from before that unit, carries the time of the pass.
+    grep -qs '^Environment=WAREHOUSE_WATCH_DAILY_AT=' -- "$UNITS/${stack%-stack}-daily.service" "$UNITS/${stack%-stack}-watch.service" ||
+      echo "NOTE: no nightly backup is installed for this state yet, so the daily copy has nothing to take. Run: sudo bash scripts/watch-timer.sh install --state $state"
+  else
+    echo 'Daily copy: off (switched off with --no-daily). The drive gets a copy only when it is attached. Switch it on with --daily.'
+  fi
   if [[ "$encrypt" == yes ]]; then
     echo "Archives are encrypted with the backup key $state/config/backup.key. Without a copy of that key, kept away from this machine and from the drive, the archives cannot be restored after the host is lost."
     if [[ -n "$switched" ]]; then
@@ -381,7 +415,7 @@ EOF
     record_refusal '' "Drive $D_UUID was enrolled by an earlier release and is no longer accepted; nothing is copied to it. Attach it and enroll it again: sudo bash scripts/backup-usb.sh enroll --device /dev/sdX1"
   done <<<"$legacy"
   [[ -s "$DRIVES" ]] || echo 'No drive is enrolled yet: attach the exFAT USB drive and run: sudo bash scripts/backup-usb.sh enroll --device /dev/sdX1'
-  echo "From now on, attaching an enrolled drive runs the backup; it is unmounted when done."
+  echo "From now on, attaching an enrolled drive runs the backup; it is unmounted when done and may stay plugged in."
   echo "Watch a run:  journalctl -f -u '$UNIT@*'      Last result:  bash scripts/backup-usb.sh status"
   echo 'After updating this checkout, run setup again so the installed root helper matches it; the choices above are kept unless you name another (--no-encrypt, --no-daily, --fresh-backup, --keep N).'
 }
@@ -428,6 +462,8 @@ cmd_unmount() {
   local name targets t ours=0 failed=0
   name="$(kname "${1:-}")"
   require_root unmount
+  # The run is over (this is its last step, also after a failure): the next one is a daily copy only when scan says so again.
+  rm -f -- "$RUNDIR/daily.$name"
   # Unmount every mount of an enrolled drive so it is safe to remove; otherwise only our own mount.
   if ( probe_drive "$name" >/dev/null 2>&1 && enrolled ) 2>/dev/null; then
     targets="$(findmnt -n -o TARGET -S "/dev/$name" 2>/dev/null || true)"
@@ -445,18 +481,30 @@ cmd_unmount() {
   if ((ours == 0)); then echo "/dev/$name is unmounted; it is safe to remove the drive."; fi
 }
 
+# The hourly check of the daily copy: starts a run for an attached enrolled drive that the newest proved nightly backup was not given to yet
+# (cmd_due decides that, as the installation user). One drive per check: two runs at once would only wait for each other's lock. A drive that is
+# not attached is no fault here; the age of the last copy is what warns (scripts/usb-backup-status.mjs).
 cmd_scan() {
-  local uuid name started=0
+  local uuid name night mark attached=0
   require_root scan
   [[ -f "$DRIVES" ]] || die 'No drives are enrolled.'
   while read -r uuid _; do
     [[ -n "$uuid" ]] || continue
     name="$(lsblk -nr -o NAME,UUID 2>/dev/null | awk -v u="$uuid" '$2 == u { print $1; exit }')"
     [[ -n "$name" ]] || continue
-    systemctl start --no-block "$UNIT@$name.service"; started=$((started + 1))
-    echo "Started the backup for drive $uuid (/dev/$name)."
+    attached=1
+    night="$(as_installation_user due "$uuid")" || continue   # it said why
+    [[ "$night" =~ $BACKUP_NAME ]] || die "Unexpected answer to which backup is due: $night"
+    # Tells the run that it is the daily copy, and of which backup. The drive's own unit is used, so that attaching the drive at this moment
+    # and the daily copy are one run, not two.
+    name="$(kname "$name")"; mark="$RUNDIR/daily.$name"
+    mkdir -p -m 0755 "$RUNDIR"
+    printf '%s\n' "$night" > "$mark"; chmod 0644 "$mark"
+    systemctl start --no-block "$UNIT@$name.service" || { rm -f -- "$mark"; die "Could not start $UNIT@$name.service."; }
+    echo "Started the daily copy of $night to drive $uuid (/dev/$name)."
+    return 0
   done < "$DRIVES"
-  ((started)) || echo 'No enrolled drive is attached.'
+  ((attached)) || echo 'No enrolled drive is attached.'
 }
 
 # ---------------------------------------------------------------- installation user
@@ -524,6 +572,30 @@ backup_candidates() {
   done < <(find "$STATE/backups" -mindepth 1 -maxdepth 1 -type d -name 'warehouse-*' -printf '%f\n' 2>/dev/null | LC_ALL=C sort -r)
 }
 backup_epoch() { local t="${1#warehouse-}"; date -u -d "${t:0:4}-${t:4:2}-${t:6:2} ${t:9:2}:${t:11:2}:${t:13:2}" +%s 2>/dev/null || echo 0; }
+
+# The newest backup that the nightly pass made and proved (scripts/watch-daily.sh writes its name when the verify passed), or nothing. Not taken from
+# backups-verified.list, which also holds the backup of an upgrade and misses one that could not be recorded, nor from the result of the pass, which
+# is `failed` when the pass was cut short after the proof (its time limit during the off-site copy).
+nightly_backup() {
+  local file="$STATE/config/backup-nightly" name=''
+  [[ -f "$file" && ! -L "$file" ]] || return 0
+  read -r name < "$file" || true
+  if [[ "$name" =~ $BACKUP_NAME && -d "$STATE/backups/$name" && ! -L "$STATE/backups/$name" ]]; then printf '%s\n' "$name"; fi
+}
+# config/usb-backup.daily: one "<filesystem UUID> <backup name>" line per drive, the nightly backup it was given (or offered) last.
+note_nightly() {
+  local file="$STATE/config/usb-backup.daily" tmp
+  tmp="$(mktemp "$STATE/config/.usb-backup.daily.XXXXXX")"
+  { grep -v -- "^$1 " "$file" 2>/dev/null || true; printf '%s %s\n' "$1" "$2"; } > "$tmp"
+  mv -f -- "$tmp" "$file"
+}
+# True while a process holds the operator lock. /proc/locks is read, as scripts/watch.mjs does (lockIsHeld): trying the lock, even for an
+# instant, could make an operator command that starts just then fail.
+lock_is_held() {
+  local inode
+  inode="$(stat -c %i -- "$STATE/config/operator.lock" 2>/dev/null)" || return 1
+  awk -v inode="$inode" '!/->/ && $2 == "FLOCK" { n = split($6, part, ":"); if (part[n] == inode) found = 1 } END { exit !found }' /proc/locks
+}
 
 # Makes room for an archive of NEED bytes on the drive by deleting the oldest valid archives of this installation while more
 # than one remains (the newest valid archive is never deleted). Returns 1 when the room cannot be made; ROOM_MSG says why.
@@ -738,13 +810,14 @@ on_run_exit() {
   local status=$?
   local d
   for d in "${TMPDIRS[@]}"; do [[ ! -d "$d" ]] || rm -rf -- "$d"; done
+  [[ -z "$COPY_MARK" ]] || rm -f -- "$COPY_MARK"
   ((RECORDED)) || record failed "${LAST_ERR:-run stopped unexpectedly (exit $status)}"
   exit "$status"
 }
 
 cmd_run() {
-  local name mp data_mm mp_mm label n archive newest candidate unsigned first_unsigned tmp instance_id id_file marker recorded plain=0 state copy_rc small avail age f base
-  local -a cands=()
+  local name mp data_mm mp_mm label n archive newest candidate unsigned first_unsigned tmp instance_id id_file marker recorded plain=0 state copy_rc small avail age f base daily=0 night='' boot_id
+  local -a cands=() others=()
   while (($#)); do case "$1" in --device) (($# > 1)) || usage; DEVICE="$2"; shift 2 ;; *) usage ;; esac; done
   [[ -n "$DEVICE" ]] || usage
   [[ "$(id -u)" != 0 ]] || die 'run copies as the installation user, never as root.'
@@ -787,9 +860,16 @@ cmd_run() {
   fi
   echo "Backing up to drive $D_UUID ($DEVICE, mounted at $mp)."
 
+  # Started by the hourly check of the daily copy (cmd_scan): it takes the backup the night already made, never one of its own, however old
+  # that backup is by now. Otherwise the drive was attached.
+  if [[ -f "$RUNDIR/daily.$name" ]]; then
+    daily=1; read -r night < "$RUNDIR/daily.$name" || true
+    if [[ ! "$night" =~ $BACKUP_NAME || ! -d "$STATE/backups/$night" || -L "$STATE/backups/$night" ]]; then night=''; fi
+    echo "Daily copy of the nightly backup${night:+ $night}: no fresh backup is taken."
+  fi
   # A fresh backup stops the write-facing services briefly, so it is taken only when the newest verified backup is older than
   # 20 hours: a drive attached in the morning after the night's backup copies that one and stops nothing.
-  if [[ "${WAREHOUSE_USB_BACKUP_FRESH:-yes}" != no ]]; then
+  if ((daily == 0)) && [[ "${WAREHOUSE_USB_BACKUP_FRESH:-yes}" != no ]]; then
     mapfile -t cands < <(backup_candidates)
     age=-1
     if ((${#cands[@]})); then age=$(( $(date +%s) - $(backup_epoch "${cands[0]}") )); fi
@@ -805,6 +885,11 @@ cmd_run() {
   fi
   exec 9>"$STATE/config/operator.lock"
   flock -w "$LOCK_WAIT" 9 || die "Another operator command held the lock for ${LOCK_WAIT}s; nothing was copied."
+  # From here to its end the run holds the lock and stops no service. The mark names it (as scripts/backup.sh names itself in
+  # config/maintenance-owner), so that the 5-minute checker keeps watching the cold rooms meanwhile (scripts/watch.mjs, runningUsbCopy).
+  boot_id="$(tr -d '[:space:]' < /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
+  COPY_MARK="$STATE/config/usb-backup.running"
+  printf 'backup %s %s%s\n' "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${boot_id:+ $boot_id}" > "$COPY_MARK" || true
 
   label="$(basename "$STATE" | tr -c 'A-Za-z0-9._\n-' '_')"
   [[ -n "$label" && "$label" != . && "$label" != .. ]] || die "Cannot derive a safe directory name from $STATE."
@@ -838,6 +923,11 @@ cmd_run() {
   # Only the newest verified backup is copied, as one archive: the drive keeps the newest few, so an older local backup is
   # not copied now. A backup that fails its own check is named and the next older one is tried.
   if ((FRESH_TAKEN)); then mapfile -t cands < <(backup_candidates all); else mapfile -t cands < <(backup_candidates); fi
+  # The daily copy asks for the night's backup by name: it was proved, also when it is not on the verified list.
+  if [[ -n "$night" ]]; then
+    for n in "${cands[@]}"; do [[ "$n" == "$night" ]] || others+=("$n"); done
+    cands=("$night" "${others[@]}")
+  fi
   if ((${#cands[@]} == 0)); then fail 'there is no verified or signed backup to copy; take one with npm run db:backup'; fi
   for n in "${cands[@]}"; do
     archive="$DEST/$n.$SUFFIX"
@@ -933,14 +1023,34 @@ cmd_run() {
   fi
   if ((FAILED)); then record failed "$FAILURES"; exit 1; fi
   record ok "copied $COPIED, already present $PRESENT, pruned $PRUNED, unencrypted removed $PLAIN_REMOVED, restore verified $n, saved images $IMAGES_NOTE"
+  # A drive that was attached and now holds the night's backup, or a newer one, needs no daily copy of it as well.
+  night="$(nightly_backup)"
+  if [[ -n "$night" && ! "$n" < "$night" ]]; then note_nightly "$D_UUID" "$night" || true; fi
 }
 
 # Internal: called by the root helper through setpriv, as the installation user.
+own_state() {
+  STATE="$(conf_get STATE)"
+  [[ -n "$STATE" && -d "$STATE/config" && ! -L "$STATE/config" && -O "$STATE/config" ]] || die "$CONF names no operator state of this user."
+}
+# Prints the nightly backup that the drive is to be given now and notes that it was offered; else says why not and ends with 3.
+cmd_due() {
+  local uuid="${1:-}" night
+  [[ "$(id -u)" != 0 ]] || die 'due reads the state as the installation user, never as root.'
+  own_state
+  [[ "$uuid" =~ ^[A-Za-z0-9-]+$ ]] || usage
+  night="$(nightly_backup)"
+  if [[ -z "$night" ]]; then echo 'Nothing to copy: no nightly backup has been made and proved yet (node scripts/watch.mjs status).' >&2; exit 3; fi
+  if grep -qxF -- "$uuid $night" "$STATE/config/usb-backup.daily" 2>/dev/null; then echo "Nothing to copy: drive $uuid was given $night, the newest proved nightly backup." >&2; exit 3; fi
+  # The nightly pass goes on after the proof (clean-up, off-site copy), and a run would wait 15 minutes for its lock and then fail.
+  if lock_is_held; then echo "An operator command is running (the nightly pass, or another one): the copy of $night waits for the next check." >&2; exit 3; fi
+  note_nightly "$uuid" "$night"
+  printf '%s\n' "$night"
+}
 cmd_refused() {
   local name="${1:-}" uuid="${2:-}" message="${3:-}"
   [[ "$(id -u)" != 0 ]] || die 'refused records as the installation user, never as root.'
-  STATE="$(conf_get STATE)"
-  [[ -n "$STATE" && -d "$STATE/config" && ! -L "$STATE/config" && -O "$STATE/config" ]] || die "$CONF names no operator state of this user."
+  own_state
   [[ "$uuid" =~ ^[A-Za-z0-9-]+$ && -n "$message" ]] || usage
   [[ -z "$name" ]] || DEVICE="/dev/$(kname "$name")"
   RESULT_FILE="$STATE/config/usb-backup.last"; D_UUID="$uuid"
@@ -968,6 +1078,9 @@ cmd_status() {
   done
   if [[ "$(conf_get ENCRYPT)" == no && "$(conf_get ENCRYPT_SET)" != typed ]]; then
     echo 'WARNING: archives are still written unencrypted, which was the default of earlier releases. Run setup again (sudo bash scripts/backup-usb.sh setup --state "$WAREHOUSE_STATE_DIR"): it switches them to encrypted archives.'
+  fi
+  if [[ "$(conf_get DAILY)" != yes && "$(conf_get DAILY_SET)" != typed ]]; then
+    echo 'WARNING: the daily copy to a drive that stays plugged in is off, which was the default of earlier releases. Run setup again (sudo bash scripts/backup-usb.sh setup --state "$WAREHOUSE_STATE_DIR"): it switches it on; --no-daily keeps it off.'
   fi
   if conf_encrypts && [[ -f "$state/config/backup.key" ]]; then
     load_backup_key_lib
@@ -1007,6 +1120,7 @@ case "$sub" in
   scan) cmd_scan "$@" ;;
   run) cmd_run "$@" ;;
   refused) cmd_refused "$@" ;;
+  due) cmd_due "$@" ;;
   status) cmd_status "$@" ;;
   -h|--help|help) usage ;;
   *) usage ;;

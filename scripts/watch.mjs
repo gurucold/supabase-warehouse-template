@@ -24,7 +24,8 @@
 // pass is tried again after an hour, at most 3 times a day. The daily timer fires at --daily-at and each of the 5 hours
 // after it, and a trigger with nothing to do exits at once. `run` and `daily` write different keys of the state file (under
 // a lock file: withStateLock). While the pass holds the operator lock `run` keeps the checks that do not need the stopped
-// services going (PASS_SAFE_CHECKS) and calls the lock stuck only after the pass's own 4 hours (jobStaleMs).
+// services going (PASS_SAFE_CHECKS) and calls the lock stuck only after the pass's own 4 hours (jobStaleMs). A copy to the USB drive
+// (scripts/backup-usb.sh), which holds the lock after the pass every night, is treated the same way, with its own 6 hours (usbCopyMs).
 // An installation whose checker unit is from before the split (it sets WAREHOUSE_WATCH_DAILY_AT) still has the backup inside
 // `run`: `run` makes it as it always did, and raises daily_timer_legacy at once, naming the command that installs the daily timer.
 // Pruning keeps the newest 7 backup directories of this installation in $STATE/backups; backups made by hand there
@@ -86,6 +87,8 @@ export const LIMITS = {
   // "An hour" less 2 minutes: the daily timer fires on the hour, and a start a few seconds late must not push a retry
   // to the trigger after.
   dailyRetryMs: HOUR - 2 * MIN, dailyHardMs: 3 * HOUR + 45 * MIN,
+  // A copy to the USB drive that holds the operator lock longer than this is stuck (its unit's TimeoutStartSec).
+  usbCopyMs: 6 * HOUR,
   futureBackupMs: HOUR,
   // Rate limiting: more than 2% of the gateway's requests in 5 minutes answered 429 (judged from 50 requests up), or more
   // than 20 of them whatever the total. SMS, checked every hour: more than 20% of the last 24 hours' code requests (judged from
@@ -1379,10 +1382,11 @@ export function checkSensors(ctx) {
   const now = ctx.now();
   // No grace for a container that restarted in the last hour (the rule of checkServices), nor for a start time far in the future
   // (the clock moved back; a little skew is allowed).
-  // During the daily pass the history is not touched (an OOM kill or a restart noted now would be forgotten before its own check runs again):
-  // Docker's own restart counter tells a crash then.
-  const tracked = ctx.passHolds ? [] : track(ctx);
-  const restarted = c => (ctx.passHolds ? c.restartCount > 0 : (tracked.find(t => t.c.service === c.service)?.st.events.length ?? 0) > 0);
+  // During the daily pass or a copy to the USB drive the history is not touched (an OOM kill or a restart noted now would be forgotten before
+  // its own check runs again): Docker's own restart counter tells a crash then.
+  const partial = ctx.passHolds || ctx.usbHolds;
+  const tracked = partial ? [] : track(ctx);
+  const restarted = c => (partial ? c.restartCount > 0 : (tracked.find(t => t.c.service === c.service)?.st.events.length ?? 0) > 0);
   const own = ctx.containers().filter(c => ['db', 'sensor-bridge'].includes(c.service) && c.status === 'running');
   const feed = readingsFeed(ctx);
   const settling = feed.held || own.some(c => now - Date.parse(c.startedAt) > -MIN && now - Date.parse(c.startedAt) < limitMs && !restarted(c))
@@ -1413,6 +1417,7 @@ export function checkSensors(ctx) {
 //            The file is missing for some minutes at both ends of a stop: the gateway is closed just before it is written, and `maintenance.sh off`
 //            removes it before the gateway is open again. No silence is reported then either: at the first end the hubs were heard from minutes
 //            ago (the limit is never under 16 minutes), at the other the services have just been started (sinceMs).
+//            Never during a copy to the USB drive (ctx.usbHolds): it stops no service, so a sensor that is quiet then is reported.
 //   sinceMs  when the newest of them, or the database or the bridge, was started; one that Docker restarted after a crash does not count.
 //            null when the containers cannot be listed.
 const FEED_SERVICES = ['gateway', 'functions', 'rest', 'db', 'sensor-bridge'];
@@ -1902,8 +1907,9 @@ export function uptimeMs(ctx) {
   const seconds = Number.parseFloat(String(ctx.readText(join(ctx.proc, 'uptime')) ?? '').trim().split(/\s+/)[0]);
   return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : null;
 }
-// 'gone', 'running', or null when it cannot be told (no boot id in the tag or on the host, a process that cannot be read).
-export function backupProcess(ctx, owner) {
+// 'gone', 'running', or null when it cannot be told (no boot id in the tag or on the host, a process that cannot be read). `script`: what the
+// process that wrote the tag runs.
+export function backupProcess(ctx, owner, script = 'backup.sh') {
   if (!owner?.bootId) return null;
   const boot = String(ctx.readText(join(ctx.proc, 'sys/kernel/random/boot_id')) ?? '').trim();
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(boot)) return null;
@@ -1912,7 +1918,14 @@ export function backupProcess(ctx, owner) {
   const cmdline = ctx.readText(join(ctx.proc, String(owner.pid), 'cmdline'));
   if (cmdline === null) return null;
   // The pid was reused by another program in this boot: the backup is gone. Its own process runs `bash .../scripts/backup.sh`.
-  return /(^|\0|\/)backup\.sh(\0|$)/.test(cmdline) ? 'running' : 'gone';
+  return cmdline.split('\0').some(arg => arg.split('/').pop() === script) ? 'running' : 'gone';
+}
+// The copy to the USB drive that holds the operator lock, or null: scripts/backup-usb.sh writes the same tag as backup.sh into
+// config/usb-backup.running once it has the lock, and removes it at its end. A copy that was killed left the file, but its process is gone.
+export const usbRunningPath = state => join(state, 'config/usb-backup.running');
+export function runningUsbCopy(ctx) {
+  const owner = parseOwnerTag(ctx.readText(usbRunningPath(ctx.state)));
+  return owner && backupProcess(ctx, owner, 'backup-usb.sh') === 'running' ? owner : null;
 }
 // { state: 'ready' | 'waiting' | 'no', owner }: 'ready' when every condition but the health of the services holds, 'waiting' when only the
 // wait after the boot is left. The operator lock is judged here too.
@@ -2611,7 +2624,8 @@ export async function sendSupportReport(ctx, { planned = null } = {}) {
 // ---------------------------------------------------------------- the run
 // The checks that need none of the services the backup stops (the gateway, functions, rest, storage, the pooler): while the daily pass
 // holds the operator lock these keep running. The others would only report the stop. The two sensor checks read the database, which the backup
-// never stops, and know when the readings are held up by the stop (readingsFeed), so a cold room is watched all night (WH-713).
+// never stops, and know when the readings are held up by the stop (readingsFeed), so a cold room is watched all night (WH-713). The same checks
+// go on during a copy to the USB drive: it stops nothing, but it reads and writes for an hour or more, which the others could take for a fault (WH-712).
 export const PASS_SAFE_CHECKS = ['cpu', 'memory', 'disk', 'database', 'backups', 'break_glass', 'sensors_stale', 'sensor_alerts'];
 // A pass the state calls running and younger than jobStaleMs (the daily unit's own limit): the holder of the lock, if it is held.
 const dailyPassRunning = (data, now) => Boolean(data.dailyRunning) && data.dailyRunning.startedAt <= now && now - data.dailyRunning.startedAt < LIMITS.jobStaleMs;
@@ -2626,17 +2640,22 @@ export async function runOnce(deps, { checks = CHECKS, heal = selfHeal, reopen =
   const legacy = Boolean(deps.env?.WAREHOUSE_WATCH_DAILY_AT);
   let stuck = false;
   let passHolds = false;
+  let usbHolds = false;
   if (lockIsHeld(ctx)) {
     // Backup, restore, setup and stop stop services on purpose: judge nothing while one runs, unless it hangs. The daily pass
     // is such a command that runs for hours by design: the checks that do not need the stopped services go on, and the lock
-    // is called stuck only after the pass's own limit (jobStaleMs, 4 h, the daily unit's TimeoutStartSec) instead of 2 hours.
+    // is called stuck only after the pass's own limit (jobStaleMs, 4 h, the daily unit's TimeoutStartSec) instead of 2 hours. So is a copy
+    // to the USB drive, counted from its own start: it follows the pass, and no run may have seen the lock free between the two.
     // Any other command: after 2 hours, an upgrade after upgradeStuckMs (2 hours at least). Either way a lock cannot stay unnoticed for longer than a day.
     if (data.busySince === null || data.busySince > now) data.busySince = now;
-    passHolds = dailyPassRunning(data, now);
+    const usbCopy = runningUsbCopy(ctx);
+    usbHolds = usbCopy !== null;
+    if (usbHolds) data.busySince = Math.max(data.busySince, Math.min(usbCopy.startedAt, now));
+    passHolds = !usbHolds && dailyPassRunning(data, now);
     // An upgrade holds the lock for a backup, the proof that it restores and the migrations: its limit follows how long those took last time.
-    const limit = passHolds ? LIMITS.jobStaleMs : upgradeRecordExists(deps.state) ? upgradeStuckMs(deps.state) : LIMITS.busyGiveUpMs;
-    if (now - data.busySince >= limit) { stuck = true; passHolds = false; }
-    else if (!passHolds) {
+    const limit = usbHolds ? LIMITS.usbCopyMs : passHolds ? LIMITS.jobStaleMs : upgradeRecordExists(deps.state) ? upgradeStuckMs(deps.state) : LIMITS.busyGiveUpMs;
+    if (now - data.busySince >= limit) { stuck = true; passHolds = false; usbHolds = false; }
+    else if (!passHolds && !usbHolds) {
       saveState(deps.state, data, deps.fsApi, { claim: keepEnded(ctx) });
       await pingExternalHeartbeat(ctx);   // the checker is alive; it is the operator command that is busy
       await sendSupportReport(ctx, { planned: plannedStop(ctx) });
@@ -2650,15 +2669,17 @@ export async function runOnce(deps, { checks = CHECKS, heal = selfHeal, reopen =
     }
   }
   ctx.passHolds = passHolds;
-  const { results, ran } = await runChecks(ctx, passHolds ? checks.filter(([name]) => PASS_SAFE_CHECKS.includes(name)) : checks);
+  ctx.usbHolds = usbHolds;
+  const partial = passHolds || usbHolds;   // only the checks that need none of the other services, and no self-healing
+  const { results, ran } = await runChecks(ctx, partial ? checks.filter(([name]) => PASS_SAFE_CHECKS.includes(name)) : checks);
   // Not while an operator command holds the lock (it stops services on purpose), nor while it is stuck.
-  if (heal && !stuck && !passHolds) {
+  if (heal && !stuck && !partial) {
     const healed = await runChecks(ctx, [['self_heal', heal]]);
     results.push(...healed.results);
     for (const name of healed.ran) ran.add(name);
   }
   // The LAN fallback follows a changed address (WH-700), under the same conditions as self-healing.
-  if (follow && !stuck && !passHolds) {
+  if (follow && !stuck && !partial) {
     const followed = await runChecks(ctx, [['lan_follow', follow]]);
     results.push(...followed.results);
     for (const name of followed.ran) ran.add(name);
@@ -2683,10 +2704,10 @@ export async function runOnce(deps, { checks = CHECKS, heal = selfHeal, reopen =
   saveState(deps.state, data, deps.fsApi, { claim: keepEnded(ctx) });
   ctx.alertLog().ensure();   // the record exists after the first run, whether or not a channel is set
   await pingExternalHeartbeat(ctx);
-  await sendSupportReport(ctx, { planned: plannedStop(ctx, { stuck, passHolds }) });
+  await sendSupportReport(ctx, { planned: plannedStop(ctx, { stuck, passHolds: partial }) });
   // The old unit's pass, as it always ran (the old unit allows it 4 hours): after the checks, the alert and the ping, so none
   // of them waits for it and a crash of the pass loses nothing already saved.
-  if (legacy && !stuck && !passHolds) {
+  if (legacy && !stuck && !partial) {
     await runDaily(ctx, data, dailyHealthy(results), dailyRunner, ctx.secrets());
     saveState(deps.state, data, deps.fsApi, { daily: true });
   }

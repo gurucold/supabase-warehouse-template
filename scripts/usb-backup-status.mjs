@@ -3,7 +3,7 @@
 // the last copy is recent and successful (the saved images included) and,
 // when archives are encrypted, the operator has confirmed a copy of the backup key. It warns first when the installation
 // still writes readable archives although nobody typed --no-encrypt: it never ran `backup-usb.sh setup` after encryption
-// became the default.
+// became the default. A copy is old after 2 days where the daily copy is on (DAILY=yes: the drive stays plugged in), after 7 where it is off.
 import { readFileSync, lstatSync } from 'node:fs';
 import { createHmac } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -72,9 +72,16 @@ export function offsiteStatus(state, now = Date.now()) {
   return { enabled, fresh, problem };
 }
 
+// The operator's own limit in days, for either case; null when none is set or the value is not a number (the limits above then hold).
+const operatorMaxAgeDays = () => {
+  const text = String(process.env.WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS ?? '').trim();
+  return /^\d+(\.\d+)?$/.test(text) ? Number(text) : null;
+};
+export const DAILY_MAX_AGE_DAYS = 2;
+export const ATTACHED_MAX_AGE_DAYS = 7;
 export function usbBackupWarning(state, {
   now = Date.now(),
-  maxAgeDays = Number(process.env.WAREHOUSE_USB_BACKUP_MAX_AGE_DAYS || 7),
+  maxAgeDays = operatorMaxAgeDays(),
   etc = process.env.WAREHOUSE_USB_BACKUP_ETC || '/etc',
   offsiteFresh = false,   // true: a checked off-site upload exists from the last 2 days; it counts as the off-host copy only where USB is not set up here (the key copy rule still applies)
   graceOver = true,   // false: the checker is in its first 7 days, so "no copy yet" is not said (a failed, stale or key-copy fault always is)
@@ -114,7 +121,8 @@ export function usbBackupWarning(state, {
   // copied to the USB drive only): a fresh off-site upload never hides a failed, stale or missing USB copy or its images problem. The
   // off-site copy is encrypted with the backup key as well, so when it is fresh its key copy is checked too (when USB archives are
   // encrypted the check above already did), and said beside any USB problem.
-  const usb = usbRunProblem(last, { now, maxAgeDays, graceOver });
+  const daily = setUp?.DAILY === 'yes';
+  const usb = usbRunProblem(last, { now, maxAgeDays: maxAgeDays ?? (daily ? DAILY_MAX_AGE_DAYS : ATTACHED_MAX_AGE_DAYS), daily, graceOver });
   const keyProblem = offsiteFresh ? escrowProblem(state) : null;
   if (!keyProblem) return usb;
   const keyText = `The backup key copy is not confirmed (${keyProblem}); the off-site copy is encrypted with the backup key and cannot be opened without it: run WAREHOUSE_STATE_DIR=${resolve(state)} bash scripts/backup-key-escrow.sh show`;
@@ -122,13 +130,17 @@ export function usbBackupWarning(state, {
 }
 
 // The checks of the last run of an installed USB backup (config/usb-backup.last), as they were before the off-site copy existed.
-function usbRunProblem(last, { now, maxAgeDays, graceOver }) {
+function usbRunProblem(last, { now, maxAgeDays, daily, graceOver }) {
   if (!last) return graceOver ? 'USB backup is set up but no copy has been made yet: attach the enrolled USB drive.' : null;
   const run = fields(last);
   if (run.result !== 'ok') return `The last USB backup failed at ${run.finished_utc || 'an unknown time'}: ${run.message || 'no detail'}. Run bash scripts/backup-usb.sh status.`;
   const success = Number(run.last_success_epoch) * 1000;
   const days = Math.floor((now - success) / 86400000);
-  if (!Number.isFinite(days) || days >= maxAgeDays) return `The last successful USB backup is ${Number.isFinite(days) ? `${days} days` : 'of unknown age'} old: attach the enrolled USB drive.`;
+  if (!Number.isFinite(days) || days >= maxAgeDays) {
+    const old = `The last successful USB backup is ${Number.isFinite(days) ? `${days} days` : 'of unknown age'} old`;
+    return daily ? `${old} although the daily copy is on: check that the enrolled USB drive is plugged in (bash scripts/backup-usb.sh status) and that the nightly backup succeeds (node scripts/watch.mjs status).`
+      : `${old}: attach the enrolled USB drive.`;
+  }
   // The archive was copied; only the saved images were not (scripts/backup-usb.sh records that apart from a failed copy).
   if (run.images_problem) return `The last USB backup copied the archive but not the saved images: ${run.images_problem}. The drive then holds no saved images or an earlier copy, and a lost-host restore from it builds the images it lacks.`;
   return null;
