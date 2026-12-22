@@ -240,8 +240,15 @@ test('database: pg_isready, connections > 80, transaction > 300 s, cache < 90%, 
     assert.deepEqual(r.filter(x => !x.ok), []);
     assert.equal(find(q('81|0|100000|0|0|0'), 'db_connections_high').ok, false);
     assert.equal(find(q('0|301|100000|0|0|0'), 'db_long_transaction').ok, false);
-    assert.equal(find(q('0|0|8900|1100|0|0'), 'db_cache_hit_low').ok, false);
-    assert.equal(find(q('0|0|80|20|0|0'), 'db_cache_hit_low').ok, true, 'a tiny sample is not judged');
+    const cacheCtx = h.ctx();
+    const qc = row => { h.runs.psql = ok(`${row}\n`); return find(W.checkDatabase(cacheCtx), 'db_cache_hit_low'); };
+    assert.equal(qc('0|0|8900|1100|0|0').ok, true, 'first run sets baseline and holds');
+    assert.equal(qc('0|0|8900|1100|0|0').hold, true);
+    h.advance(W.LIMITS.cacheWindowMs - 1000);
+    assert.equal(qc('0|0|17800|2200|0|0').ok, true, 'held before cacheWindowMs (58 min)');
+    h.advance(1000);
+    assert.equal(qc('0|0|8900|1100|0|0').ok, true, 'a tiny sample is not judged');
+    assert.equal(qc('0|0|17800|2200|0|0').ok, false, 'judged after 58 min with >= 10000 blocks');
     assert.equal(find(q('0|0|100000|0|100001|0'), 'db_dead_tuples_high').ok, false);
     assert.equal(find(q('0|0|100000|0|0|4'), 'db_lock_waiters').ok, true, '4 waiters pass');
     const five = find(q('0|0|100000|0|0|5'), 'db_lock_waiters');

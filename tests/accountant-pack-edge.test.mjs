@@ -148,10 +148,10 @@ test('[crit 9] handler: the RPC refusals map to 400 INVALID_PERIOD, 400 PERIOD_A
   }
 });
 
-test('[crit 9] handler: the RPC error 42501 is 403 PACK_FORBIDDEN; 57014 (statement timeout) is 400 PACK_TOO_LONG; anything else is 503 PACK_UNAVAILABLE', async () => {
+test('[crit 9] handler: the RPC error 42501 is 403 PACK_FORBIDDEN; 57014 (statement timeout) is 503 PACK_TOO_SLOW; anything else is 503 PACK_UNAVAILABLE', async () => {
   const withError = error => handler({ read: async () => ({ data: null, error }) }).run(post(goodBody));
   await refused(await withError({ code: '42501' }), 403, 'PACK_FORBIDDEN');
-  await refused(await withError({ code: '57014' }), 400, 'PACK_TOO_LONG');
+  await refused(await withError({ code: '57014' }), 503, 'PACK_TOO_SLOW');
   await refused(await withError({ code: 'XX000' }), 503, 'PACK_UNAVAILABLE');
   await refused(await withError({}), 503, 'PACK_UNAVAILABLE');
 });

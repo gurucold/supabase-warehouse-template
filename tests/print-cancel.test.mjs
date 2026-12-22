@@ -8,10 +8,11 @@ import { baseEnvironment, fakeCups, json, loadFunction, profileAnswer, signToken
 const JOB_ID = '11111111-1111-4111-8111-111111111111';
 const cupsEnv = (extra = {}) => { const values = { PRINT_TRANSPORT: 'cups', PRINTER_NAME: 'LQ1310_RAW', ...extra }; return name => values[name]; };
 
-test('cancelDecision: only a queued or printing CUPS job with a positive integer job id can be cancelled', () => {
+test('cancelDecision: only a queued, printing or unknown CUPS job with a positive integer job id can be cancelled', () => {
   assert.deepEqual(cancelDecision({ id: 'x', status: 'printing', cups_job_id: 41 }, 'cups'), { kind: 'cancel', cupsJobId: 41 });
   assert.deepEqual(cancelDecision({ id: 'x', status: 'queued', cups_job_id: 7 }, 'cups'), { kind: 'cancel', cupsJobId: 7 });
-  assert.deepEqual([...CANCELLABLE_STATUSES], ['queued', 'printing']);
+  assert.deepEqual(cancelDecision({ id: 'x', status: 'unknown', cups_job_id: 41 }, 'cups'), { kind: 'cancel', cupsJobId: 41 });
+  assert.deepEqual([...CANCELLABLE_STATUSES], ['queued', 'printing', 'unknown']);
 });
 
 test('cancelDecision: a finished job is 409 INVALID_STATUS', () => {
@@ -22,12 +23,12 @@ test('cancelDecision: a finished job is 409 INVALID_STATUS', () => {
   }
 });
 
-test('cancelDecision: bridge, unknown, id-less and malformed-id jobs are 409 CANNOT_CANCEL (the paper may already be printing)', () => {
+test('cancelDecision: bridge, id-less and malformed-id jobs are 409 CANNOT_CANCEL (the paper may already be printing)', () => {
   const refused = (row, transport) => cancelDecision({ id: 'x', ...row }, transport);
   const cases = [
     [{ status: 'printing', cups_job_id: 41 }, 'bridge'],
     [{ status: 'unknown', cups_job_id: null }, 'bridge'],
-    [{ status: 'unknown', cups_job_id: 41 }, 'cups'],
+    [{ status: 'unknown', cups_job_id: null }, 'cups'],
     [{ status: 'queued', cups_job_id: null }, 'cups'],
     [{ status: 'printing', cups_job_id: 0 }, 'cups'],
     [{ status: 'printing', cups_job_id: -3 }, 'cups'],
@@ -94,7 +95,7 @@ const printing = { id: JOB_ID, status: 'printing', cups_job_id: 41 };
 const updates = calls => calls.filter(c => c.method === 'PATCH');
 const env = (extra = {}) => baseEnvironment({ PRINT_TRANSPORT: 'cups', PRINTER_NAME: 'LQ1310_RAW', ...extra });
 
-test('cancel-print-job: CUPS cancels first, then the row becomes cancelled (only while still queued or printing)', async () => {
+test('cancel-print-job: CUPS cancels first, then the row becomes cancelled (only while queued, printing or unknown)', async () => {
   const cups = await fakeCups(() => ({ statusCode: 'successful-ok' }));
   try {
     const { response, answer, calls } = await call(env(), { row: printing });
@@ -104,12 +105,16 @@ test('cancel-print-job: CUPS cancels first, then the row becomes cancelled (only
     assert.equal(cups.requests[0].operation, 'Cancel-Job');
     assert.equal(cups.requests[0].attributes['job-id'], 41);
     const [update] = updates(calls);
-    assert.match(decodeURIComponent(update.url), /print_jobs\?id=eq\.1{8}-1{4}-4111-8111-1{12}&status=in\.\(queued,printing\)$/, 'a final state the monitor recorded meanwhile is not overwritten');
+    assert.match(decodeURIComponent(update.url), /print_jobs\?id=eq\.1{8}-1{4}-4111-8111-1{12}&status=in\.\(queued,printing,unknown\)$/, 'a final state the monitor recorded meanwhile is not overwritten');
     const patch = JSON.parse(update.body);
     assert.equal(patch.status, 'cancelled');
     assert.match(patch.completed_at, /^\d{4}-\d\d-\d\dT/);
     assert.deepEqual(Object.keys(patch).sort(), ['completed_at', 'status', 'updated_at']);
     assert.equal(calls.indexOf(update), calls.length - 1, 'the row is updated after CUPS answered');
+    // Cancelling an unknown CUPS job also clears error_message.
+    const unknownCall = await call(env(), { row: { id: JOB_ID, status: 'unknown', cups_job_id: 41 } });
+    assert.equal(unknownCall.response.status, 200);
+    assert.equal(JSON.parse(updates(unknownCall.calls)[0].body).error_message, null);
   } finally { await cups.close(); }
 });
 
@@ -138,12 +143,11 @@ test('cancel-print-job: no answer from CUPS is 502 CANCEL_FAILED ("the job may s
   }
 });
 
-test('cancel-print-job: bridge, unknown and id-less jobs answer 409 CANNOT_CANCEL without calling CUPS or changing the row', async () => {
+test('cancel-print-job: bridge and id-less jobs answer 409 CANNOT_CANCEL without calling CUPS or changing the row', async () => {
   const cups = await fakeCups(() => ({ statusCode: 'successful-ok' }));
   try {
     const cases = [
       [env({ PRINT_TRANSPORT: 'bridge' }), printing],
-      [env(), { id: JOB_ID, status: 'unknown', cups_job_id: 41 }],
       [env(), { id: JOB_ID, status: 'unknown', cups_job_id: null }],
       [env(), { id: JOB_ID, status: 'queued', cups_job_id: null }],
     ];

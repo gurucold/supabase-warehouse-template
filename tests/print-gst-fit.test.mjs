@@ -8,8 +8,8 @@ import { createHash } from 'node:crypto';
 // Where the print function is, and the SHA-256 of the bytes it prints for the fixture below. NOLABEL (no invoice_label) was checked byte for
 // byte against the function as of 125bf5b^ (before WH-151); the other differs from it only by printing SRT/1 for 1 (WH-139).
 const PRINT_FUNCTION = process.env.PP_TEST_FUNCTION || '../functions/print-invoice-preprinted/index.ts';
-const PRE_WH151_SHA = '9456312d6e011ee8c8bc62c3bf21c28f03dbffd51b41b83ffa438b43f254a702';
-const PRE_WH151_NOLABEL_SHA = 'f6bf28e7bf2dc160099d4a51c0446192db5e0a81af5e6eaf19d5e92541b04442';
+const PRE_WH151_SHA = 'eba5337358ec9c52a202c4d767213b62b657af9c1cc7253ac738d90c7586495e'; // updated for WH-756 condensed full words (900 bytes, was 851)
+const PRE_WH151_NOLABEL_SHA = 'c7b24f666c17cd6b6a4546f7f1af2d1020eb133fb36a0d5293deda884436165e'; // updated for WH-756 condensed full words
 
 // The pre-printed invoice form (WH-151, WH-137, WH-139): what it prints with and without the facility's GST details, and what it refuses instead of cutting.
 // An invoice saved before the GST details (document type 'invoice', no stored CGST or SGST) must print exactly as the form always did.
@@ -93,13 +93,16 @@ const STUBS = {
   '/supabase-rest.ts': stub('export const restClient = () => ({ rpc: async () => ({ data: globalThis.__pp.rpc, error: null }) });'),
   '/print-status-monitor.ts': stub('export const monitorPrintJobStatus = async () => {};'),
   '/print-request.ts': stub(`export const readRequestId = () => ({ ok: true, requestId: null });
+    export const readPrintRange = (start, end) => ({ ok: true, start, end });
     export const startPrintJob = async () => ({ kind: 'new' }); export const finishPrintJob = async () => 1;
     export const duplicateResponse = () => new Response('duplicate');`),
   '/print-transport.ts': stub(`export const submitRawJob = async ({ bytes }) => { globalThis.__pp.sent.push(Buffer.from(bytes)); return { transport: 'stub', jobId: 1 }; };
     export const jobOutcome = () => ({ kind: 'sent' }); export const printFailureBody = () => ({});
     export const configuredPrinterName = () => 'stub';`),
   '/auth-helpers.ts': stub(`export const validatePrintAccess = async () => ({ name: 'Test Admin', role: 'admin', auth_user_id: 'u1' });
-    export const createAuthErrorResponse = () => new Response('auth', { status: 401 });`),
+    export const createAuthErrorResponse = () => new Response('auth', { status: 401 });
+    export const errorName = () => 'Error';
+    export const requestId = () => '-';`),
 };
 globalThis.__pp = { rpc: null, sent: [] };
 let serveHandler;
@@ -137,7 +140,9 @@ test('an invoice without GST details (document type invoice or none) is cut, nev
     assert.equal(status, 200, String(doc_type));
     assert.deepEqual(body.skipped, [], String(doc_type));
     assert.equal(body.range.count, 1);
-    assert.equal(bytes.length, 851, `${doc_type}: the 851-byte rendering of before WH-151`);
+    assert.equal(bytes.length, 900, `${doc_type}: the 851-byte rendering plus 49 bytes for condensed full words (WH-756)`);
+    assert.ok(bytes.includes('\x1B\x0F'), 'long amount in words switches to condensed 17 CPI (WH-756)');
+    assert.ok(bytes.includes('\x12'), 'long amount in words turns off condensed 17 CPI (WH-756)');
     assert.ok(bytes.includes('AB12345678') && !bytes.includes('AB12345678/'), 'the GRN reference prints cut at the end, as AB12345678');
     assert.ok(!bytes.includes('...'), 'no "..." keeping the end');
     assert.equal(sha(bytes), PRE_WH151_SHA, `${doc_type}: bytes equal the pre-WH-151 rendering`);

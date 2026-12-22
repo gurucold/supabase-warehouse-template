@@ -25,6 +25,8 @@ async function printGrn() {
     const u = new URL(String(url)); requests.push(u);
     const json = (body, headers = {}) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json', ...headers } });
     if (u.pathname.endsWith('/user_profiles')) return json([{ id: 'p1', auth_user_id: USER, name: 'Sim', role: 'staff', active: true }]);
+    if (u.pathname.endsWith('/rpc/operator_pdf_take')) return json({ success: true, data: { id: 'pdf-1' } });
+    if (u.pathname.endsWith('/rpc/operator_pdf_give_back')) return json({ success: true });
     if (u.pathname.endsWith('/goodsreceived')) {
       if (u.searchParams.get('select')?.includes('import_batch_id')) return json([{ id: GRN, import_batch_id: null, gr_no: 'G1' }]);
       return json({ id: GRN, gr_no: 'G1', date: '2026-12-01', customer_name: 'Fictional Traders' });

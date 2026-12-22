@@ -98,6 +98,7 @@ SELECT pg_temp.img_assert(starts_with(:'path_a','headers/'||:'grn_a'||'/'),'the 
 SELECT pg_temp.img_assert(pg_temp.img_refused(format('SELECT public.confirm_grn_image_upload(%L::uuid,%L::uuid)',
  :'reg_a'::jsonb->>'image_id',:'reg_a'::jsonb->>'upload_token'),'%Image file is not in storage%'),'confirm without a file is refused');
 SELECT pg_temp.img_assert((SELECT status='pending' FROM public.grn_images WHERE id=(:'reg_a'::jsonb->>'image_id')::uuid),'unconfirmed row stays pending');
+SELECT set_config('storage.operation', 'storage.object.upload', true);
 INSERT INTO storage.objects(bucket_id,name) VALUES ('grn-images',:'path_a');
 SELECT pg_temp.img_assert(public.confirm_grn_image_upload((:'reg_a'::jsonb->>'image_id')::uuid,
  (:'reg_a'::jsonb->>'upload_token')::uuid)->>'success'='true','confirm after the upload succeeds');

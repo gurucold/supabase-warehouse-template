@@ -192,8 +192,9 @@ SELECT pg_temp.ohl_assert(
 -- Case 2: Old entries (grn_item_id stripped) with 2 look-alike lots -> unsure omitted,
 --         non-look-alike unchanged, first new save shows no false "added"
 -- ===========================================================================
+DELETE FROM public.orders WHERE id = :'order_s9'::uuid;
 INSERT INTO public.orders(customer_id, customer_name, order_no, order_date, requested_dispatch_date, priority, status, created_by)
-  VALUES (:'cust_old2'::uuid, 'OHL Customer Old2', 'OHL-OLD2', now() - interval '3 days', now() - interval '1 day', 'normal', 'OPEN', :'admin_profile'::uuid) RETURNING id AS order_old2 \gset
+  VALUES (:'cust_y'::uuid, 'OHL Customer Y', 'OHL-OLD2', now() - interval '3 days', now() - interval '1 day', 'normal', 'OPEN', :'admin_profile'::uuid) RETURNING id AS order_old2 \gset
 INSERT INTO public.order_revisions(order_id, changed_at, changed_by, action, entry) VALUES
   (:'order_old2'::uuid, now() - interval '2 days', :'admin_profile'::uuid, 'UPDATE', jsonb_build_object(
     'at', now() - interval '2 days', 'by', :'admin_profile', 'action', 'UPDATE',
@@ -227,8 +228,9 @@ SELECT pg_temp.ohl_assert(
 -- ===========================================================================
 -- Case 3: Old single-lot entry settled by a later dispatch -> right rack & weight
 -- ===========================================================================
+DELETE FROM public.orders WHERE id = :'order_old2'::uuid;
 INSERT INTO public.orders(customer_id, customer_name, order_no, order_date, requested_dispatch_date, priority, status, created_by)
-  VALUES (:'cust_old3'::uuid, 'OHL Customer Old3', 'OHL-OLD3', now() - interval '3 days', now() - interval '1 day', 'normal', 'OPEN', :'admin_profile'::uuid) RETURNING id AS order_old3 \gset
+  VALUES (:'cust_y'::uuid, 'OHL Customer Y', 'OHL-OLD3', now() - interval '3 days', now() - interval '1 day', 'normal', 'OPEN', :'admin_profile'::uuid) RETURNING id AS order_old3 \gset
 INSERT INTO public.order_revisions(order_id, changed_at, changed_by, action, entry) VALUES
   (:'order_old3'::uuid, now() - interval '2 days', :'admin_profile'::uuid, 'UPDATE', jsonb_build_object(
     'at', now() - interval '2 days', 'by', :'admin_profile', 'action', 'UPDATE',
@@ -269,8 +271,8 @@ INSERT INTO public.goodsreceived_trl(gr_id, item_id, item_name, packaging, qty, 
 SELECT t.id AS s20_lot_y FROM public.goodsreceived_trl t JOIN public.goodsreceived g ON g.id = t.gr_id
   WHERE g.gr_no = 'SHARED-IMP' AND g.customer_id = :'cust_y'::uuid \gset
 
--- Case 1's dispatch was deleted; free cust_y's single-order slot (one_cart_per_customer) for Case 4.
-DELETE FROM public.orders WHERE id = :'order_s9'::uuid;
+-- Free cust_y's single-order slot (one_cart_per_customer) for Case 4.
+DELETE FROM public.orders WHERE id = :'order_old3'::uuid;
 INSERT INTO public.orders(customer_id, customer_name, order_no, order_date, requested_dispatch_date, priority, status, created_by)
   VALUES (:'cust_x'::uuid, 'OHL Customer X', 'OHL-S20X', now() - interval '3 days', now() - interval '1 day', 'normal', 'OPEN', :'admin_profile'::uuid) RETURNING id AS order_s20x \gset
 INSERT INTO public.orders(customer_id, customer_name, order_no, order_date, requested_dispatch_date, priority, status, created_by)
@@ -320,8 +322,9 @@ SELECT pg_temp.ohl_assert(
 --   (both 2 lots of one GRN, and imported GRNs of two customers) IS shown,
 --   with grn_item_rack = '' and grn_item_weight = 0, for staff AND customer.
 -- ===========================================================================
+DELETE FROM public.orders WHERE id = :'order_s20y'::uuid;
 INSERT INTO public.orders(customer_id, customer_name, order_no, order_date, requested_dispatch_date, priority, status, created_by)
-  VALUES (:'cust_dd5'::uuid, 'OHL Customer DD5', 'OHL-DD5', now() - interval '3 days', now() - interval '1 day', 'normal', 'OPEN', :'admin_profile'::uuid) RETURNING id AS order_dd5 \gset
+  VALUES (:'cust_y'::uuid, 'OHL Customer Y', 'OHL-DD5', now() - interval '3 days', now() - interval '1 day', 'normal', 'OPEN', :'admin_profile'::uuid) RETURNING id AS order_dd5 \gset
 INSERT INTO public.order_revisions(order_id, changed_at, changed_by, action, entry) VALUES
   -- Fits 2 look-alike lots of S9G1
   (:'order_dd5'::uuid, now() - interval '2 days', :'staff_profile'::uuid, 'dispatch_deleted', jsonb_build_object(
@@ -364,8 +367,9 @@ SELECT pg_temp.ohl_assert(
 -- ===========================================================================
 -- Case 6: Pagination (pages of 20 with identical timestamps) & filters alone and combined
 -- ===========================================================================
+DELETE FROM public.orders WHERE id = :'order_dd5'::uuid;
 INSERT INTO public.orders(customer_id, customer_name, order_no, order_date, requested_dispatch_date, priority, status, created_by)
-  VALUES (:'cust_page'::uuid, 'OHL Customer Page', 'OHL-PAGE', now() - interval '3 days', now() - interval '1 day', 'normal', 'OPEN', :'admin_profile'::uuid) RETURNING id AS order_page \gset
+  VALUES (:'cust_y'::uuid, 'OHL Customer Y', 'OHL-PAGE', now() - interval '3 days', now() - interval '1 day', 'normal', 'OPEN', :'admin_profile'::uuid) RETURNING id AS order_page \gset
 DO $$
 DECLARE
   v_order uuid;
