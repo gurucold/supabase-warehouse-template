@@ -2,6 +2,7 @@
 -- (scripts/migration-plan.mjs, table warehouse_migrations.definitions). Edit the function here, never in a new migration.
 -- Starts as the function migrations 000 to 126 leave (the numbered files that patched it stay as they are, never edited).
 -- Migration 128 adds the order effect of the save (order_effects in the answer) to this file; see the section 3 note of migration 128.
+-- WH-750: the order lines are reduced together and the order itself is written once (migration 309 changes the trigger of order_items to match).
 CREATE OR REPLACE FUNCTION public.create_dispatch_with_stock_check_internal(p_dispatch_data jsonb, p_dispatch_items jsonb[], p_generate_invoice boolean DEFAULT false, p_idempotency_key text DEFAULT NULL::text)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -22,14 +23,7 @@ DECLARE
     v_single_invoice_data jsonb;
     v_source_order_id uuid;
     v_source_order_no text;  -- Added for auto-lookup
-    v_item jsonb;
-    v_gr_trl_id uuid;
-    v_dispatched_qty integer;
-    v_cart_id uuid;
-    v_cart_item_id uuid;
-    v_cart_current_qty integer;
-    v_cart_fulfilled_qty integer;
-    v_cart_new_qty integer;
+    v_order_takes jsonb;
     v_cached_response jsonb;
     v_order_customer_id uuid;
     v_locked_lots integer;
@@ -486,119 +480,83 @@ BEGIN
         END LOOP;
     END IF;
 
-    -- ORDER/CART HANDLING (PERSISTENT CART MODEL)
+    -- ORDER/CART HANDLING (PERSISTENT CART MODEL): a used-up order line goes, another one is lowered; the order stays OPEN.
+    -- WH-750: all lines together, and the order itself once, however many lines there are. v_order_takes has one entry for each lot of
+    -- this dispatch that is on an order: its line, what the line asked for (old_qty) and what is left of it (new_qty). The order is the
+    -- source order; for a direct dispatch the first OPEN order of the lot's own GRN customer. The lines are locked above (migration 121).
+    v_order_takes := (
+        SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                   'ord', d.ord,
+                   'lot', d.lot,
+                   'taken', d.qty,
+                   'order_id', oi.order_id,
+                   'line_id', oi.id,
+                   'old_qty', oi.requested_quantity,
+                   'new_qty', GREATEST(0, oi.requested_quantity - d.qty),
+                   'fulfilled', oi.fulfilled_quantity) ORDER BY d.ord), '[]'::jsonb)
+        FROM (
+            SELECT (i.item->>'gr_trl_id')::uuid AS lot, (i.item->>'disp_qty')::integer AS qty, i.ord
+            FROM unnest(p_dispatch_items) WITH ORDINALITY AS i(item, ord)
+        ) AS d
+        JOIN goodsreceived_trl gt ON gt.id = d.lot
+        JOIN goodsreceived gr ON gr.id = gt.gr_id
+        JOIN order_items oi ON oi.grn_items_id = d.lot
+        WHERE oi.order_id = COALESCE(v_source_order_id, (
+            SELECT o.id
+            FROM orders o
+            WHERE o.customer_id = gr.customer_id AND o.status = 'OPEN' AND o.deleted_at IS NULL
+            ORDER BY o.created_at, o.id
+            LIMIT 1)));
+
+    -- Record on the dispatch lines what they take from the order lines (migration 67). Of a dispatch from an order every line says so,
+    -- also one whose lot is not on that order.
+    UPDATE dispatch_trl dt
+    SET source_type = CASE WHEN v_source_order_id IS NULL THEN dt.source_type ELSE 'cart' END,
+        source_order_item_id = t.line_id,
+        cart_quantity_consumed = COALESCE(LEAST(t.old_qty, t.taken), 0)
+    FROM unnest(p_dispatch_items) AS i(item)
+    LEFT JOIN jsonb_to_recordset(v_order_takes) AS t(lot uuid, taken integer, line_id uuid, old_qty integer)
+           ON t.lot = (i.item->>'gr_trl_id')::uuid
+    WHERE dt.disp_id = v_dispatch_id
+      AND dt.gr_trl_id = (i.item->>'gr_trl_id')::uuid
+      AND (v_source_order_id IS NOT NULL OR t.line_id IS NOT NULL);
+
+    -- The lines' trigger does not write the source order: it is written below, with who.
+    PERFORM set_config('warehouse.order_written_by_caller', COALESCE(v_source_order_id::text, ''), true);
+
+    DELETE FROM order_items oi
+    USING jsonb_to_recordset(v_order_takes) AS t(line_id uuid, new_qty integer)
+    WHERE oi.id = t.line_id AND t.new_qty = 0;
+
+    -- item_status and updated_at follow by the triggers of order_items.
+    UPDATE order_items oi
+    SET requested_quantity = t.new_qty,
+        fulfilled_quantity = CASE WHEN v_source_order_id IS NULL THEN GREATEST(0, COALESCE(t.fulfilled, 0) - t.taken) ELSE 0 END
+    FROM jsonb_to_recordset(v_order_takes) AS t(line_id uuid, new_qty integer, fulfilled integer, taken integer)
+    WHERE oi.id = t.line_id AND t.new_qty > 0;
+
+    PERFORM set_config('warehouse.order_written_by_caller', '', true);
+
+    -- D4 (migration 121): what the dispatch took from each order line goes into the order's change log.
+    INSERT INTO order_revisions (order_id, changed_at, changed_by, action, entry)
+    SELECT t.order_id, clock_timestamp(), v_user_id, 'auto_quantity_reduction', jsonb_build_object(
+               'action', 'auto_quantity_reduction',
+               'timestamp', NOW(),
+               'by', v_user_id,
+               'dispatch_id', v_dispatch_id,
+               'dispatch_no', p_dispatch_data->>'disp_no',
+               'grn_item_id', t.lot,
+               'previous_quantity', t.old_qty,
+               'new_quantity', t.new_qty)
+    FROM jsonb_to_recordset(v_order_takes) AS t(ord integer, lot uuid, order_id uuid, old_qty integer, new_qty integer)
+    ORDER BY t.ord;
+
     IF v_source_order_id IS NOT NULL THEN
-        -- FROM ORDER dispatch: Delete or reduce cart items, keep order OPEN
-        FOREACH v_item IN ARRAY p_dispatch_items
-        LOOP
-            v_gr_trl_id := (v_item->>'gr_trl_id')::uuid;
-            v_dispatched_qty := (v_item->>'disp_qty')::integer;
-
-            SELECT id, requested_quantity
-            INTO v_cart_item_id, v_cart_current_qty
-            FROM order_items
-            WHERE order_id = v_source_order_id AND grn_items_id = v_gr_trl_id
-            LIMIT 1
-            FOR UPDATE;
-
-            -- Record on the dispatch line what it takes from the cart line (migration 67).
-            UPDATE dispatch_trl
-            SET source_type = 'cart',
-                source_order_item_id = v_cart_item_id,
-                cart_quantity_consumed = CASE WHEN v_cart_item_id IS NULL THEN 0
-                                              ELSE LEAST(v_cart_current_qty, v_dispatched_qty) END
-            WHERE disp_id = v_dispatch_id AND gr_trl_id = v_gr_trl_id;
-
-            IF v_cart_item_id IS NOT NULL THEN
-                v_cart_new_qty := GREATEST(0, v_cart_current_qty - v_dispatched_qty);
-                IF v_cart_new_qty = 0 THEN
-                    DELETE FROM order_items WHERE id = v_cart_item_id;
-                ELSE
-                    UPDATE order_items
-                    SET requested_quantity = v_cart_new_qty,
-                        fulfilled_quantity = 0,
-                        item_status = 'pending',
-                        updated_at = NOW()
-                    WHERE id = v_cart_item_id;
-                END IF;
-                -- D4 (migration 121): what the dispatch took from the order line goes into the order's change log.
-                INSERT INTO order_revisions (order_id, changed_at, changed_by, action, entry)
-                VALUES (v_source_order_id, clock_timestamp(), v_user_id, 'auto_quantity_reduction', jsonb_build_object(
-                    'action', 'auto_quantity_reduction',
-                    'timestamp', NOW(),
-                    'by', v_user_id,
-                    'dispatch_id', v_dispatch_id,
-                    'dispatch_no', p_dispatch_data->>'disp_no',
-                    'grn_item_id', v_gr_trl_id,
-                    'previous_quantity', v_cart_current_qty,
-                    'new_quantity', v_cart_new_qty));
-            END IF;
-        END LOOP;
-
         UPDATE orders
         SET status = 'OPEN',
             updated_at = NOW(),
             updated_by = v_user_id
         WHERE id = v_source_order_id;
-    ELSE
-        -- DIRECT DISPATCH: Reduce cart quantities
-        FOREACH v_item IN ARRAY p_dispatch_items
-        LOOP
-            v_gr_trl_id := (v_item->>'gr_trl_id')::uuid;
-            v_dispatched_qty := (v_item->>'disp_qty')::integer;
-
-            SELECT gr.customer_id INTO v_grn_customer_id
-            FROM goodsreceived_trl grt
-            JOIN goodsreceived gr ON gr.id = grt.gr_id
-            WHERE grt.id = v_gr_trl_id;
-
-            IF v_grn_customer_id IS NOT NULL THEN
-                SELECT id INTO v_cart_id
-                FROM orders
-                WHERE customer_id = v_grn_customer_id AND status = 'OPEN' AND deleted_at IS NULL
-                ORDER BY created_at, id
-                LIMIT 1;
-
-                IF v_cart_id IS NOT NULL THEN
-                    SELECT id, requested_quantity, fulfilled_quantity
-                    INTO v_cart_item_id, v_cart_current_qty, v_cart_fulfilled_qty
-                    FROM order_items
-                    WHERE order_id = v_cart_id AND grn_items_id = v_gr_trl_id
-                    LIMIT 1
-                    FOR UPDATE;
-
-                    -- Record on the dispatch line what it takes from the cart line (migration 67).
-                    UPDATE dispatch_trl
-                    SET source_order_item_id = v_cart_item_id,
-                        cart_quantity_consumed = CASE WHEN v_cart_item_id IS NULL THEN 0
-                                                      ELSE LEAST(v_cart_current_qty, v_dispatched_qty) END
-                    WHERE disp_id = v_dispatch_id AND gr_trl_id = v_gr_trl_id;
-
-                    IF v_cart_item_id IS NOT NULL THEN
-                        v_cart_new_qty := GREATEST(0, v_cart_current_qty - v_dispatched_qty);
-                        IF v_cart_new_qty = 0 THEN
-                            DELETE FROM order_items WHERE id = v_cart_item_id;
-                        ELSE
-                            UPDATE order_items
-                            SET requested_quantity = v_cart_new_qty,
-                                fulfilled_quantity = GREATEST(0, COALESCE(v_cart_fulfilled_qty, 0) - v_dispatched_qty)
-                            WHERE id = v_cart_item_id;
-                        END IF;
-                        -- D4 (migration 121): what the dispatch took from the order line goes into the order's change log.
-                        INSERT INTO order_revisions (order_id, changed_at, changed_by, action, entry)
-                        VALUES (v_cart_id, clock_timestamp(), v_user_id, 'auto_quantity_reduction', jsonb_build_object(
-                            'action', 'auto_quantity_reduction',
-                            'timestamp', NOW(),
-                            'by', v_user_id,
-                            'dispatch_id', v_dispatch_id,
-                            'dispatch_no', p_dispatch_data->>'disp_no',
-                            'grn_item_id', v_gr_trl_id,
-                            'previous_quantity', v_cart_current_qty,
-                            'new_quantity', v_cart_new_qty));
-                    END IF;
-                END IF;
-            END IF;
-        END LOOP;
     END IF;
 
     -- The lines of the source order still open after this dispatch (migration 120): the pending ones, the rule of

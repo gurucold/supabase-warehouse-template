@@ -727,6 +727,9 @@ Since migration 308 an entry `held_items` with the action `RATES_DROPPED` says t
 into it: `old_data` has the item, its recorder (a profile id) and the rates, `new_data` the GRN, `user_id` the manager who accepted. The app never
 sends such rates, so somebody made that request by hand.
 
+Since migration 309 an `UPDATE` of `orders` is logged only when more than `updated_at` and `updated_by` changed. Who added, changed or removed
+an order line, and what a dispatch took from it, is in `order_revisions`.
+
 **Who did it.** `user_id` is the sign-in id (`user_profiles.auth_user_id`), NULL for the server's own work. Entries of `facility_gst`,
 `facility_legal`, `accountant_export` and of `items` with the action `GST_TREATMENT` written before migration 305 hold the profile id
 (`user_profiles.id`) instead. This finds the name for both kinds (run it on the server; a deleted login shows as "Deleted User"):

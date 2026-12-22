@@ -1932,6 +1932,11 @@ least one line") and a fault such as a lock timeout come back as `{success:false
 refusal (42501) is caught the same way there. The other three previews raise a save that would raise. Nothing is kept: no row, no stock movement, no revision, no saved answer, no request-key use. The call takes the row locks of the
 real save for the length of the statement, so it can wait for a save in progress.
 
+Since migration 309 (WH-750) the two dispatch previews run the save only when an order line can change: a lot of the request is on the
+source order or on an OPEN order, or the edited dispatch took more from an order than its lines still dispatch. Otherwise they answer
+`{success:true, preview:true, order_effects:[]}` at once, without a lock. So `success:true` with an empty list does not say that the save
+will go through: too little stock, a number in use or a stale form is then refused by the save itself, with the same fields as ever.
+
 ### No empty orders (migration 128)
 
 An order is made by its first line, is gone from the lists when its last line goes, and is never made by opening it. A customer keeps
