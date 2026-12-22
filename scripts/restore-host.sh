@@ -83,6 +83,8 @@ fi
 source "$ROOT/scripts/backup-key.sh"
 # shellcheck source=scripts/restore-timing.sh
 source "$ROOT/scripts/restore-timing.sh"
+# shellcheck source=scripts/restore-users.sh
+source "$ROOT/scripts/restore-users.sh"
 restore_timing_start "$state" restore-host.sh
 unset WAREHOUSE_BACKUP_KEY_FILE WAREHOUSE_STATE_DIR
 if [[ -n "$keyfile" ]]; then
@@ -450,4 +452,6 @@ step "$alert_step"
 step "Install the monitoring checker (checks every 5 minutes, Slack alerts, the daily backup and retention; it needs sudo,
      which this script never uses). It also runs without a Slack webhook:
        sudo bash scripts/watch-timer.sh install --state $state"
+# The last step (WH-759): scripts/restore.sh signed everybody out; whom the administrator changed since the backup only they know.
+step "$(restore_users_text "$state/backups/$name" | sed '2,$s/^/     /')"
 echo "Use export WAREHOUSE_STATE_DIR=$state for every operator command on this host."

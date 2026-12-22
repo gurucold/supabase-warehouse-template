@@ -23,5 +23,9 @@ UPDATE public.otp_verifications SET verified=true, otp_code_hash=NULL WHERE NOT 
 -- An unused break-glass sign-in code (scripts/break-glass-admin.sh) is a sign-in path of its own: it ends with the keys it was issued under.
 DO $$ BEGIN
   IF to_regclass('warehouse_security.break_glass_codes') IS NOT NULL THEN DELETE FROM warehouse_security.break_glass_codes; END IF;
+  -- So does an open pairing code of a local-only facility (WH-759). scripts/restore.sh ends the same four after a restore.
+  IF to_regclass('warehouse_security.pairing_codes') IS NOT NULL THEN
+    UPDATE warehouse_security.pairing_codes SET revoked_at=now(), secret=NULL WHERE used_at IS NULL AND revoked_at IS NULL;
+  END IF;
 END $$;
 COMMIT;

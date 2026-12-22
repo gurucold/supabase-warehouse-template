@@ -1725,8 +1725,8 @@ bash rotate-keys.sh --yes
 **Rotation is required** when the host, the state directory, a backup (or the USB drive) that holds `config/compose.env`, or
 a copy of the signing keys is lost, stolen, sold or handed to someone else, and when anyone who should not have it may have read
 the JWT secret or the service key. It is **not** a substitute for the other secrets: see
-[Retire or lose a host](#retire-or-lose-a-host) for the full list. Break-glass sign-in codes that were issued and not used are
-**voided** by a rotation (they are deleted in step 2); issue a new one afterwards if it is still needed.
+[Retire or lose a host](#retire-or-lose-a-host) for the full list. Break-glass sign-in codes and pairing codes that were issued and
+not used are **voided** by a rotation (step 2); issue a new one afterwards if it is still needed.
 
 Without `--yes` the command prints a usage message, changes nothing and exits with status 1. With `--yes` it takes the
 operator lock, requires a healthy database, and then:
@@ -1734,7 +1734,7 @@ operator lock, requires a healthy database, and then:
 1. stages a copy of `config/compose.env` with a new 96-hex `JWT_SECRET` and newly signed `ANON_KEY` and
    `SERVICE_ROLE_KEY` (only those three lines change);
 2. in one database transaction under advisory lock 71042: stores the new secret in `warehouse_security.auth_config`,
-   deletes every refresh session and every unused break-glass code and voids pending OTP challenges. The secret reaches `psql` only on standard input,
+   deletes every refresh session and every unused break-glass code and voids pending OTP challenges and open pairing codes. The secret reaches `psql` only on standard input,
    never as an argument;
 3. renames the staged file over `config/compose.env` (mode 0600);
 4. recreates the running key consumers (`db gateway rest storage functions`, plus `supavisor` when the pooler is on (`POOLER_ENABLED=true` and
@@ -2187,7 +2187,13 @@ bash setup.sh --operator ...   # only if you use central sign-in: makes the rest
 ```
 
 A restore returns the instance to the moment of the backup: everything recorded
-after it is gone. To rehearse a restore without losing current data, take a
+after it is gone. **The users go back too, so the last step is yours:** somebody who was switched off, given a lower role or taken off a
+customer after the backup has the old rights again. Open the list of users in the app and again switch off, lower or remove whom you
+changed since the time the command names. While the replaced database is still there the command reads it and names the people whose
+state, role or customers differ (a separate container without a network, which only reads; if that database cannot be read it says so, and
+the whole list has to be gone through). **Everybody is signed out** by a restore, so nobody is in with a sign-in from before it: each person
+signs in once more (an SMS code each at a facility that sends its own), and open sign-in codes from the backup are ended. What waits unsent
+on a phone is kept there and is sent after the same person signs in. To rehearse a restore without losing current data, take a
 fresh `db:backup` immediately beforehand and restore that one.
 
 The restore refuses, without touching anything, unless all of the following hold:
@@ -2218,7 +2224,7 @@ with `--wait` and runs `doctor --local`. After the services are up the restore l
 has no content type (a v5 backup holds no extended attributes, and neither does a v6 backup of files that had lost theirs) it runs `npm run storage:retag`, which sets each file's
 content type and cache control again from the catalog (the bytes are intact either way; a failure there is a warning). Role passwords always come from the active `compose.env`; the backup never
 contains them. Pass `--restore-config` only when the keys in the backup are the ones the restored data was signed with,
-that is, when `rotate-keys.sh` ran after the backup and the restored sessions must match the old keys.
+that is, when `rotate-keys.sh` ran after the backup.
 
 **Rollback.** The pre-restore directories are kept until the operator removes
 them. If the restore fails or the restored instance is rejected:
@@ -2498,10 +2504,12 @@ one rerun with both sets of options does.
    bash scripts/data-fingerprint.sh | diff ~/fingerprint-warehouse-<utc>.txt - && echo IDENTICAL
    ```
 
-   A fingerprint recorded by another release can differ in its lines (see above); take a new fingerprint after upgrading.
+   A fingerprint recorded by another release can differ in its lines (see above); take a new fingerprint after upgrading. (One taken with
+   `--all` also differs in the sign-in tables: a restore signs everybody out.)
 
    Otherwise sign in to the app and check the latest GRNs, dispatches and
-   invoices you remember. Record the result.
+   invoices you remember. Record the result. Then go through the list of users: they are as they were at the time of the backup, so again
+   switch off, lower or remove whom you changed since (the last step the command prints).
 6. **Bring the public address back.** If the backup carried the tunnel
    credential, `db:restore-host` put it in `config/tunnel/` and says so; then:
 

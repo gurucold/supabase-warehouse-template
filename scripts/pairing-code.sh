@@ -16,6 +16,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 compose() { bash "$ROOT/scripts/compose.sh" "$@"; }
 # shellcheck source=scripts/operator-lock.sh
 . "$ROOT/scripts/operator-lock.sh"
+# shellcheck source=scripts/shown-text.sh
+. "$ROOT/scripts/shown-text.sh"
 usage() {
   echo 'Usage: bash scripts/pairing-code.sh [--to-stdout] <the 10-digit mobile number of an existing, active person of this local-only facility>' >&2
   echo 'Prints a one-time pairing QR code, valid for 10 minutes. It prints to a terminal only; --to-stdout lets it print into a pipe on purpose.' >&2
@@ -42,8 +44,8 @@ lan_port="$(sed -n 's/^LAN_HTTP_PORT=//p' "$env_file" | head -n 1)"
 command -v qrencode >/dev/null || { echo 'qrencode is not installed, and pairing is by QR code only (there is no code to type). Install it: sudo apt install qrencode. No code was made.' >&2; exit 1; }
 errors="$(mktemp)"
 trap 'rm -f "$errors"' EXIT
-if ! line="$(compose exec -T db psql -X -qAt -v ON_ERROR_STOP=1 -v "phone=$digits" -U supabase_admin -d postgres 2>"$errors" <<'SQL'
-SELECT r->>'code' || E'\t' || (r->>'secret') || E'\t' || regexp_replace(r#>>'{user,name}', E'[\t\r\n]+', ' ', 'g') || E'\t' || (r#>>'{user,role}')
+if ! line="$(compose exec -T db psql -X -qAt -v ON_ERROR_STOP=1 -v "phone=$digits" -v "hidden=$HIDDEN_SIGNS" -U supabase_admin -d postgres 2>"$errors" <<'SQL'
+SELECT r->>'code' || E'\t' || (r->>'secret') || E'\t' || COALESCE(NULLIF(btrim(regexp_replace(r#>>'{user,name}', :'hidden', ' ', 'g')), ''), '(no name)') || E'\t' || (r#>>'{user,role}')
 FROM (SELECT warehouse_security.make_pairing_code_for_phone(:'phone') AS r) q;
 SQL
 )"; then
