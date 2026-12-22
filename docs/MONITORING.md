@@ -144,8 +144,8 @@ readings meanwhile and sends them when the services are back, at most about 10 m
 
 **An excursion nobody was told of.** No check runs during a setup, a restore, an upgrade or a backup made by hand, nor while the checker is off or the
 stack is stopped. An excursion of 15 minutes or more that began and ended in such a time is found by the first checks after it, as far as readings
-were stored or arrive later from the bridge, and posted once under `[CLEARED]`, with the sensor, its location, the highest (or lowest) reading and
-the times. The same goes for one whose alert no channel accepted while it lasted. The checker finds them in the stretches the temperature
+were stored or arrive later from the bridge, and posted once under `[CLEARED]` as a "Past temperature alarm", with the sensor, its location, the highest (or lowest)
+reading and the times. The same goes for one whose alert no channel accepted while it lasted. The checker finds them in the stretches the temperature
 report lists and keeps in `config/watch-state.json` how far it has looked, per sensor, so each is posted once, also when a run started by hand overlaps the timer's; the time of the post is also recorded
 on the stretch, which holds when that file is lost. At most 20 go into one message, the oldest first; the rest follow with the next runs. It is not
 posted for a sensor that is muted or inactive then, or when it ended more than 31 days ago. The first run after an upgrade from a version without

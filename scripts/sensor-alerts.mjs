@@ -251,9 +251,10 @@ export function endedExcursions({ sensors, nowMs, since, through = {}, standing 
       const worst = run.parts.reduce((a, b) => (Number(b.beyond) > Number(a.beyond) ? b : a));
       ended.push({
         id: `sensor_range:${d.id}`, sensor: d.id, from: run.from, last: run.parts.at(-1).start, parts: keys(run.parts),
-        // The words of the alert and of its detail (sensorAlerts); it is posted under the heading of a recovery.
-        summary: `Temperature alarm: ${label(d)} reads ${Number(worst.worst)} C, ${worst.kind === 'too_warm' ? 'above its highest' : 'below its lowest'} limit ${Number(worst.limit)} C`,
-        detail: `Outside its limits since ${utc(run.from)}; back inside its limits since ${utc(run.end)}.`,
+        // Posted under the heading of a recovery. "Past": the room may be outside again by now. The reading and the times are two statements: an
+        // excursion may hold short returns inside, or a warm and a cold part.
+        summary: `Past temperature alarm: ${label(d)} reached ${Number(worst.worst)} C, ${worst.kind === 'too_warm' ? 'above its highest' : 'below its lowest'} limit ${Number(worst.limit)} C`,
+        detail: `Outside its limits from ${utc(run.from)} to ${utc(run.end)}. No alert could be sent at the time.`,
       });
     };
     for (const s of list) {
