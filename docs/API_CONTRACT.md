@@ -330,6 +330,14 @@ Test: `tests/packaging_rule_142.sql`.
   `get_all_dispatch_activity`, `get_customer_grn_activity`, `get_customer_dispatch_activity`, `get_customer_invoice_summary` and
   `get_operations_dashboard` answer `{success:false, error, error_code:'INVALID_INPUT'}` for a range that is empty, runs backwards or is
   longer than 50 years. `submit_connection_notes` stores at most 2,000 notes of one login in 24 hours and answers further ones as done.
+- **Staff read payments in the reports (owner, 2026-12-22, WH-764).** `get_customer_invoice_summary` (each invoice's payments, `paid` and pending
+  amounts) and `get_customer_activity_detail` (the sums) answer staff as they answer administrators and supervisors. Where staff get no
+  payments, the invoice list (`get_invoices_list`) and the phone's copy, it stays so.
+- **A supervisor gets no mobile number of an administrator (migration 316, WH-764).** `user_profiles` gives a supervisor no row of an
+  administrator; `get_supervisors` has no `phone` on such a row; `supervisor_details` of `get_grn_details` and `get_dispatch_details` has no
+  `mobile` for one. Name and role stay. An administrator's answers do not change.
+- **`dispatch` and `invoice` are granted by column (`dispatch` since migration 315): name the columns, `*` is refused.** A customer account
+  gets no row of `grn_images` and `dispatch_images`.
 - **Customers do not see deleted documents**, in the direct reads and in `get_grn_details`, `get_grn_item_dispatches`, `get_dispatch_details`,
   `get_customer_dispatch_items` and `get_customer_stock_analysis_v2` (a deleted receipt or dispatch is "not found"; its lines are left out):
   see [STAFF_GRN_POLICY.md](STAFF_GRN_POLICY.md).
@@ -356,7 +364,8 @@ is 8 since migration 243 "sync scope GRN and stock only" (WH-381); a copy of an 
   keyset by id, `p_limit` clamped to 1..2000, `next_after` null on the last page. `v` = first 16 hex digits of `md5(row::text)`. Rows and
   columns are what the caller reads directly today (migration 137's row rules, invoice's granted columns). Administrators, supervisors and
   staff receive soft-deleted rows with `deleted_at` set; a customer account receives only live rows of its own customers and none of
-  `created_by, updated_by, deleted_by, supervisor_id, sender_id, import_batch_id, uploaded_by`. `grn_lock` (by GRN id) is
+  `created_by, updated_by, deleted_by, supervisor_id, sender_id, import_batch_id, uploaded_by`. In a supervisor's `user_profiles` an
+  administrator's `mobile` is null (migration 316; the upgrade answers each supervisor's older copy `ACCESS_CHANGED` once). `grn_lock` (by GRN id) is
   `get_grn_edit_state`'s data plus `imported`, `rated_item_ids` and, from format 2, `invoice_state` (`not_invoiced` | `invoiced` |
   `partly_invoiced`, the GRN list's `invoice_state`; one function builds both). From format 2 a `goodsreceived_trl` row also carries
   `emptied_at`: the latest stock movement that left the lot at zero (what `get_customer_stock_summary` dates an emptied lot by), null
@@ -365,7 +374,7 @@ is 8 since migration 243 "sync scope GRN and stock only" (WH-381); a copy of an 
   staff).
   From format 3: `orders` (every column but `revisions`, plus `updated_by_name` and `updated_by_display_name`) and `order_items` (every column but
   `revisions`) for every role, soft-deleted orders with `deleted_at` set for administrators, supervisors and staff; `payments` (`payment_json` plus
-  `payment_date` and the invoice's `customer_id`; only payments with an invoice; never staff); `grn_rates`, `item_storage_prices`,
+  `payment_date` and the invoice's `customer_id`; only payments with an invoice; never in a staff member's copy: staff read paid and pending figures in the reports only, see below); `grn_rates`, `item_storage_prices`,
   `standard_rate_tiers` and `item_price_history` (every column, id as text; the last three administrators and supervisors only); a `dispatch` row
   made from an order carries `created_by_name`; an `invoice_trl` row `storage_amount`; an `invoice` row `payment_state` (not for staff). A
   customer account's rows of these lose the columns above, and `entered_by` and `updated_by` of a payment.

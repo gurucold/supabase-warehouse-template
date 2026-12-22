@@ -96,11 +96,13 @@ The current role table comes first; the sections after it record how each role's
 | Sensors | yes | yes | **yes** | no |
 | Customers and items: create, edit, delete (items also `get_item_usage`); staff add a customer or an item only as in the rows that say so | yes | yes | no | no |
 | Add a customer from the GRN's Select sender (`create_customer`, migration 280): every field of the form, with the same name, mobile and duplicate checks for all three roles; staff still cannot edit, deactivate, delete or assign a customer | yes | yes | yes | **no** (`Staff access required`) |
-| User list and details | yes | yes, without administrators | no | no |
+| User list and details | yes | yes, without administrators (since migration 316 also in the table `user_profiles`) | no | no |
 | Change role, status, customer assignments | yes | **yes**, not of an administrator or the own profile, never to administrator; only for a profile whose access request is approved (migration 47). Customer assignments are for the Customer role only (`ROLE_NOT_CUSTOMER`, migration 116) | no | no |
 | Reactivate a user; change a rejected or disabled profile | yes | no (migration 47) | no | no |
 | Change a rejected profile (any change, by anyone) | **no one** until an administrator uses "Review again" (`review_enrollment_again`); the call answers `ENROLLMENT_REJECTED` | no | no | no |
-| Colleagues' mobile numbers in the supervisor picker | yes | yes | no (migration 47) | no |
+| Colleagues' mobile numbers in the supervisor picker | yes | yes, not of an administrator (migration 316) | no (migration 47) | no |
+| An administrator's mobile number, in any list, document or phone copy (migration 316, WH-764); name and role are shown. The contact in Help and under "No customer linked" is an administrator's number on purpose | yes | **no** | as before: in the details of a GRN or dispatch | no |
+| Paid and pending amounts and payments in the reports (`get_customer_invoice_summary`, `get_customer_activity_detail`; owner, 2026-12-22). The invoice list and the phone's copy show staff no payments | yes | yes | **yes** | its own customers |
 | Review enrollment requests | yes | no | no | no |
 | Put a rejected access request back to pending (`review_enrollment_again`, migration 113) | yes | no (`PERMISSION_DENIED`) | no | no |
 | Disconnect a service account (`update_user_status(false)` on a service account) | yes | **no** (`PERMISSION_DENIED`, migration 113) | no | no |
@@ -308,14 +310,16 @@ several customers calls once per customer.
 - **Supervisor contact details.** `get_grn_details` and `get_dispatch_details`
   return `supervisor_details` to a customer account with `id`, `name` and
   `display_name` only. `mobile` (which is also that person's sign-in
-  identifier) and `role` go to administrators, supervisors and staff. There was
+  identifier) and `role` go to administrators, supervisors and staff (since
+  migration 316 a supervisor gets no `mobile` of an administrator). There was
   no owner decision on this; it is the privacy-safe default and the owner can
   reverse it (the app then shows the Call action to customers again). Since the
   migration "deleted participant flag" (WH-493) the object also has `is_deleted`
   (boolean) for every role, a customer account included.
 - **Supervisor picker.** `get_supervisors` lists active profiles only. Since
   migration 47 each row is `id`, `name`, `display_name` and `role`; `phone` is
-  added for administrators and supervisors only. Staff, who pick a colleague by
+  added for administrators and supervisors only (for a supervisor not on an
+  administrator's row, since migration 316). Staff, who pick a colleague by
   name, no longer receive every colleague's mobile number.
 - **Role from the database.** `get_customer_dispatch_activity`,
   `get_customer_stock_summary`, `get_operations_dashboard` and
