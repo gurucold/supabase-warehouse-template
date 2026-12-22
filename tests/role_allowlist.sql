@@ -114,6 +114,8 @@ INSERT INTO ra_rpc(name,staff,customer) VALUES
  ('get_grn_number_clashes',false,'no'),
  -- warehouse-wide: staff documents (migrations 18 to 28)
  ('save_grn',true,'no'),('update_grn',true,'no'),('set_lot_rack_and_mark',true,'no'),('check_grn_exists',true,'no'),('get_next_grn_number',true,'no'),
+ -- WH-706 (migration 288): whoever may create a GRN; never a customer account
+ ('register_photo_check',true,'no'),('register_photo_take',true,'no'),
  -- the numbering rules (migration 127): staff are suggested the next number; supervisors read the rules, administrators change them
  ('suggest_document_number',true,'no'),('get_document_numbering',false,'no'),('set_document_numbering',false,'no'),
  -- the rack presets of the GRN item form (migration 131): staff read the buttons, administrators and supervisors change them

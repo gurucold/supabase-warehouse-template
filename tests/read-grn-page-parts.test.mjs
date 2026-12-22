@@ -1,0 +1,404 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { BadPhoto, cleanJpeg, MAX_SIDE } from '../functions/read-grn-page/jpeg.ts';
+import { buildReading, grnNumber, splitPlace, wholeNumber } from '../functions/read-grn-page/checks.ts';
+import { matchName, MAX_CHOICES, plainDigits } from '../functions/read-grn-page/names.ts';
+import { HEADER_FIELDS, LINE_FIELDS, parseAnswer } from '../functions/read-grn-page/prompt.ts';
+
+// Minimal valid JPEG builder (fictional pixel bytes, optional APP1/EXIF/GPS, COM, Adobe APP14, trailing data).
+function makeJpeg({
+  sofMarker = 0xc0, // 0xc0 baseline, 0xc2 progressive
+  width = 1200,
+  height = 1600,
+  segments = [],
+  scanData = [0x11, 0x22, 0xff, 0x00, 0x33],
+  trailing = [],
+  omitEoi = false,
+} = {}) {
+  const sof = [
+    0xff, sofMarker, 0x00, 0x0b, 0x08,
+    (height >> 8) & 0xff, height & 0xff,
+    (width >> 8) & 0xff, width & 0xff,
+    0x01, 0x01, 0x11, 0x00,
+  ];
+  const sos = [0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00];
+  return Uint8Array.from([
+    0xff, 0xd8,
+    ...segments.flat(),
+    ...sof,
+    ...sos,
+    ...scanData,
+    ...(omitEoi ? [] : [0xff, 0xd9]),
+    ...trailing,
+  ]);
+}
+
+function exifSegmentWithGpsAndOrientation(orientationValue = 1) {
+  const gpsText = [...'GPS-SECRET-23.0225N-72.5714E'].map(c => c.charCodeAt(0));
+  const payload = [
+    0x45, 0x78, 0x69, 0x66, 0x00, 0x00, // "Exif\0\0"
+    0x4d, 0x4d, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08, // big endian TIFF header
+    0x00, 0x01, // 1 IFD entry
+    0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, orientationValue, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+    ...gpsText,
+  ];
+  const len = payload.length + 2;
+  return [0xff, 0xe1, (len >> 8) & 0xff, len & 0xff, ...payload];
+}
+
+function segment(marker, bytes) {
+  const len = bytes.length + 2;
+  return [0xff, marker, (len >> 8) & 0xff, len & 0xff, ...bytes];
+}
+
+function emptyField() {
+  return { value: '', doubt: false, reason: '' };
+}
+
+function field(value, doubt = false, reason = '') {
+  return { value, doubt, reason };
+}
+
+function makePage({ page = {}, header = {}, lines = [] } = {}) {
+  const h = Object.fromEntries(HEADER_FIELDS.map(k => [k, emptyField()]));
+  for (const [k, v] of Object.entries(header)) h[k] = typeof v === 'string' ? field(v) : v;
+  return {
+    page: {
+      is_register_page: true,
+      grn_count_on_page: 1,
+      cut_off: false,
+      cut_off_fields: [],
+      unreadable: false,
+      ...page,
+    },
+    header: h,
+    lines: lines.map(raw => {
+      const l = Object.fromEntries(LINE_FIELDS.map(k => [k, emptyField()]));
+      for (const [k, v] of Object.entries(raw)) {
+        if (k === 'struck_out') continue;
+        l[k] = typeof v === 'string' ? field(v) : v;
+      }
+      return { ...l, struck_out: Boolean(raw.struck_out) };
+    }),
+  };
+}
+
+const SAMPLE_LISTS = {
+  customers: [
+    { id: 'cust-1', name: 'Sample Farms' },
+    { id: 'cust-2', name: 'Alpha Traders' },
+    { id: 'cust-3', name: 'Beta Traders' },
+    { id: 'cust-4', name: 'Demo Cold Exports' },
+  ],
+  items: [
+    { id: 'item-potato', name: 'Potato', packing: '50 kg Bag', weighed: true },
+    { id: 'item-onion', name: 'Onion', packing: '25 kg Crate', weighed: false },
+    { id: 'item-garlic', name: 'Garlic', packing: '40 kg Bag', weighed: true },
+    { id: 'item-ginger', name: 'Ginger', packing: '40 kg Bag', weighed: true },
+  ],
+  supervisors: [
+    { id: 'sup-1', name: 'Arjun Mehta', also: 'A. Mehta' },
+    { id: 'sup-2', name: 'Kiran Desai', also: null },
+  ],
+};
+
+// ----- jpeg.ts --------------------------------------------------------------------------------------------------------------------------
+
+test('cleanJpeg strips APP1/EXIF/GPS, APP0, COM and trailing bytes from baseline and progressive JPEGs', () => {
+  const gpsSecret = 'GPS-SECRET-23.0225N-72.5714E';
+  const commentText = 'PHONE-MODEL-DEMO-123';
+  const trailingText = 'SECOND-EMBEDDED-THUMBNAIL';
+  const adobePayload = [...'Adobe'].map(c => c.charCodeAt(0)).concat([0x00, 0x64, 0x00, 0x00, 0x00, 0x00, 0x00]);
+  for (const sofMarker of [0xc0, 0xc2]) {
+    const raw = makeJpeg({
+      sofMarker,
+      segments: [
+        segment(0xe0, [...'JFIF\0'].map(c => c.charCodeAt(0)).concat([0x01, 0x01])),
+        exifSegmentWithGpsAndOrientation(1),
+        segment(0xfe, [...commentText].map(c => c.charCodeAt(0))),
+        segment(0xee, adobePayload),
+      ],
+      trailing: [...trailingText].map(c => c.charCodeAt(0)),
+    });
+    const cleaned = cleanJpeg(raw);
+    const asLatin1 = Buffer.from(cleaned).toString('latin1');
+    assert.equal(cleaned[0], 0xff);
+    assert.equal(cleaned[1], 0xd8);
+    assert.equal(cleaned[cleaned.length - 2], 0xff);
+    assert.equal(cleaned[cleaned.length - 1], 0xd9);
+    assert.equal(asLatin1.includes(gpsSecret), false, 'GPS metadata must be stripped');
+    assert.equal(asLatin1.includes('Exif'), false, 'orientation=1 EXIF must be stripped completely');
+    assert.equal(asLatin1.includes(commentText), false, 'COM segment must be stripped');
+    assert.equal(asLatin1.includes(trailingText), false, 'trailing bytes after EOI must be stripped');
+    assert.equal(asLatin1.includes('Adobe'), true, 'Adobe color segment must be preserved');
+    // Image frame and scan markers must stay intact.
+    assert.ok(cleaned.includes(sofMarker), 'SOF marker must remain');
+    assert.ok(cleaned.includes(0xda), 'SOS marker must remain');
+  }
+});
+
+test('cleanJpeg preserves non-normal orientation tag alone without GPS data', () => {
+  const raw = makeJpeg({ segments: [exifSegmentWithGpsAndOrientation(6)] });
+  const cleaned = cleanJpeg(raw);
+  const asLatin1 = Buffer.from(cleaned).toString('latin1');
+  assert.equal(asLatin1.includes('GPS-SECRET'), false);
+  assert.equal(asLatin1.includes('Exif\0\0'), true);
+  // Minimal orientation segment is exactly 36 bytes after SOI.
+  assert.equal(cleaned[2], 0xff);
+  assert.equal(cleaned[3], 0xe1);
+  assert.equal(cleaned[4], 0x00);
+  assert.equal(cleaned[5], 0x22);
+  assert.equal(cleaned[31], 6);
+});
+
+test('cleanJpeg refuses non-JPEG, truncated, missing-scan and oversized dimension JPEGs', () => {
+  // PNG header
+  assert.throws(() => cleanJpeg(Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), BadPhoto);
+  // Empty
+  assert.throws(() => cleanJpeg(new Uint8Array(0)), BadPhoto);
+  // Truncated before EOI / missing scan
+  assert.throws(() => cleanJpeg(makeJpeg({ omitEoi: true })), BadPhoto);
+  assert.throws(() => cleanJpeg(Uint8Array.from([0xff, 0xd8, 0xff, 0xd9])), BadPhoto);
+  // > 8000 px on either side
+  assert.throws(() => cleanJpeg(makeJpeg({ width: MAX_SIDE + 1, height: 100 })), err => err instanceof BadPhoto && err.message === 'too large');
+  assert.throws(() => cleanJpeg(makeJpeg({ width: 100, height: MAX_SIDE + 1 })), err => err instanceof BadPhoto && err.message === 'too large');
+  // Boundary: exactly 8000 px is accepted.
+  assert.doesNotThrow(() => cleanJpeg(makeJpeg({ width: MAX_SIDE, height: MAX_SIDE })));
+});
+
+// ----- checks.ts ------------------------------------------------------------------------------------------------------------------------
+
+test('buildReading leaves empty boxes empty with no marks or invented values (criterion 3)', () => {
+  const reading = buildReading(makePage(), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.deepEqual(reading.grnNumber, { value: null, read: null, marks: [] });
+  assert.deepEqual(reading.date, { value: null, read: null, marks: [] });
+  assert.deepEqual(reading.vehicle, { value: null, read: null, marks: [] });
+  assert.deepEqual(reading.remarks, { value: null, read: null, marks: [] });
+  assert.deepEqual(reading.customer, { value: null, name: null, read: null, choices: [], marks: [] });
+  assert.deepEqual(reading.sender, { value: null, name: null, read: null, choices: [], marks: [] });
+  assert.deepEqual(reading.supervisor, { value: null, name: null, read: null, choices: [], marks: [] });
+  assert.equal(reading.hasThrough, false);
+  assert.equal(reading.headingItem, null);
+  assert.deepEqual(reading.lines, []);
+  assert.equal(reading.pageTotal, null);
+});
+
+test('buildReading converts Gujarati digits and runs every server check (criterion 4)', () => {
+  assert.equal(plainDigits('૧૨૩૪૫૬૭૮૯૦'), '1234567890');
+  assert.equal(wholeNumber('૧,૨૫૦ kg'), 1250);
+  assert.deepEqual(splitPlace('12', 'BASE', 'C3'), { rack: '12', floor: 'BASE', chamber: 'C3' });
+  assert.equal(splitPlace('BAD/RACK/ZZZ'), null);
+
+  // Today and yesterday pass without date mark; older or impossible date marks `date`.
+  const todayPage = makePage({
+    header: {
+      grn_prefix: 'G-',
+      grn_number: '૧૦૫',
+      date_day: '૨૧',
+      date_month: '૧૨',
+      date_year: '૨૬',
+      truck_no: 'GJ-01-AB-1234',
+      from: 'Sample Farms',
+      page_total: '૩૦',
+    },
+    lines: [
+      {
+        particulars: 'Potato',
+        packing: '50 kg Bag',
+        quantity: '૨૦',
+        approx_wt_kg: '૫૦',
+        rack: '1',
+        floor: 'F2',
+        chamber: 'C3',
+        party_mark: field('M1', true, 'found from notes'),
+      },
+      {
+        particulars: 'Onion',
+        packing: '25 kg Crate',
+        quantity: '૧૦',
+        approx_wt_kg: '25', // Onion is weighed: false -> noWeight
+        rack: 'WEIRD!@#',
+        floor: '',
+        chamber: '',
+      },
+    ],
+  });
+  const ok = buildReading(todayPage, SAMPLE_LISTS, { today: '2026-12-22', numberUsed: true });
+  assert.equal(ok.grnNumber.value, 'G-105');
+  assert.deepEqual(ok.grnNumber.marks, [{ reason: 'numberUsed' }]);
+  assert.equal(ok.date.value, '2026-12-21');
+  assert.deepEqual(ok.date.marks, []);
+  assert.equal(ok.vehicle.value, 'GJ01AB1234');
+  assert.deepEqual(ok.vehicle.marks, []);
+  assert.deepEqual(ok.pageTotal, { total: 30, sum: 30, matches: true });
+  assert.deepEqual(ok.lines[0].mark.marks, [{ reason: 'fromNotes' }]);
+  assert.equal(ok.lines[0].weight.value, 50);
+  assert.deepEqual(ok.lines[0].rack, { value: '1', read: null, marks: [] });
+  assert.deepEqual(ok.lines[0].floor, { value: 'F2', read: null, marks: [] });
+  assert.deepEqual(ok.lines[0].chamber, { value: 'C3', read: null, marks: [] });
+  assert.equal(ok.lines[1].weight.value, null);
+  assert.equal(ok.lines[1].weight.read, '25');
+  assert.deepEqual(ok.lines[1].weight.marks, [{ reason: 'noWeight' }]);
+  assert.equal(ok.lines[1].rack.value, null);
+  assert.equal(ok.lines[1].rack.read, 'WEIRD!@#');
+  assert.deepEqual(ok.lines[1].rack.marks, [{ reason: 'rackParts' }]);
+
+  // Old date, impossible date, bad vehicle, mismatched pageTotal, hardToRead, cutOff, struckOut.
+  const badPage = makePage({
+    page: { cut_off: true, cut_off_fields: ['header.remarks', 'lines[0].quantity'] },
+    header: {
+      date_day: '31',
+      date_month: '02',
+      date_year: '2026',
+      truck_no: 'NOT-A-TRUCK',
+      remarks: 'note here',
+      page_total: '50',
+    },
+    lines: [
+      {
+        particulars: 'Potato',
+        quantity: '10',
+        party_mark: field('X9', true, 'blurry ink'),
+      },
+      {
+        particulars: 'Garlic',
+        quantity: field('5', true, 'crossed out line'),
+        struck_out: false,
+      },
+      {
+        particulars: 'Onion',
+        quantity: '99',
+        struck_out: true, // dropped completely
+      },
+    ],
+  });
+  const bad = buildReading(badPage, SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(bad.date.value, null);
+  assert.equal(bad.date.read, '31/02/2026');
+  assert.deepEqual(bad.date.marks, [{ reason: 'date' }]);
+  assert.deepEqual(bad.vehicle.marks, [{ reason: 'vehicle' }]);
+  assert.deepEqual(bad.remarks.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(bad.pageTotal, { total: 50, sum: 15, matches: false });
+  assert.equal(bad.lines.length, 2, 'definitively struck_out line must be removed');
+  assert.deepEqual(bad.lines[0].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(bad.lines[0].mark.marks, [{ reason: 'hardToRead' }]);
+  assert.deepEqual(bad.lines[1].marks, [{ reason: 'struckOut' }]);
+
+  // Valid but stale date (not today or yesterday) keeps value and marks `date`.
+  const stale = buildReading(makePage({ header: { date_day: '15', date_month: '12', date_year: '2026' } }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(stale.date.value, '2026-12-15');
+  assert.deepEqual(stale.date.marks, [{ reason: 'date' }]);
+});
+
+test('grnNumber drops printed G.R.N. No. label and keeps real prefix', () => {
+  assert.equal(grnNumber(makePage({ header: { grn_prefix: 'G.R.N. No.', grn_number: '42' } })).value, '42');
+  assert.equal(grnNumber(makePage({ header: { grn_prefix: 'AB/', grn_number: '42' } })).value, 'AB/42');
+  assert.equal(grnNumber(makePage({ header: { grn_prefix: 'AB/', grn_number: 'AB/42' } })).value, 'AB/42');
+});
+
+// ----- names.ts & criterion 5 -----------------------------------------------------------------------------------------------------------
+
+test('name matching fills 1 clear match, marks notExact on spelling drift, and caps choices at 3', () => {
+  // Exact match
+  const exact = matchName('Sample Farms', SAMPLE_LISTS.customers);
+  assert.equal(exact.entry?.id, 'cust-1');
+  assert.equal(exact.exact, true);
+  assert.deepEqual(exact.choices, []);
+
+  // Near single match (spelling drift) -> filled with notExact and read shown
+  const nearPage = makePage({ header: { from: 'Sampl Farms' } });
+  const near = buildReading(nearPage, SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(near.customer.value, 'cust-1');
+  assert.equal(near.customer.read, 'Sampl Farms');
+  assert.deepEqual(near.customer.marks, [{ reason: 'notExact' }]);
+
+  // Two near matches -> empty + severalMatches + <= 3 choices
+  const ambig = buildReading(makePage({ header: { from: 'Alpha Tradrs' } }), {
+    ...SAMPLE_LISTS,
+    customers: [
+      { id: 'c1', name: 'Alpha Traders' },
+      { id: 'c2', name: 'Alpho Traders' },
+      { id: 'c3', name: 'Alphe Traders' },
+      { id: 'c4', name: 'Alpha Traderz' },
+    ],
+  }, { today: '2026-12-22', numberUsed: false });
+  assert.equal(ambig.customer.value, null);
+  assert.equal(ambig.customer.read, 'Alpha Tradrs');
+  assert.deepEqual(ambig.customer.marks, [{ reason: 'severalMatches' }]);
+  assert.ok(ambig.customer.choices.length <= MAX_CHOICES);
+  assert.ok(ambig.customer.choices.length >= 2);
+
+  // Zero matches -> empty + notInList + read
+  const none = buildReading(makePage({ header: { from: 'Unknown Exports Co' } }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(none.customer.value, null);
+  assert.equal(none.customer.read, 'Unknown Exports Co');
+  assert.deepEqual(none.customer.marks, [{ reason: 'notInList' }]);
+  assert.ok(none.customer.choices.length <= MAX_CHOICES);
+});
+
+test('twoNames handles From + Name: one match fills, two matches give readings and <= 3 choices', () => {
+  // Only From matches -> fill From
+  const oneMatch = buildReading(makePage({ header: { from: 'Sample Farms', name: 'Unknown Person' } }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(oneMatch.customer.value, 'cust-1');
+  assert.deepEqual(oneMatch.customer.marks, []);
+
+  // Both match different customers -> empty with twoNames + both readings
+  const conflict = buildReading(makePage({ header: { from: 'Sample Farms', name: 'Alpha Traders' } }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(conflict.customer.value, null);
+  assert.deepEqual(conflict.customer.marks, [{
+    reason: 'twoNames',
+    readings: [{ label: 'From', text: 'Sample Farms' }, { label: 'Name', text: 'Alpha Traders' }],
+  }]);
+  assert.deepEqual(conflict.customer.choices.map(c => c.id), ['cust-1', 'cust-2']);
+});
+
+// ----- hasThrough & headingItem (criteria 6 & 11) ---------------------------------------------------------------------------------------
+
+test('hasThrough is false without Through and true when Through is written (criterion 6)', () => {
+  const withoutThrough = buildReading(makePage({ header: { from: 'Sample Farms' } }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(withoutThrough.hasThrough, false);
+  assert.equal(withoutThrough.sender.value, null);
+
+  const withThrough = buildReading(makePage({ header: { from: 'Sample Farms', through: 'Alpha Traders' } }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(withThrough.hasThrough, true);
+  assert.equal(withThrough.sender.value, 'cust-2');
+
+  const withUnknownThrough = buildReading(makePage({ header: { from: 'Sample Farms', through: 'Mystery Agent' } }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(withUnknownThrough.hasThrough, true);
+  assert.equal(withUnknownThrough.sender.value, null);
+  assert.deepEqual(withUnknownThrough.sender.marks, [{ reason: 'notInList' }]);
+});
+
+test('headingItem fills blank lines and keeps marks/choices ONLY on headingItem', () => {
+  const page = makePage({
+    lines: [
+      { particulars: 'Potat', packing: '50 kg Bag' }, // heading row alone (no qty/wt/place)
+      { quantity: '10', approx_wt_kg: '50' },
+      { quantity: '20', approx_wt_kg: '50' },
+      { particulars: 'Onion', packing: '25 kg Crate', quantity: '5' },
+    ],
+  });
+  const reading = buildReading(page, SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(reading.lines.length, 3);
+  assert.ok(reading.headingItem);
+  assert.deepEqual(reading.headingItem.lines, [0, 1]);
+  assert.equal(reading.headingItem.value, 'item-potato');
+  assert.equal(reading.headingItem.read, 'Potat · 50 kg Bag');
+  assert.deepEqual(reading.headingItem.marks, [{ reason: 'notExact' }]);
+  // Covered lines receive id/name, NOT duplicated marks/choices/read.
+  for (const idx of [0, 1]) {
+    assert.equal(reading.lines[idx].item.value, 'item-potato');
+    assert.equal(reading.lines[idx].item.name, 'Potato');
+    assert.equal(reading.lines[idx].item.read, null);
+    assert.deepEqual(reading.lines[idx].item.marks, []);
+    assert.deepEqual(reading.lines[idx].item.choices, []);
+  }
+  assert.equal(reading.lines[2].item.value, 'item-onion');
+});
+
+test('parseAnswer rejects malformed JSON and missing fields', () => {
+  assert.equal(parseAnswer('not json'), null);
+  assert.equal(parseAnswer('{}'), null);
+  assert.ok(parseAnswer(JSON.stringify(makePage())));
+});

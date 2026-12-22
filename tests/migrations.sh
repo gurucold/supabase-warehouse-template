@@ -567,7 +567,7 @@ test_files=(
   "$ROOT/tests/direct_write_guard.sql" "$ROOT/tests/image_path_rules.sql"
   "$ROOT/tests/refresh_reuse.sql" "$ROOT/tests/otp_abuse_limits.sql"
   "$ROOT/tests/admin_guards.sql" "$ROOT/tests/auth_and_access.sql"
-  "$ROOT/tests/role_allowlist.sql" "$ROOT/tests/document_write_consistency.sql"
+  "$ROOT/tests/role_allowlist.sql" "$ROOT/tests/register_photo_count.sql" "$ROOT/tests/document_write_consistency.sql"
   "$ROOT/tests/invoice_number_per_year.sql" "$ROOT/tests/invoice_number_ceiling.sql"
   "$ROOT/tests/zero_charge_reason.sql"
   "$ROOT/tests/item_price_history.sql" "$ROOT/tests/invoice_column_grants.sql"
