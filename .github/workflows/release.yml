@@ -15,6 +15,7 @@ jobs:
   # images job removes what it built and leaves the registry (docs/DEVELOPER_HANDOFF.md, "A self-hosted runner for `operator-install`").
   release:
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 30
     # checks: read lets the CI gate step read the check runs of the tagged commit with the run's own token.
     permissions:
       contents: read
@@ -46,14 +47,14 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - name: End-to-end CI passed on this commit (operator-install and operator-upgrade)
-        # Branch protection requires neither job (long, runner-bound), so a tag could land on a commit whose installation or upgrade run failed
-        # or never ran. This asks the GitHub API for the check runs of the tagged commit and fails when either is not a completed success.
-        # It also refuses a run whose commit is not the commit the tag names. It never waits (this job may share one runner with those jobs):
-        # tag after CI is green (docs/RELEASE_CHECKLIST.md, "Tag validation").
+      - name: End-to-end CI passed on this commit (operator-install, operator-upgrade and scale-check)
+        # Branch protection requires none of these jobs (long, runner-bound), so a tag could land on a commit whose installation, upgrade or
+        # scale run failed or never ran. This asks the GitHub API for the check runs of the tagged commit and fails when any is not a completed
+        # success. It also refuses a run whose commit is not the commit the tag names. It never waits (this job may share one runner with those
+        # jobs): tag after CI (including workflow_dispatch Scale check) is green (docs/RELEASE_CHECKLIST.md, "Tag validation"; WH-758).
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/check-release-ci.mjs
+        run: node scripts/check-release-ci.mjs 'Isolated operator installation' 'Upgrade from the previous release' 'Scale check (5 years of data)'
       - run: npm ci
       - run: npm test
       - name: Dependency advisories this release adds (root, docker/storage, docker/pdf-renderer)
@@ -124,6 +125,7 @@ jobs:
     needs: release
     # Each repository (gurucold or a fork) publishes to its own ghcr.io/${GITHUB_REPOSITORY,,} namespace.
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 60
     permissions:
       contents: write
       packages: write

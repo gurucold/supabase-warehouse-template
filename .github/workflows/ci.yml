@@ -13,6 +13,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# WH-758 (L50): a new push to a pull request cancels the replaced run; pushes to main / release/**, schedules and manual runs are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   # MOBILE_REF: the one app commit the contract job checks against, always a full SHA
   # (tests/workflows.test.mjs refuses anything else). What it is for and when to move it:
@@ -150,6 +154,7 @@ jobs:
           fi
   validate:
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -204,6 +209,7 @@ jobs:
           node scripts/audit-compare.mjs --base-ref "$BASE_SHA"
   migrations:
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 30
     needs: [validate, repeat]
     if: ${{ !cancelled() && needs.validate.result == 'success' && needs.repeat.outputs.skip != 'true' }}
     steps:
@@ -260,6 +266,7 @@ jobs:
     # with the pinned requirements, without Docker or hubs. The image itself is
     # built and checked by `npm run test:sensors` in operator-install.
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -276,6 +283,7 @@ jobs:
   changes:
     name: Which jobs this change needs
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 5
     outputs:
       renderer: ${{ steps.filter.outputs.renderer }}
       storage: ${{ steps.filter.outputs.storage }}
@@ -372,6 +380,7 @@ jobs:
     needs: repeat
     if: ${{ !cancelled() && needs.repeat.outputs.skip != 'true' }}
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -409,6 +418,7 @@ jobs:
   secrets:
     name: Redacted source and history scan
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1223,12 +1233,12 @@ jobs:
     # A repeatable scale check (tests/scale-check.mjs): a fictional installation holding five years of a busy facility
     # (tests/seed/make-seed.mjs --years 5: 60,000 receipts, 45,000 dispatches, 12,000 invoices, 200 customers, 90 days of sensor
     # readings), then 60 seconds of 20 concurrent signed-in workers (administrator, staff, customer) calling the list and polled RPCs
-    # as the app does. It uploads scale-check.json (p50, p95 and max per RPC). A p95 above 300 ms is a warning here (SCALE_ENFORCE is
-    # 0 until the numbers have settled); a failed or timed-out call fails the job. Weekly and on demand, never on a pull request,
-    # and not a required check. The runner rules of operator-install apply (docs/DEVELOPER_HANDOFF.md).
+    # as the app does. It uploads scale-check.json (p50, p95 and max per RPC). Per-RPC p95 budgets are enforced (SCALE_ENFORCE=1, WH-758);
+    # a failed or timed-out call also fails the job (except the named WH-590 get_sync_checksums exception until repaired). Weekly and on
+    # demand, never on a pull request (holds the sole runner ~33 min), and required on the commit before a release tag (release.yml).
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(vars.OPERATOR_INSTALL_RUNNER || '"ubuntu-latest"') }}
-    timeout-minutes: 60
+    timeout-minutes: 75
     needs: validate
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1284,7 +1294,7 @@ jobs:
         working-directory: backend
       - name: Call the list and polled RPCs for 60 seconds
         env:
-          SCALE_ENFORCE: '0'
+          SCALE_ENFORCE: '1'
           SCALE_OUTPUT: ${{ runner.temp }}/scale-check.json
         run: node tests/scale-check.mjs
         working-directory: backend

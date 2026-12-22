@@ -253,3 +253,75 @@ test('check passes on a conforming image inventory and fails closed on unreviewe
     assert.match(noNotice.stderr, /FAIL sensor-bridge: the image should hold \/usr\/share\/licenses\/warehouse\/NOTICE\.txt and does not/);
   } finally { f.cleanup(); }
 });
+
+test('WH-718 r1: renew writes neither docker/image-licences.json nor THIRD_PARTY_NOTICES.md when an image is unreadable or a check fails, and writes both atomically on success', () => {
+  const noticesStub = [
+    '# Third-Party Notices',
+    '',
+    'Intro paragraph.',
+    '',
+    '## Published images',
+    '',
+    '<!-- image-licences: written by scripts/image-licences.mjs renew -->',
+    'Old generated block.',
+    '<!-- image-licences: end -->',
+    '',
+  ].join('\n');
+
+  // (a) Unreadable image (docker returns non-zero): exit 2 and both files stay untouched.
+  const unreadable = makeTempRepo();
+  try {
+    const ledgerPath = join(unreadable.root, 'docker/image-licences.json');
+    const noticesPath = join(unreadable.root, 'THIRD_PARTY_NOTICES.md');
+    writeFileSync(noticesPath, noticesStub);
+    const ledgerBefore = readFileSync(ledgerPath, 'utf8');
+    writeFileSync(join(unreadable.root, 'bin/docker'), '#!/bin/sh\necho "Error: no such image" >&2\nexit 1\n', { mode: 0o700 });
+    const r = unreadable.runCli(['renew', 'sensor-bridge=test/missing:1']);
+    assert.equal(r.status, 2, 'unreadable image must exit 2');
+    assert.match(r.stderr, /NOT READ sensor-bridge/);
+    assert.match(r.stderr, /Wrote neither docker\/image-licences\.json nor THIRD_PARTY_NOTICES\.md: 1 image\(s\) not read, 0 failure\(s\)/);
+    assert.equal(readFileSync(ledgerPath, 'utf8'), ledgerBefore, 'ledger must stay untouched when unreadable');
+    assert.equal(readFileSync(noticesPath, 'utf8'), noticesStub, 'THIRD_PARTY_NOTICES.md must stay untouched when unreadable');
+  } finally { unreadable.cleanup(); }
+
+  // (b) Check failure (missing NOTICE.txt inside image): exit 1 and both files stay untouched.
+  const failed = makeTempRepo();
+  try {
+    const ledgerPath = join(failed.root, 'docker/image-licences.json');
+    const noticesPath = join(failed.root, 'THIRD_PARTY_NOTICES.md');
+    writeFileSync(noticesPath, noticesStub);
+    const ledgerBefore = readFileSync(ledgerPath, 'utf8');
+    const r = failed.runCli(['renew', 'sensor-bridge=test/sensor-bridge:1'], {
+      probeText: probe(baseProbeEntries({
+        texts: [
+          '/usr/share/licenses/musl/COPYRIGHT',
+          '/usr/local/lib/python3.15/site-packages/python_kasa-0.12.0.dist-info/LICENSE',
+        ],
+      })),
+    });
+    assert.equal(r.status, 1, 'failure during renew must exit 1');
+    assert.match(r.stderr, /FAIL sensor-bridge: the image should hold \/usr\/share\/licenses\/warehouse\/NOTICE\.txt and does not/);
+    assert.match(r.stderr, /Wrote neither docker\/image-licences\.json nor THIRD_PARTY_NOTICES\.md: 0 image\(s\) not read, 1 failure\(s\)/);
+    assert.equal(readFileSync(ledgerPath, 'utf8'), ledgerBefore, 'ledger must stay untouched on failure');
+    assert.equal(readFileSync(noticesPath, 'utf8'), noticesStub, 'THIRD_PARTY_NOTICES.md must stay untouched on failure');
+  } finally { failed.cleanup(); }
+
+  // (c) Clean renew: exit 0 and both files updated with today's date and refreshed inventory.
+  const clean = makeTempRepo();
+  try {
+    const ledgerPath = join(clean.root, 'docker/image-licences.json');
+    const noticesPath = join(clean.root, 'THIRD_PARTY_NOTICES.md');
+    writeFileSync(noticesPath, noticesStub);
+    const r = clean.runCli(['renew', 'sensor-bridge=test/sensor-bridge:1'], {
+      probeText: probe(baseProbeEntries()),
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /Wrote docker\/image-licences\.json and THIRD_PARTY_NOTICES\.md/);
+    const today = new Date().toISOString().slice(0, 10);
+    const updatedLedger = JSON.parse(readFileSync(ledgerPath, 'utf8'));
+    assert.equal(updatedLedger.reviewed, today);
+    const updatedNotices = readFileSync(noticesPath, 'utf8');
+    assert.match(updatedNotices, new RegExp(`Read from the images on ${today}`));
+    assert.match(updatedNotices, /Intro paragraph\./, 'preamble before Published images is preserved');
+  } finally { clean.cleanup(); }
+});

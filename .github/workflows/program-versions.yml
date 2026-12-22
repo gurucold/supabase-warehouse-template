@@ -1,0 +1,32 @@
+name: Program security versions
+
+# WH-758 (S17): Trivy cannot see the versions of Node.js, Python, Deno, Chrome and PostgREST bundled inside our images.
+# Once a day (and on demand) this workflow compares every bundled program version against its published security advisories
+# (scripts/check-program-versions.mjs). Exit 1 fails red naming program, image and version when a newer security repair exists
+# in the same line without an active entry in docker/program-exceptions.json; exit 2 fails red ("not checked", never "good")
+# when a feed cannot be reached or the exception ledger is invalid.
+on:
+  schedule:
+    - cron: '13 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  program-versions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - name: Compare bundled program versions with published security repairs
+        run: node scripts/check-program-versions.mjs
