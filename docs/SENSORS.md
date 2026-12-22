@@ -108,7 +108,12 @@ recorded separately before anyone is told the screen works.
   than the `sensor_hourly` policy (730 days, 24 months) are removed by the same job, after the raw readings.
   `retention:preview` reports `sensor_hourly_rolled` (device-hours it would write; one device-hour is one row of one device
   and one hour) and `sensor_hourly` (summary rows it would delete) next to `sensor_readings`, and writes nothing. The table has
-  no app-role grant; staff read it with `get_sensor_hourly(p_device_id, p_from, p_to)` ([API_CONTRACT.md](API_CONTRACT.md)).
+  no app-role grant; staff read it with `get_sensor_hourly(p_device_id, p_from, p_to)`, or one row a day or week with `p_bucket` (migration 304,
+  [API_CONTRACT.md](API_CONTRACT.md)).
+- **A silent or out-of-range time longer than 90 days stays whole (migration 304).** Before raw readings are removed, the job keeps
+  per sensor what they leave open (the last reading, and a too-warm or too-cold time with its start, worst reading and count), so the
+  temperature report still shows the true start. A gap that an earlier version had lost is put back by the migration from the hourly
+  rows, in whole hours; the start of a too-warm or too-cold time that was shortened before the upgrade is not.
 
 ### What the app shows for each period
 

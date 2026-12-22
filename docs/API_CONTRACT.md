@@ -2156,7 +2156,7 @@ What the app reads:
 - `get_sensor_history`: same signature, buckets on `measured_at`, averages
   ignore nulls, a sample count per bucket, and period `1` (today, 5-minute
   buckets).
-- `get_sensor_hourly(p_device_id uuid, p_from timestamptz, p_to timestamptz)` (migration 136; administrator, supervisor and
+- `get_sensor_hourly(p_device_id uuid, p_from timestamptz, p_to timestamptz, p_bucket text DEFAULT 'hour')` (migration 136, `p_bucket` 304; administrator, supervisor and
   staff, a customer account gets PostgREST's 403 `42501` like the other sensor reads): the hourly minimum, maximum and average of
   one device from `sensor_hourly`, which keeps 24 months (raw readings keep 90 days). Hours are UTC hour starts; `p_from` is
   included, `p_to` excluded; rows are ordered by `hour`. Answer:
@@ -2165,7 +2165,10 @@ What the app reads:
   timezone:'UTC'}}`; `hour` is always UTC, whatever the session time zone: `2026-10-02T03:00:00Z` (`from` and `to` echo the range as `2026-10-02T03:00:00.000Z`), the figures are numbers with two decimals, and a
   temperature or humidity that no reading of the hour carried is `null`. Hours without readings have no row. A 200
   `{success:false, error, error_code}` for `INVALID_RANGE` (a null bound, or `p_to` not after `p_from`), `RANGE_TOO_LARGE` (more
-  than 400 days) and `DEVICE_NOT_FOUND`.
+  than 400 days) and `DEVICE_NOT_FOUND`. With `p_bucket` `'day'` or `'week'` (UTC, counted from 1 January 1970) there is one row a
+  day or week, `hour` is its start, the range may be 800 days, and each row also carries `temperature_count` and `humidity_count`, the
+  readings behind each average; averages are weighted by them and have up to four decimals, and `metadata.bucket` names the bucket.
+  Any other value is `INVALID_BUCKET`. A server before migration 304 refuses the parameter (PostgREST 404 `PGRST202`): ask without it.
 - `get_temperature_report(p_device_id uuid, p_from date, p_to date)` (migration 187, WH-157; administrator, supervisor, staff and
   customer accounts, every sensor): everything the temperature report PDF prints, read by `generate-temperature-report-pdf` with the
   caller's token. India dates; the period is `p_from` 00:00 to `p_to` + 1 00:00 India time, cut at now when `p_to` is today. A 200
