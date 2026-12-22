@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BadPhoto, cleanJpeg, MAX_SIDE } from '../functions/read-grn-page/jpeg.ts';
+import { BadPhoto, cleanJpeg, MAX_SEGMENTS, MAX_SIDE } from '../functions/read-grn-page/jpeg.ts';
 import { buildReading, grnNumber, splitPlace, wholeNumber } from '../functions/read-grn-page/checks.ts';
 import { matchName, MAX_CHOICES, plainDigits } from '../functions/read-grn-page/names.ts';
 import { HEADER_FIELDS, LINE_FIELDS, parseAnswer } from '../functions/read-grn-page/prompt.ts';
@@ -165,6 +165,41 @@ test('cleanJpeg refuses non-JPEG, truncated, missing-scan and oversized dimensio
   assert.throws(() => cleanJpeg(makeJpeg({ width: 100, height: MAX_SIDE + 1 })), err => err instanceof BadPhoto && err.message === 'too large');
   // Boundary: exactly 8000 px is accepted.
   assert.doesNotThrow(() => cleanJpeg(makeJpeg({ width: MAX_SIDE, height: MAX_SIDE })));
+});
+
+test('cleanJpeg rejects lone markers outside SOS and allows restart markers inside SOS', () => {
+  for (const lone of [0x01, 0xd0, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7]) {
+    const raw = makeJpeg({ segments: [[0xff, lone]] });
+    assert.throws(() => cleanJpeg(raw), err => err instanceof BadPhoto && err.message === 'damaged', `0x${lone.toString(16)} outside SOS`);
+  }
+
+  const scanWithRestarts = [0x11, 0xff, 0xd0, 0x22, 0xff, 0xd1, 0xff, 0xd2, 0xff, 0xd3, 0xff, 0xd4, 0xff, 0xd5, 0xff, 0xd6, 0xff, 0xd7, 0x33];
+  const cleaned = cleanJpeg(makeJpeg({ scanData: scanWithRestarts }));
+  const sosIdx = cleaned.indexOf(0xda);
+  assert.ok(sosIdx >= 0, 'SOS marker must remain');
+  const tail = [...cleaned.slice(sosIdx + 9, -2)];
+  assert.deepEqual(tail, scanWithRestarts, 'restart markers inside SOS must be preserved');
+});
+
+test('cleanJpeg enforces MAX_SEGMENTS on kept and skipped segments while allowing valid counts', () => {
+  const emptyDqt = [0xff, 0xdb, 0x00, 0x02];
+  const emptyCom = [0xff, 0xfe, 0x00, 0x02];
+
+  // Exactly MAX_SEGMENTS total segments (MAX_SEGMENTS - 2 extra + SOF + SOS) passes.
+  const atLimit = makeJpeg({ segments: Array(MAX_SEGMENTS - 2).fill(emptyDqt) });
+  assert.doesNotThrow(() => cleanJpeg(atLimit));
+
+  // Exceeding MAX_SEGMENTS with kept segments (FF DB 00 02) throws 'too many segments'.
+  const keptFlood = makeJpeg({ segments: Array(MAX_SEGMENTS + 1).fill(emptyDqt) });
+  assert.throws(() => cleanJpeg(keptFlood), err => err instanceof BadPhoto && err.message === 'too many segments');
+
+  // Exceeding MAX_SEGMENTS with skipped segments (FF FE 00 02) throws 'too many segments'.
+  const skippedFlood = makeJpeg({ segments: Array(MAX_SEGMENTS + 1).fill(emptyCom) });
+  assert.throws(() => cleanJpeg(skippedFlood), err => err instanceof BadPhoto && err.message === 'too many segments');
+
+  // Off-by-one boundary: MAX_SEGMENTS - 1 extra + SOF + SOS = MAX_SEGMENTS + 1 segments throws.
+  const oneOver = makeJpeg({ segments: Array(MAX_SEGMENTS - 1).fill(emptyCom) });
+  assert.throws(() => cleanJpeg(oneOver), err => err instanceof BadPhoto && err.message === 'too many segments');
 });
 
 // ----- checks.ts ------------------------------------------------------------------------------------------------------------------------
@@ -401,4 +436,174 @@ test('parseAnswer rejects malformed JSON and missing fields', () => {
   assert.equal(parseAnswer('not json'), null);
   assert.equal(parseAnswer('{}'), null);
   assert.ok(parseAnswer(JSON.stringify(makePage())));
+});
+
+// ----- d60c03f delta rules --------------------------------------------------------------------------------------------------------------
+
+test('rackParts consolidates unsplittable place and hardToRead doubts on rack while preserving cutOff and fromNotes', () => {
+  // 1. Unsplittable string -> single rackParts mark on rack, none on floor/chamber, no hardToRead.
+  const unsplittable = buildReading(makePage({
+    lines: [{ particulars: 'Potato', quantity: '1', rack: 'WEIRD!@#', floor: 'F2', chamber: 'C3' }],
+  }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(unsplittable.lines[0].rack.value, null);
+  assert.equal(unsplittable.lines[0].rack.read, 'WEIRD!@# / F2 / C3');
+  assert.deepEqual(unsplittable.lines[0].rack.marks, [{ reason: 'rackParts' }]);
+  assert.deepEqual(unsplittable.lines[0].floor.marks, []);
+  assert.deepEqual(unsplittable.lines[0].chamber.marks, []);
+
+  // 2. Reader doubt on ANY of rack, floor, or chamber -> single rackParts on rack, NO hardToRead anywhere, values stay filled in.
+  for (const key of ['rack', 'floor', 'chamber']) {
+    const line = { particulars: 'Potato', quantity: '1', rack: '12', floor: 'F2', chamber: 'C3' };
+    line[key] = field(line[key], true, 'blurry ink');
+    const reading = buildReading(makePage({ lines: [line] }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+    assert.equal(reading.lines[0].rack.value, '12', `rack value kept when ${key} is doubtful`);
+    assert.equal(reading.lines[0].floor.value, 'F2', `floor value kept when ${key} is doubtful`);
+    assert.equal(reading.lines[0].chamber.value, 'C3', `chamber value kept when ${key} is doubtful`);
+    assert.deepEqual(reading.lines[0].rack.marks, [{ reason: 'rackParts' }], `rackParts on rack when ${key} is doubtful`);
+    assert.deepEqual(reading.lines[0].floor.marks, [], `no hardToRead on floor when ${key} is doubtful`);
+    assert.deepEqual(reading.lines[0].chamber.marks, [], `no hardToRead on chamber when ${key} is doubtful`);
+  }
+
+  // 3. cutOff and fromNotes stay on their own respective fields even when another part has hardToRead.
+  const mixed = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[0].floor'] },
+    lines: [{
+      particulars: 'Potato',
+      quantity: '1',
+      rack: '12',
+      floor: 'F2',
+      chamber: field('C3', true, 'from notes in margin'),
+    }],
+  }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.deepEqual(mixed.lines[0].rack.marks, []);
+  assert.deepEqual(mixed.lines[0].floor.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(mixed.lines[0].chamber.marks, [{ reason: 'fromNotes' }]);
+
+  const mixedWithDoubt = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[0].chamber'] },
+    lines: [{
+      particulars: 'Potato',
+      quantity: '1',
+      rack: '12',
+      floor: field('F2', true, 'smudged digit'),
+      chamber: 'C3',
+    }],
+  }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.deepEqual(mixedWithDoubt.lines[0].rack.marks, [{ reason: 'rackParts' }]);
+  assert.deepEqual(mixedWithDoubt.lines[0].floor.marks, []);
+  assert.deepEqual(mixedWithDoubt.lines[0].chamber.marks, [{ reason: 'cutOff' }]);
+});
+
+test('wholeKg applies only to decimal weights on weighed items, not whole decimals, quantities or non-weighed items', () => {
+  const reading = buildReading(makePage({
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '1', approx_wt_kg: '52.5' },
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '1', approx_wt_kg: '૫૨.૫' },
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '1', approx_wt_kg: '52.0' },
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '52.5', approx_wt_kg: '50' },
+      { particulars: 'Onion', packing: '25 kg Crate', quantity: '1', approx_wt_kg: '52.5' },
+      { particulars: 'Onion', packing: '25 kg Crate', quantity: '1', approx_wt_kg: field('52.5', true, 'faint ink') },
+    ],
+  }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+
+  // Decimal ASCII weight on weighed item -> wholeKg
+  assert.equal(reading.lines[0].weight.value, null);
+  assert.equal(reading.lines[0].weight.read, '52.5');
+  assert.deepEqual(reading.lines[0].weight.marks, [{ reason: 'wholeKg' }]);
+
+  // Decimal Gujarati weight on weighed item -> wholeKg
+  assert.equal(reading.lines[1].weight.value, null);
+  assert.equal(reading.lines[1].weight.read, '૫૨.૫');
+  assert.deepEqual(reading.lines[1].weight.marks, [{ reason: 'wholeKg' }]);
+
+  // Whole decimal weight "52.0" -> 52, no mark
+  assert.equal(reading.lines[2].weight.value, 52);
+  assert.equal(reading.lines[2].weight.read, null);
+  assert.deepEqual(reading.lines[2].weight.marks, []);
+
+  // Decimal quantity "52.5" -> hardToRead (NOT wholeKg)
+  assert.equal(reading.lines[3].quantity.value, null);
+  assert.equal(reading.lines[3].quantity.read, '52.5');
+  assert.deepEqual(reading.lines[3].quantity.marks, [{ reason: 'hardToRead' }]);
+
+  // Non-weighed item with "52.5" -> noWeight (NEVER wholeKg)
+  assert.equal(reading.lines[4].weight.value, null);
+  assert.equal(reading.lines[4].weight.read, '52.5');
+  assert.deepEqual(reading.lines[4].weight.marks, [{ reason: 'noWeight' }]);
+
+  // Non-weighed item with "52.5" and reader doubt -> noWeight + hardToRead (NEVER wholeKg)
+  assert.equal(reading.lines[5].weight.value, null);
+  assert.equal(reading.lines[5].weight.read, '52.5');
+  assert.deepEqual(reading.lines[5].weight.marks, [{ reason: 'noWeight' }, { reason: 'hardToRead' }]);
+});
+
+test('headingItem continues past repeated same item name, stops at different item, and is null when all lines name their item', () => {
+  // Repeated same item name keeps heading group going; different item stops it.
+  const repeated = buildReading(makePage({
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { quantity: '15' },
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '20' },
+      { quantity: '25' },
+      { particulars: 'Onion', packing: '25 kg Crate', quantity: '5' },
+      { quantity: '6' },
+    ],
+  }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.ok(repeated.headingItem);
+  assert.equal(repeated.headingItem.value, 'item-potato');
+  assert.deepEqual(repeated.headingItem.lines, [0, 1, 2, 3]);
+  assert.equal(repeated.lines[3].item.value, 'item-potato');
+  assert.equal(repeated.lines[4].item.value, 'item-onion');
+  // Blank line after a DIFFERENT item stays empty and is NOT covered by headingItem.
+  assert.equal(repeated.lines[5].item.value, null);
+
+  // When every line names its item itself, headingItem is null.
+  const allNamed = buildReading(makePage({
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '20' },
+      { particulars: 'Onion', packing: '25 kg Crate', quantity: '5' },
+    ],
+  }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(allNamed.headingItem, null);
+});
+
+test('customerValue preserves doubt and cutOff from From when From and Name match without duplicating marks', () => {
+  // From has doubt: true, Name has no doubt -> hardToRead preserved.
+  const fromDoubt = buildReading(makePage({
+    header: { from: field('Sample Farms', true, 'blurry ink'), name: 'Sample Farms' },
+  }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(fromDoubt.customer.value, 'cust-1');
+  assert.deepEqual(fromDoubt.customer.marks, [{ reason: 'hardToRead' }]);
+
+  // From is cut off, Name is clean -> cutOff preserved.
+  const fromCut = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['from'] },
+    header: { from: 'Sample Farms', name: 'Sample Farms' },
+  }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(fromCut.customer.value, 'cust-1');
+  assert.deepEqual(fromCut.customer.marks, [{ reason: 'cutOff' }]);
+
+  // Both From and Name have doubt: true -> single hardToRead (not duplicated).
+  const bothDoubt = buildReading(makePage({
+    header: { from: field('Sample Farms', true, 'faint'), name: field('Sample Farms', true, 'smudged') },
+  }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(bothDoubt.customer.value, 'cust-1');
+  assert.deepEqual(bothDoubt.customer.marks, [{ reason: 'hardToRead' }]);
+});
+
+test('matchName orders duplicate item names deterministically by packing then id regardless of input order', () => {
+  const a = { id: 'item-a', name: 'Potato', packing: '25 kg Bag', weighed: true };
+  const b = { id: 'item-b', name: 'Potato', packing: '50 kg Bag', weighed: true };
+  const c = { id: 'item-c', name: 'Potato', packing: '50 kg Bag', weighed: true };
+  const expected = [
+    { id: 'item-a', name: 'Potato', packing: '25 kg Bag' },
+    { id: 'item-b', name: 'Potato', packing: '50 kg Bag' },
+    { id: 'item-c', name: 'Potato', packing: '50 kg Bag' },
+  ];
+  for (const permutation of [[a, b, c], [c, b, a], [b, c, a], [c, a, b]]) {
+    const res = matchName('Potato', permutation);
+    assert.equal(res.entry, null);
+    assert.deepEqual(res.choices, expected);
+  }
 });

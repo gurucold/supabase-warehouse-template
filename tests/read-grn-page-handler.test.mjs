@@ -179,11 +179,23 @@ test('handler refuses disallowed role with NOT_ALLOWED (403) without calling reg
 });
 
 test('handler refuses bad photos WITHOUT calling register_photo_take', async () => {
+  const withSegments = (segments) => Uint8Array.from([
+    0xff, 0xd8,
+    ...segments.flat(),
+    0xff, 0xc0, 0x00, 0x0b, 0x08, 0x01, 0xe0, 0x02, 0x80, 0x01, 0x01, 0x11, 0x00,
+    0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00,
+    0x11, 0x22, 0x33,
+    0xff, 0xd9,
+  ]);
   const cases = [
     ['wrong content-type', makeReq(makeJpeg(), { contentType: 'image/png' }), 400],
     ['oversized Content-Length', makeReq(makeJpeg(), { headers: { 'Content-Length': String(PHOTO_MAX_BYTES + 1) } }), 413],
     ['non-JPEG bytes', makeReq(Uint8Array.from([1, 2, 3, 4])), 400],
     ['dimensions > 8000', makeReq(makeJpeg(8001, 100)), 400],
+    ['lone marker 0x01 outside SOS', makeReq(withSegments([[0xff, 0x01]])), 400],
+    ['restart marker 0xD0 outside SOS', makeReq(withSegments([[0xff, 0xd0]])), 400],
+    ['flood of >1000 kept 4-byte segments', makeReq(withSegments(Array(1001).fill([0xff, 0xdb, 0x00, 0x02]))), 400],
+    ['flood of >1000 skipped 4-byte COM segments', makeReq(withSegments(Array(1001).fill([0xff, 0xfe, 0x00, 0x02]))), 400],
   ];
   for (const [label, req, expectedStatus] of cases) {
     const order = [];
