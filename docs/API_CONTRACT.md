@@ -324,7 +324,7 @@ Test: `tests/packaging_rule_142.sql`.
   (a negative offset used to fail). A client that needs more rows pages through the list.
 - **A list gives at most 5,000 rows, a report covers at most 50 years (migration 314, WH-752).** `get_all_grn_items`,
   `get_customer_dispatch_items`, `get_customer_items_for_order_selection`, `search_customer_items_for_order`, `get_invoiceable_grns`,
-  `get_items`, `search_items_autocomplete`, `get_item_storage_prices`, `get_item_wise_stock_list`, `get_order_change_log`,
+  `get_items`, `search_items_autocomplete` (only with `p_keep_limit`, below), `get_item_storage_prices`, `get_item_wise_stock_list`, `get_order_change_log`,
   `get_recent_dispatched_orders`, `get_vehicle_suggestions` and `search_customers` gave as many rows as were asked for; the answer's `limit`
   is the value used. `get_customer_dispatch_list` (100) and `get_dispatch_autocomplete` (50) keep their own lower limits; an empty `p_limit`
   is 100 in the first and 10 in the second. `get_customer_activity_detail`, `get_all_customer_activity_summary`, `get_all_grn_activity`,
@@ -1428,6 +1428,13 @@ SQLSTATE 42501 first.
   Order, paging and the answer are unchanged. Who may call it: every signed-in role (administrator, supervisor, staff and customer):
   `warehouse_security.authorize_rpc` lets `get_items`, `get_item` and `search_items_autocomplete` through without a role check. (The
   "administrators and supervisors only" comment in migration 114 belongs to `get_item_usage` below, not to `get_items`.)
+- `search_items_autocomplete(p_search_query, p_active_only, p_limit, p_keep_limit)` answers `{items, total_count}`. `p_keep_limit` (migration 321
+  `item_search_keeps_limit`, WH-765; default false): with `true`, `items` holds at most `p_limit` of the best hits (default 50) and
+  `total_count` is the number of all hits, so an app can say that there are more. Without it every hit is sent, whatever `p_limit` says, as
+  before; an older backend answers PGRST202 to a call that names it. Found is an item whose name, packing or description holds the whole typed
+  text, and an item in whose name or packing each typed word occurs (the text split at spaces, any order). The order: name begins with the typed
+  text; name contains it; the rest of these; then the items found by their words only, first those whose name, a space and packing (none
+  counts as empty) begin with the text exactly as typed, then the others. Within each group by name, then by id. `%` and `_` are wildcards, as before.
 - `get_item_usage(p_item_id uuid)`, read-only, administrators and supervisors: answer
   `{ success: true, data: { item_id, name, active, grn_lines, order_lines, grn_rates, price_rows, rate_count,
   in_use, can_delete } }`. `grn_lines` (GRN lines, including lines of deleted GRNs, as `delete_item_safe` counts them), `order_lines` and `grn_rates` are what makes
