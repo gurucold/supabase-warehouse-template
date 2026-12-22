@@ -136,13 +136,17 @@ readings meanwhile and sends them when the services are back, at most about 10 m
 - What happened in a room after the last reading is not known until the readings arrive; the first check after that posts what is due.
 - A sensor, a hub or the bridge that is quiet because of the stop is not reported as silent, and a standing sensor alert is not cleared for want
   of a reading. A sensor that had already been quiet for longer than the readings limit (16 minutes by default) when its hub last reported is
-  reported as usual. If the backup ends and cannot start the services again, `sensors_stale` says so while the run goes on.
+  reported as usual.
+- This holds only while the backup that closed the API is alive (`config/maintenance-owner` names it) and, as after any start, until the readings
+  limit has passed since the services were started again. The rest of the run is no excuse: when the backup could not start a service again, when
+  the gateway, the functions or REST stop later in the run (the check of the backup, the clean-up, the off-site copy), or when the backup was
+  killed, `sensors_stale` reports it while the run goes on, once no hub has been heard from for the readings limit.
 
 **An excursion nobody was told of.** No check runs during a setup, a restore, an upgrade or a backup made by hand, nor while the checker is off or the
 stack is stopped. An excursion of 15 minutes or more that began and ended in such a time is found by the first checks after it, as far as readings
 were stored or arrive later from the bridge, and posted once under `[CLEARED]`, with the sensor, its location, the highest (or lowest) reading and
 the times. The same goes for one whose alert no channel accepted while it lasted. The checker finds them in the stretches the temperature
-report lists and keeps in `config/watch-state.json` how far it has looked, per sensor, so each is posted once; the time of the post is also recorded
+report lists and keeps in `config/watch-state.json` how far it has looked, per sensor, so each is posted once, also when a run started by hand overlaps the timer's; the time of the post is also recorded
 on the stretch, which holds when that file is lost. At most 20 go into one message, the oldest first; the rest follow with the next runs. It is not
 posted for a sensor that is muted or inactive then, or when it ended more than 31 days ago. The first run after an upgrade from a version without
 this looks back to the last check before the upgrade (a day at most), so older ones are not posted.

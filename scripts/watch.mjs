@@ -49,7 +49,7 @@
 // once the lock is free again with the record still there, the upgrade did not finish: `upgrade_interrupted` is raised at once and is never muted.
 import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, statfsSync, unlinkSync, writeSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { RECORD_FILE, interruptedUpgradeWarning, readUpgradeRecord } from './upgrade-record.mjs';
@@ -148,7 +148,7 @@ export const freshState = now => ({
   // The checker's one attempt to reopen the API after a killed backup (reopenAfterBackup): { tag, at, result, message, posted } or null.
   reopen: null,
   // What the checker has dealt with of the sensors' excursions (WH-713, endedExcursions in sensor-alerts.mjs): { since, through: { <sensor id>: ms }, named: { <sensor id>: ms } }
-  // (named: the stretch its range alert named last), or null until the first run that can tell where to begin (a state file from before this, or a lost one).
+  // (named: the stretch its range alert named last; posting, while a run posts for a sensor: { <sensor id>: { by, at } }, see keepEnded), or null until the first run that can tell where to begin (a state file from before this, or a lost one).
   sensorsEnded: null,
   // Mutes live in their own file (loadMutes) and are filled in from it; they are never part of the run state.
   muteUntil: null, mutes: {},
@@ -234,7 +234,8 @@ export function normalizeState(raw, now, log = () => {}) {
   take('hostRestart', v => v === null || (isObj(v) && isNum(v.at)));
   take('reopen', v => v === null || (isObj(v) && typeof v.tag === 'string' && isNum(v.at) && ['opened', 'opened-unhealthy', 'failed'].includes(v.result)
     && typeof v.message === 'string' && typeof v.posted === 'boolean'));
-  take('sensorsEnded', v => v === null || (isObj(v) && isNum(v.since) && [v.through, v.named].every(m => isObj(m) && Object.values(m).every(isNum))));
+  take('sensorsEnded', v => v === null || (isObj(v) && isNum(v.since) && [v.through, v.named].every(m => isObj(m) && Object.values(m).every(isNum))
+    && (v.posting === undefined || (isObj(v.posting) && Object.values(v.posting).every(p => isObj(p) && typeof p.by === 'string' && isNum(p.at))))));
   take('stackRestarts', v => Array.isArray(v) && v.every(isNum));   // absent in older state files: the fresh default stays
   take('heal', v => isObj(v) && Object.values(v).every(x => isObj(x) && isNum(x.unhealthyRuns) && numOrNull(x.lastAt) && typeof x.lastAction === 'string'
     && (x.actions === undefined || (Array.isArray(x.actions) && x.actions.every(isNum)))));
@@ -430,6 +431,9 @@ const INSPECT_FORMAT = [
 
 export function makeContext(deps, data) {
   const ctx = { ...deps, data, memo: {} };
+  // What this run knows of the sensors' ended excursions on disk (keepEnded): its name, `through` as last read or written, the sensors another run
+  // has changed, and those it holds while it posts.
+  Object.assign(ctx, { runId: randomUUID(), endedOnDisk: { ...data.sensorsEnded?.through }, endedMoved: new Set(), endedPosting: {} });
   // The alert channels of this installation (notify.mjs), read once; their secret addresses; the local record of deliveries.
   ctx.targets = () => (ctx.memo.targets ??= loadTargets(deps.state));
   ctx.secrets = () => secretsOf(ctx.targets());
@@ -1402,16 +1406,20 @@ export function checkSensors(ctx) {
 }
 
 // WH-713: whether readings can reach the database now. The bridge posts them to the gateway, which hands them to the functions and those to REST,
-// and the backup stops these for its dump (the gateway then answers 503). `held`: the daily pass runs and has them stopped, until its
-// backup.sh is gone (services it could not start again are a fault, not a stop). `sinceMs`: when the newest of them, or the database or the bridge,
-// was started; one that Docker restarted after a crash does not count. Containers that cannot be listed say nothing.
-const FEED_SERVICES = ['gateway', 'functions', 'rest'];
+// and the backup stops these for its dump (the gateway then answers 503).
+//   held     the backup of the daily pass has them stopped: maintenance mode is on and the backup.sh that config/maintenance-owner names is alive
+//            (backupProcess). Nothing less counts: the pass goes on for hours after the stop, and a service that is down without a living owner
+//            (it could not be started again, it crashed later, the backup was killed) is a fault and is reported as at any other hour.
+//            The file is missing for some minutes at both ends of a stop: the gateway is closed just before it is written, and `maintenance.sh off`
+//            removes it before the gateway is open again. No silence is reported then either: at the first end the hubs were heard from minutes
+//            ago (the limit is never under 16 minutes), at the other the services have just been started (sinceMs).
+//   sinceMs  when the newest of them, or the database or the bridge, was started; one that Docker restarted after a crash does not count.
+//            null when the containers cannot be listed.
+const FEED_SERVICES = ['gateway', 'functions', 'rest', 'db', 'sensor-bridge'];
 export function readingsFeed(ctx) {
-  let containers;
-  try { containers = ctx.containers().filter(c => [...FEED_SERVICES, 'db', 'sensor-bridge'].includes(c.service)); } catch { return { held: false, sinceMs: null }; }
-  const running = containers.filter(c => c.status === 'running');
-  const stopped = containers.some(c => FEED_SERVICES.includes(c.service) && !running.some(r => r.service === c.service));
-  const held = Boolean(ctx.passHolds) && (stopped || maintenanceMarked(ctx.state)) && backupProcess(ctx, readBackupOwner(ctx.state)) !== 'gone';
+  const held = Boolean(ctx.passHolds) && maintenanceMarked(ctx.state) && backupProcess(ctx, readBackupOwner(ctx.state)) === 'running';
+  let running;
+  try { running = ctx.containers().filter(c => FEED_SERVICES.includes(c.service) && c.status === 'running'); } catch { return { held, sinceMs: null }; }
   const starts = running.filter(c => !(c.restartCount > 0)).map(c => Date.parse(c.startedAt)).filter(t => t - ctx.now() < MIN);
   return { held, sinceMs: starts.length ? Math.max(...starts) : null };
 }
@@ -1460,7 +1468,7 @@ function judgeEnded(ctx, { outMinutes, alerts, waiting }) {
   const iso = ms => new Date(ms).toISOString();
   let answer = null;
   try {
-    const r = ctx.compose(psqlArgs(30, { since: iso(state.since), through: JSON.stringify(Object.fromEntries(Object.entries(state.through).map(([id, ms]) => [id, iso(ms)]))) }),
+    const r = ctx.compose(psqlArgs(30, { since: iso(state.since), out: outMinutes, through: JSON.stringify(Object.fromEntries(Object.entries(state.through).map(([id, ms]) => [id, iso(ms)]))) }),
       { timeoutMs: 60000, input: `${ENDED_STRETCHES_SQL};\n` });
     if (r.status === 0) answer = JSON.parse(String(r.stdout ?? '').trim());
     else (ctx.log ?? stderrLog)(`could not read the ended excursions: ${clip(redact(String(r.stderr ?? '').trim(), ctx.env_(), ctx.secrets()), 200)}`);
@@ -1487,23 +1495,52 @@ function endedToPost(ctx, now) {
   for (const e of all) if (isMuted(ctx.data, e.id, now)) e.done = true;
   return all.filter(e => !e.done).sort((a, b) => a.from - b.from).slice(0, ENDED_PER_POST);
 }
-// Two runs at the same time (one started by hand): where a sensor's `through` on disk is not what this run last read or wrote (ctx.endedOnDisk), the
-// other run moved it, and that value is kept. Every save of a run goes through this (`claim` of saveState, under its lock).
-const keepEnded = (ctx, claim = null) => other => {
-  const through = ctx.data.sensorsEnded?.through;
-  if (!through) return;
-  for (const [id, ms] of Object.entries(other?.sensorsEnded?.through ?? {})) if (ms !== ctx.endedOnDisk?.[id]) through[id] = ms;
-  claim?.(through);
+// Two runs at the same time (one started by hand). A run that posts for a sensor holds it (`posting` in the state file) from the save before the
+// post to the save after it, and only that run may change the sensor's `through` then: it can put it back when the post failed, since nobody
+// has built on it. A run that finds a sensor held by another, or its `through` changed since it read it (ctx.endedOnDisk), knows too little of
+// it: it keeps what is on disk, posts nothing of it and leaves it to the next run (ctx.endedMoved). Every save of a run goes through this (`claim` of
+// saveState, under its lock); `change` gets `through` and this run's own holds.
+// A hold older than POSTING_MS is of a run that died (a post takes 10 seconds per channel at most): `through` stays, for the message may be out.
+const POSTING_MS = 10 * MIN;
+const keepEnded = (ctx, change = null) => other => {
+  const own = ctx.data.sensorsEnded;
+  if (!own) return;
+  const { through } = own;
+  const theirs = {};
+  if (other?.sensorsEnded) {
+    const disk = other.sensorsEnded;
+    for (const [id, p] of Object.entries(disk.posting ?? {})) if (p.by !== ctx.runId && Math.abs(ctx.now() - p.at) < POSTING_MS) theirs[id] = p;
+    for (const id of new Set([...Object.keys(disk.through), ...Object.keys(ctx.endedOnDisk), ...Object.keys(theirs)])) {
+      if (!theirs[id] && disk.through[id] === ctx.endedOnDisk[id]) continue;
+      ctx.endedMoved.add(id);
+      if (id in disk.through) through[id] = disk.through[id]; else delete through[id];
+    }
+  }
+  change?.(through);
+  own.posting = { ...theirs, ...ctx.endedPosting };
   ctx.endedOnDisk = { ...through };
 };
-// Takes the excursions to post before the message is sent, as postThenKeep does for the alerts, so that a crash or a second run at the same
-// time posts none of them twice. Returns those this run may post; one that the other run has taken is left to it.
-async function claimEnded(ctx, ended) {
-  await saveOrWarn(ctx, through => {
-    for (const e of ended) e.lost = (through[e.sensor] ?? -Infinity) >= e.last;
-    for (const e of ended) if (!e.lost) through[e.sensor] = Math.max(through[e.sensor] ?? -Infinity, e.last);
-  });
-  return ended.filter(e => !e.lost);
+// The excursions of a message as postThenKeep takes and settles them. claim: in the save before the post, so that neither a crash nor another run posts
+// one twice; `mine` are then those this run may post. release: in the save after it; when nobody took the message they are given back.
+function endedClaim(ctx, ended) {
+  const before = {};
+  const self = { mine: [],
+    claim: through => {
+      self.mine = ended.filter(e => !ctx.endedMoved.has(e.sensor));
+      for (const e of self.mine) {
+        if (!(e.sensor in before)) before[e.sensor] = through[e.sensor];
+        through[e.sensor] = e.last;   // oldest first, and all of them later than what was dealt with
+        ctx.endedPosting[e.sensor] = { by: ctx.runId, at: ctx.now() };
+      }
+    },
+    release: posted => through => {
+      for (const [id, ms] of Object.entries(before)) {
+        delete ctx.endedPosting[id];
+        if (posted || ctx.endedMoved.has(id)) continue;
+        if (ms === undefined) delete through[id]; else through[id] = ms;
+      }
+    } };
+  return self;
 }
 // Writes the outcome on the stretches, for the temperature report and for a state file that is lost later. Never throws.
 function recordEnded(ctx, ended, { state, via = null }) {
@@ -1517,7 +1554,7 @@ function recordEnded(ctx, ended, { state, via = null }) {
 // After the posts: how far each sensor is dealt with (settledThrough). Nothing that was not told is passed over.
 function settleEnded(ctx) {
   for (const s of ctx.ended?.sensors ?? []) {
-    if (s.ended.some(e => e.lost)) continue;   // the other run settles this sensor
+    if (ctx.endedMoved.has(s.id)) continue;   // the other run's, or the next one's
     const { through } = ctx.data.sensorsEnded;
     through[s.id] = Math.max(through[s.id] ?? -Infinity, settledThrough(s, rangeStanding(ctx.data, s.id)));
   }
@@ -2049,8 +2086,8 @@ async function sendAndRecord(ctx, list, message) {
 
 // If the state cannot be saved, say so once an hour (a stateless rule: only the run that starts in the first 5
 // minutes of an hour), then stop the run.
-async function saveOrWarn(ctx, claim = null) {
-  try { saveState(ctx.state, ctx.data, ctx.fsApi, { claim: keepEnded(ctx, claim) }); } catch (error) {
+async function saveOrWarn(ctx, change = null) {
+  try { saveState(ctx.state, ctx.data, ctx.fsApi, { claim: keepEnded(ctx, change) }); } catch (error) {
     const list = targetsOf(ctx.targets(), pickAudience(ctx.targets(), 'facility'));
     if (list.length && new Date(ctx.now()).getMinutes() < 5) {
       const text = redact(`[WATCH] cannot save its state: ${error.message}`, ctx.env_(), ctx.secrets());
@@ -2065,14 +2102,19 @@ async function saveOrWarn(ctx, claim = null) {
 // (lastError is set by that target's failure and cleared only by its own success), so one channel's failure never hides
 // another's. With several targets for one audience the message counts as delivered when any of them took it (a retry would
 // repeat it to the others); the ones that failed still show their error.
-async function postThenKeep(ctx, list, message, apply, undo) {
+// `ended` (endedClaim): the excursions of the message are claimed in that same save, so when it fails nothing is marked and nothing claimed. What the
+// message says then depends on what was claimed: `message` is a function, and null means there is nothing left to send.
+async function postThenKeep(ctx, list, message, apply, undo, ended = null) {
   const now = ctx.now();
   apply();
-  await saveOrWarn(ctx);
-  const results = await sendAndRecord(ctx, list, message);
-  if (!results.some(r => r.ok)) undo();
+  await saveOrWarn(ctx, ended?.claim);
+  const built = typeof message === 'function' ? message() : message;
+  if (!built) return [];
+  const results = await sendAndRecord(ctx, list, built);
+  const posted = results.some(r => r.ok);
+  if (!posted) undo();
   for (const r of results) deliveryOf(ctx.data, r.target).lastError = r.ok ? null : { at: now, message: r.error };
-  if (results.some(r => !r.ok)) await saveOrWarn(ctx);
+  if (ended?.mine.length || results.some(r => !r.ok)) await saveOrWarn(ctx, ended?.release(posted));
   return results;
 }
 
@@ -2105,10 +2147,11 @@ async function notifyTo(ctx, plan, audience) {
   }
   const { data } = ctx;
   const now = ctx.now();
-  const settledBefore = { ...data.sensorsEnded?.through };
-  const ended = plan.ended.length ? await claimEnded(ctx, plan.ended) : [];
-  if (!start.length && !repeat.length && !clear.length && !ended.length) return;
-  const message = formatAlerts({ start, repeat, clear, ended }, describe(ctx), ctx.env_(), ctx.secrets(), audience);
+  const ended = plan.ended.length ? endedClaim(ctx, plan.ended) : null;
+  const message = () => {
+    const alerts = { start, repeat, clear, ended: ended?.mine ?? [] };
+    return Object.values(alerts).some(of => of.length) ? formatAlerts(alerts, describe(ctx), ctx.env_(), ctx.secrets(), audience) : null;
+  };
   const sent = [...start, ...repeat].map(a => [a.id, data.alerts[a.id].lastSent, data.alerts[a.id].via]);
   const cleared = clear.map(a => [a.id, data.alerts[a.id]]);
   const results = await postThenKeep(ctx, list, message, () => {
@@ -2117,12 +2160,12 @@ async function notifyTo(ctx, plan, audience) {
   }, () => {
     for (const [id, before, viaBefore] of sent) if (data.alerts[id]) { data.alerts[id].lastSent = before; if (viaBefore === undefined) delete data.alerts[id].via; else data.alerts[id].via = viaBefore; }
     for (const [id, entry] of cleared) data.alerts[id] = entry;
-    for (const e of ended) { if (e.sensor in settledBefore) data.sensorsEnded.through[e.sensor] = settledBefore[e.sensor]; else delete data.sensorsEnded.through[e.sensor]; }
-  });
+  }, ended);
+  if (!results.length) return;
   const outcome = { state: results.some(r => r.ok) ? 'posted' : 'failed', via: audience };
   recordStretchAlerts(ctx, start, outcome);
-  recordEnded(ctx, [...told, ...ended], outcome);
-  if (outcome.state === 'posted') for (const e of ended) e.done = true;
+  recordEnded(ctx, [...told, ...(ended?.mine ?? [])], outcome);
+  if (outcome.state === 'posted') for (const e of ended?.mine ?? []) e.done = true;
 }
 
 // A restart of the host (the kernel's boot id changed since the previous run) is remembered once and said once in the daily status
@@ -2575,7 +2618,6 @@ export async function runOnce(deps, { checks = CHECKS, heal = selfHeal, reopen =
   const data = loadState(deps.state, now, deps.readText, deps.log);
   Object.assign(data, loadMutes(deps.state, deps.readText));
   const ctx = makeContext(deps, data);
-  ctx.endedOnDisk = { ...data.sensorsEnded?.through };
   ctx.startingGrace = true;   // only this run tolerates a young "starting" container (see checkServices)
   // A checker unit from before the split still carries the daily time: the backup then runs below, inside this run.
   const legacy = Boolean(deps.env?.WAREHOUSE_WATCH_DAILY_AT);

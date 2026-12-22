@@ -24,7 +24,8 @@ export function sensorAlertMinutes(env = {}) {
 // One answer from the database: each active sensor that has reported, with its limits (null when not set), the age of its last
 // reading, its hub's state, and (only for a sensor with a limit) its newest 500 temperatures of the last 2 days, newest first.
 // batch_age_s: how long ago the newest reading was stored, when it came in one go with the reading before it (a bridge that sends what it
-// had to keep), else null. Ages are computed by the database, so a skewed host clock does not matter.
+// had to keep), else null. Only what was stored in the last 10 minutes is looked at: for a sensor silent for weeks the newest two would be searched
+// through all that the others sent since. Ages are computed by the database, so a skewed host clock does not matter.
 export const SENSOR_ALERTS_SQL = "SELECT coalesce(json_agg(json_build_object('id', d.id, 'name', d.device_name, 'location', d.location, "
   + "'lo', CASE WHEN jsonb_typeof(d.alert_config -> 'temperature_min') = 'number' THEN (d.alert_config ->> 'temperature_min')::numeric END, "
   + "'hi', CASE WHEN jsonb_typeof(d.alert_config -> 'temperature_max') = 'number' THEN (d.alert_config ->> 'temperature_max')::numeric END, "
@@ -32,7 +33,7 @@ export const SENSOR_ALERTS_SQL = "SELECT coalesce(json_agg(json_build_object('id
   + "'hub_online', h.online, 'hub_age_s', greatest(0, extract(epoch FROM now() - h.last_seen_at))::bigint, "
   + "'batch_age_s', (SELECT CASE WHEN count(*) = 2 AND max(b.recorded_at) - min(b.recorded_at) < interval '1 minute' "
   + "THEN greatest(0, extract(epoch FROM now() - max(b.recorded_at)))::bigint END FROM (SELECT r.recorded_at FROM public.sensor_readings r "
-  + "WHERE r.device_id = d.id ORDER BY r.measured_at DESC LIMIT 2) b), "
+  + "WHERE r.device_id = d.id AND r.recorded_at > now() - interval '10 minutes' ORDER BY r.measured_at DESC LIMIT 2) b), "
   + "'readings', CASE WHEN jsonb_typeof(d.alert_config -> 'temperature_min') = 'number' OR jsonb_typeof(d.alert_config -> 'temperature_max') = 'number' "
   + "THEN coalesce((SELECT json_agg(json_build_object('t', x.temperature, 'age_s', greatest(0, extract(epoch FROM now() - x.measured_at))::bigint) ORDER BY x.measured_at DESC) "
   + "FROM (SELECT r.temperature, r.measured_at FROM public.sensor_readings r WHERE r.device_id = d.id AND r.temperature IS NOT NULL "
@@ -182,9 +183,11 @@ export const ENDED_MAX_AGE_MS = 31 * 24 * 60 * 60 * 1000;
 // At most this many in one message, the oldest first; the rest go with the next runs.
 export const ENDED_PER_POST = 20;
 
-// psql variables: through (JSON, sensor id -> ISO time), since (ISO time). One object: now, and each sensor with stretches not dealt with, oldest
+// psql variables: through (JSON, sensor id -> ISO time), since (ISO time), out (outMinutes). One object: now, and each sensor with stretches not dealt with, oldest
 // first: from, to (null while it goes on), last_out (its last reading outside), inside_to (the last reading back inside before the next
-// stretch). Those of the day before the first of them come along: a stretch may be the rest of an excursion that was told.
+// stretch). A stretch may be the rest of an excursion that was told, however long ago that began: the stretches before the first of them come along
+// as far back as the sensor was never inside for `out` minutes in between (as a rule none or one; 500 at most, days of a reading that flaps).
+// The upper bounds are coalesce(.., 'infinity') and not IS NULL OR: only so does an index bound each search at both ends.
 export const ENDED_STRETCHES_SQL = `SELECT json_build_object('now', now(), 'sensors', coalesce(json_agg(json_build_object(
   'id', d.id, 'name', d.device_name, 'location', d.location, 'active', d.active, 'stretches', n.list) ORDER BY d.device_name, d.id), '[]'::json))
 FROM public.sensor_devices d
@@ -196,15 +199,26 @@ CROSS JOIN LATERAL (
     AND date_trunc('milliseconds', s.started_at) > coalesce(w.value::timestamptz, '-infinity')
     AND (s.ended_at IS NULL OR s.ended_at > :'since'::timestamptz)) f
 CROSS JOIN LATERAL (
+  WITH RECURSIVE back(from_at, steps) AS (
+    SELECT f.first_from, 0
+    UNION ALL
+    SELECT p.started_at, b.steps + 1 FROM back b CROSS JOIN LATERAL (
+      SELECT s.started_at, s.ended_at FROM warehouse_security.sensor_stretches s
+      WHERE s.device_id = d.id AND s.kind IN ('too_warm', 'too_cold') AND s.source = 'raw' AND s.started_at < b.from_at
+      ORDER BY s.started_at DESC LIMIT 1) p
+    WHERE b.steps < 500 AND coalesce((SELECT max(r.measured_at) FROM public.sensor_readings r WHERE r.device_id = d.id AND r.temperature IS NOT NULL
+      AND r.measured_at >= p.ended_at AND r.measured_at < b.from_at) < p.ended_at + make_interval(mins => :out), true))
+  SELECT min(b.from_at) AS lead_from FROM back b WHERE f.first_from IS NOT NULL) l
+CROSS JOIN LATERAL (
   SELECT json_agg(json_build_object('kind', x.kind, 'from', x.started_at, 'to', x.ended_at, 'worst', x.worst,
       'limit', x.limit_value, 'beyond', x.beyond, 'alert', x.alert_state,
       'last_out', (SELECT max(r.measured_at) FROM public.sensor_readings r WHERE r.device_id = d.id AND r.temperature IS NOT NULL
-        AND r.measured_at >= x.started_at AND (x.ended_at IS NULL OR r.measured_at < x.ended_at)),
+        AND r.measured_at >= x.started_at AND r.measured_at < coalesce(x.ended_at, 'infinity')),
       'inside_to', (SELECT max(r.measured_at) FROM public.sensor_readings r WHERE r.device_id = d.id AND r.temperature IS NOT NULL
-        AND r.measured_at >= x.ended_at AND (x.next_from IS NULL OR r.measured_at < x.next_from))) ORDER BY x.started_at) AS list
+        AND r.measured_at >= x.ended_at AND r.measured_at < coalesce(x.next_from, 'infinity'))) ORDER BY x.started_at) AS list
   FROM (SELECT s.*, lead(s.started_at) OVER (ORDER BY s.started_at, s.id) AS next_from FROM warehouse_security.sensor_stretches s
     WHERE s.device_id = d.id AND s.kind IN ('too_warm', 'too_cold') AND s.source = 'raw'
-      AND s.started_at > f.first_from - interval '1 day') x) n
+      AND s.started_at >= l.lead_from) x) n
 WHERE f.first_from IS NOT NULL`;
 
 // The stretches of ENDED_STRETCHES_SQL as excursions, by the rules of rangeState: an excursion is raised when its readings outside span
