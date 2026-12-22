@@ -771,7 +771,7 @@ The figures are in [INVOICE_RULES.md](INVOICE_RULES.md), "Charging rule".
   stock or another invoice and lists only free dispatch lines (none: `items` is `[]`).
 - A dispatch line on another live invoice (setting on or off) is answered `{success:false, error_code:'WH409', reason:'DISPATCH_LINE_INVOICED',
   error:'A dispatch line is already on another invoice', message}` by `save_invoice` and `update_invoice`.
-- `get_all_grn_items`: each row has `invoice_state` (it has no invoiced filter). The GRN activity PDF (`invoicing`) also takes `'partly_invoiced'`.
+- `get_all_grn_items`: each row has `invoice_state`. The GRN activity PDF (`invoicing`) also takes `'partly_invoiced'`.
 - `get_grn_list`: each GRN has `invoice_state` (`not_invoiced`, `partly_invoiced`, `invoiced`); the filter `invoiced` also takes
   `'partly_invoiced'`. `get_grn_details`: the invoice summary has `invoice_state` and `invoices` [{id, inv_no, inv_fin_year, inv_date, total}].
   `get_customer_grn_activity`: the invoice status has `invoiced_amount` (all live invoices of the GRN) and `invoice_state`.
@@ -1610,7 +1610,8 @@ be split across two pages. Both accept one more, opt-in key in `p_filters`:
   staff list ignored the value before; the customer list matched nothing. `in_stock`, `out_of_stock` and `all`
   are unchanged, and other unknown values still match nothing in the customer list.
 
-`tests/grn_receipt_pages_98.sql` covers both functions.
+`tests/grn_receipt_pages_98.sql` covers both functions. `get_all_grn_items` finds the page first and
+reads only its lines (WH-730, migration 293). No answer, order, filter or grant changes.
 
 ## Dispatches and orders
 
