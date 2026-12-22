@@ -10,20 +10,23 @@
 --  3. L16, L18, L23, L2: indexes for the newest dispatches of orders, the newest GRNs and dispatches, the used sign-in keys of a session, and
 --     the held photo of a file.
 --  4. L26: the indexes dropped. Each is covered by the one named, or serves no query of the functions, services and app:
---       idx_dispatch_source_order_id         first column of idx_dispatch_source_order_latest
---       idx_dispatch_disp_no_num             no query since migration 127; replaced by idx_dispatch_disp_no_series
+--       idx_dispatch_source_order_id         first column of idx_dispatch_source_order_latest, which holds every row too (it has no condition), so it
+--                                            serves each lookup by order and the check of the foreign key when an order is deleted
+--       idx_dispatch_disp_no_num             only its condition (numbers I1 to I9999999) was still used, by the next number of a series with the prefix
+--                                            I; that is read from idx_dispatch_list_no_asc now (1.), and the letters from idx_dispatch_disp_no_series
 --       idx_dispatch_trl_source_type         source_type is read only together with disp_id
 --       unique_dispatch_grn_item             the same pair is unique in dispatch_trl_gr_trl_id_disp_id_key; idx_dispatch_trl_disp_item_qty serves disp_id
 --       idx_order_items_sort_order           read only within one order
---       idx_orders_customer_id               one_cart_per_customer is unique on the same column
---       idx_sensor_readings_device_time      readings of one device are read by measured_at, new ones by recorded_at alone
+--       idx_orders_customer_id               one_cart_per_customer is unique on the same column, for every row (also for the foreign key to customers)
 --       idx_user_profiles_auth_uid_role, _rls_check, _rls_composite    auth_user_id is unique (user_profiles_auth_user_id_key)
 --     Named in the review and kept: idx_goodsreceived_trl_gr_stock, _gr_totals, _gr_item_weight and _grn (reports and the GRN list read some of
---     them without the table), idx_goodsreceived_gr_id_no, idx_dispatch_trl_disp_item_qty, and the three on deleted_at.
+--     them without the table), idx_goodsreceived_gr_id_no, idx_dispatch_trl_disp_item_qty, the three on deleted_at, and
+--     idx_sensor_readings_device_time: the sensor alerts read the last readings of each device by recorded_at every 5 minutes with it
+--     (SENSOR_ALERTS_SQL in scripts/sensor-alerts.mjs).
 --
 -- No answer, grant or rule changes. The functions already patched are left alone on a second run.
 
-CREATE FUNCTION warehouse_security.uuid_or_null(p_text text) RETURNS uuid
+CREATE OR REPLACE FUNCTION warehouse_security.uuid_or_null(p_text text) RETURNS uuid
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
     SET search_path TO 'pg_catalog'
     AS $$ SELECT CASE WHEN p_text ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN p_text::uuid END $$;
@@ -51,7 +54,6 @@ DROP INDEX IF EXISTS public.idx_dispatch_trl_source_type;
 ALTER TABLE public.dispatch_trl DROP CONSTRAINT IF EXISTS unique_dispatch_grn_item;
 DROP INDEX IF EXISTS public.idx_order_items_sort_order;
 DROP INDEX IF EXISTS public.idx_orders_customer_id;
-DROP INDEX IF EXISTS public.idx_sensor_readings_device_time;
 DROP INDEX IF EXISTS public.idx_user_profiles_auth_uid_role;
 DROP INDEX IF EXISTS public.idx_user_profiles_rls_check;
 DROP INDEX IF EXISTS public.idx_user_profiles_rls_composite;
