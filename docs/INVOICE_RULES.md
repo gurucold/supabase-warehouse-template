@@ -275,6 +275,8 @@ the two live documents of a GST pair does not change its receipt at all
 (`INVOICE_PAIR_OTHER_GRN`). A paid invoice that belongs to another customer is
 put right by deleting the payment, moving the invoice and recording the payment
 again; that is also the way for one moved by mistake before this rule.
+A payment form that was open while the invoice was moved to another customer is
+refused (`INVOICE_OTHER_CUSTOMER`, WH-775, migration 297).
 `cancel_invoice` (migration 134; administrators and supervisors; it replaced the removal of an invoice) keeps the invoice, its number and its lines,
 marks it cancelled with who, when and why, and frees the receipt, after which it can be invoiced again under a new number; it refuses an invoice that
 payments refer to (`INVOICE_HAS_PAYMENTS`). `delete_invoice` (migration 146; administrators and supervisors) removes a live or a cancelled invoice and its lines for good, after the screen's one confirmation: it refuses an invoice that payments refer to ("Cannot delete an invoice that has payments") and, when it is sent the version the screen read, an invoice someone else changed since (`STALE_RECORD`); the audit log keeps the deleted rows. A cancelled invoice can not be edited, is in no total

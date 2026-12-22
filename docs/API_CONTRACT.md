@@ -163,17 +163,22 @@ nothing called). Recorded payments remain: the `payments` table and its policies
 
 With the facility's Record payments setting on (`set_record_payments(p_enabled)`, administrators; served as
 `capabilities.payments` by get-public-config), administrators and supervisors call
-`record_payment(p_invoice_id, p_paid_on, p_amount, p_mode, p_note, p_request_id)`,
+`record_payment(p_invoice_id, p_paid_on, p_amount, p_mode, p_note, p_request_id, p_expected_customer_id)`,
 `update_payment(p_id, p_paid_on, p_amount, p_mode, p_expected_updated_at, p_note, p_request_id)` and
 `delete_payment(p_id, p_expected_updated_at, p_request_id)`. Modes: `cash`, `upi`, `bank_transfer`, `cheque`, `other`; note up to
 200 characters. Refusals (`reason`): `PAYMENTS_OFF`, `PAYMENT_DATE_FUTURE` and `PAYMENT_BEFORE_INVOICE` (error_code WH422),
-`PAYMENT_OVER_DUE` {due}, `INVOICE_CANCELLED`, `INVOICE_NOT_FOUND`, `PAYMENT_NOT_FOUND`, `PAYMENT_NOT_EDITABLE` (rows from the old
+`PAYMENT_OVER_DUE` {due}, `INVOICE_CANCELLED`, `INVOICE_NOT_FOUND`, `INVOICE_OTHER_CUSTOMER` (`record_payment` only, below),
+`PAYMENT_NOT_FOUND`, `PAYMENT_NOT_EDITABLE` (rows from the old
 accounting link), `STALE_RECORD`; an amount of 0 or less, a bad mode or a long note raise 22023. `cancel_invoice` and `delete_invoice`
 refuse an invoice with payments (`INVOICE_HAS_PAYMENTS` {inv_no}); `update_invoice` refuses a total below the paid sum
 (`TOTAL_BELOW_PAID` {paid, total}) and moving an invoice with payments to another customer's GRN (`INVOICE_HAS_PAYMENTS`, with other
 fields and no count: "One refusal envelope"; WH-726, migration 290). `get_invoices_list` (filter `p_payment_status`), `get_invoice_detail` (with `payments[]`) and
 `get_invoice_data` answer `paid_amount`, `due_amount` and `payment_status` (`due`, `part_paid`, `paid`) to administrators,
 supervisors and the invoice's customer. The service role and the database owner can still write the table directly.
+
+`p_expected_customer_id` (WH-775, migration 297): the invoice's customer as the form showed it when it was opened. Has the invoice another
+one by now, nothing is recorded: `INVOICE_OTHER_CUSTOMER` {invoice_id, inv_no, inv_fin_year, invoice_label}, before every other check of the
+invoice but "not found"; the answer names no customer. Not sent: no check. A repeated request still gets its first answer.
 
 ### GST documents (migration 173)
 
@@ -664,6 +669,7 @@ and `save_invoice_internal` rolls the whole block back and answers it (nothing i
 | `INVOICE_PAIR_OTHER_YEAR` | `update_invoice` (a live document of a GST pair whose new date or `inv_fin_year` is in another financial year) | `first`, `second` (the two full numbers, lower first), `invoice_id`, `linked_invoice_id`, `fin_year` (the pair's), `new_fin_year` | This invoice has two documents, {first} and {second}. Their date can't move to another financial year. Delete both and make the invoice again. |
 | `INVOICE_PAIR_OTHER_GRN` | `update_invoice` (a live document of a GST pair and another GRN than its own, paid or not, whoever the customer is; a partner that is cancelled or in another financial year is no pair; WH-726, migration 290) | `first`, `second` (the two full numbers, lower first), `invoice_id`, `linked_invoice_id`, `saved_gr_no` (the GRN it is saved with) | This invoice has two documents, {first} and {second}, so its GRN can't be changed. Choose GRN {saved_gr_no} again. |
 | `INVOICE_HAS_PAYMENTS` | `update_invoice` (a payment refers to the invoice and the new GRN is another customer's; WH-726, migration 290). `cancel_invoice` and `delete_invoice` answer the same reason with their own text and keys. | `invoice_id`, `inv_no`, `inv_fin_year`, `invoice_label`, `saved_gr_no`, `saved_customer_name` (the GRN and customer it is saved with); no number of payments, because staff may edit an invoice and do not read payments | This invoice has payments recorded, so it can't be moved to another customer. Choose GRN {saved_gr_no} again, or another GRN of {saved_customer_name}. |
+| `INVOICE_OTHER_CUSTOMER` | `record_payment` (the invoice has another customer than `p_expected_customer_id`, the one the payment form showed; nothing is recorded; WH-775, migration 297) | `invoice_id`, `inv_no`, `inv_fin_year`, `invoice_label`; no customer | This invoice now belongs to another customer, so the payment was not recorded. Close this screen and check which invoice the payment is for. |
 | `INVOICE_AFTER_PAYMENT` | `update_invoice` (only when the invoice day changes) | `date` (the earliest payment day on the invoice or on the live other document of its GST pair, `YYYY-MM-DD`), `invoice_date` (the day asked for), `invoice_id`, `payment_invoice_id` | This invoice has a payment dated {date}. The invoice date can't be after it. (Payments without a `paid_on` day, from the old accounting link, are ignored.) |
 | `INVOICE_BEFORE_DISPATCH` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` (only when the invoice day or the set of lines changes) | `invoice_date`, `dispatch_no`, `dispatch_date` (the latest dispatch of the lines; days as `YYYY-MM-DD`) | The invoice date {invoice_date} is before dispatch {no} ({dispatch_date}). |
 | `DISCOUNT_TOTAL_ZERO` | `save_invoice(uuid,jsonb,jsonb[])`, `update_invoice` | `discount`, `total_before_discount` | A discount can't take the total to zero. To charge nothing, set the charge to 0 and give a reason. |
