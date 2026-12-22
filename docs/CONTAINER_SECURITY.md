@@ -504,6 +504,25 @@ issue change, green run); the next week asks again. **Nothing else is neutral.**
 alone, so the age check cannot stop for good without a red run. A run whose script crashes (exit 1 with no FAIL line) fails too
 and never closes the issue as clean.
 
+## Main programs
+
+Trivy lists the packages of an image but none of the five programs that do the real work: Node.js (`docker/storage`,
+`docker/pdf-renderer`), Python (`docker/sensor-bridge`), Deno (inside the edge runtime), chrome-headless-shell and PostgREST. The hole of
+WH-708 (Node.js 26.13.1) was in no check. `node scripts/check-program-versions.mjs`, meant to run once a day, reads the version of each
+from its pin and compares it with the published security repairs (nodejs.org, osv.dev, the GitHub advisories of PostgREST, the Stable
+releases of Chrome). It needs no Docker and no built image.
+
+- **Exit 1**: a newer security repair exists in the program's line (Node.js 26, Python 3.15, Deno 2.1, PostgREST 16; for Chrome: more than
+  14 days behind Stable). The `FAIL` line names program, image, version and repair.
+- **Exit 2**: nothing failed, but something could not be checked (`NOT CHECKED`): a list that did not answer, a new recipe that is not in
+  the script's list, a wrong exceptions file. It never means "good". To notice a list that has changed its form, each run first asks it
+  for a version with a known hole (Node.js 26.13.1, Python 3.15.0, Deno 2.1.4).
+- **Exit 0**: all checked, nothing newer. A `WARN` line changes no exit code: it says how many holes are repaired only in a newer line.
+
+The owner can accept a repair for at most 90 days in [`docker/program-exceptions.json`](../docker/program-exceptions.json). An entry has
+`id`, `program` (`node`, `python`, `deno`, `chrome`, `postgrest`), `image` (as the line prints it), `version` (ours), `repairedIn` (the newest
+repair looked at; a later one fails again; for Chrome also `any`), `owner`, `reason`, `reviewed` and `expires`.
+
 ## Exception ledger and the image scan
 
 Owner decisions: D3, the repository owner `abhiguru` is the named owner of every exception, each for at most 90 days;
