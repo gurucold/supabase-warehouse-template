@@ -2372,7 +2372,8 @@ caps the speed. The upload has 2 hours (`WAREHOUSE_WATCH_OFFSITE_SECS`); one tha
 A photo that has not changed is not even packed again: the installation keeps a signed record of what it sent (`config/offsite.index`), and the
 signed list of the backup says that the photo is the same. In any doubt the file is packed and compared as before; without the record (deleted, or
 a new backup key) that is done once for every file, and nothing that is already in the bucket is sent again. A copy made before this record
-existed stays as it is and needs no new upload: the first night packs every file once to make the record.
+existed stays as it is and needs no new upload: the first night packs every file once to make the record. The record goes by the time a file
+was made, among other things. ext4, XFS and Btrfs keep that time; on a disk format that does not, every file is packed each night, as in any doubt.
 
 **A long upload is in nobody's way.** It holds the lock of the operator commands only for the moment in which it chooses its backup. The nightly
 backup, an upgrade and the checker's repairs run beside a first upload of many hours, and the backup being sent is not pruned until the upload has

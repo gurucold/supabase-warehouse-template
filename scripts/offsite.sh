@@ -375,14 +375,20 @@ newest_backup() {
 # plan_upload STATE DIR: which files of the backup are known to be in the bucket, and which have to be packed. A file is known only when
 # everything agrees with the last record: the signed list of this backup gives the same SHA-256; size, time, mode, inode and birth of the file are
 # the same (a night links an unchanged file, and copies a file anew when its content or its attributes changed); and the bucket lists its object
-# with the size it should have. Anything else, a file system that keeps no birth time included, is packed and checked.
+# with the size it should have. Anything else, a file system that keeps no birth time included, is packed and checked. The change time cannot
+# stand in for the birth time: every night's link to a file, and every old backup that is removed, changes it. And without either, the number
+# of an inode that was freed and given out again could hide a file of which only the attributes changed.
 # Leaves $WORK/body (the manifest lines of folders and known files), index.known, pack.list ("<sha256|-> <stamp> <mode> <path>" lines) and
 # index.old (the last record's lines of the files to pack).
 plan_upload() {
-  local state="$1" dir="$2" list f
+  local state="$1" dir="$2" list f kind
   index_load "$state" "$WORK/index.all" || return 1
   for f in body index.known index.new index.old pack.list read.ok read.bad; do : > "$WORK/$f" || return 1; done
-  LC_ALL=C find "$dir" -mindepth 1 \( -type f -o -type d \) -printf '%y %m %s:%T@:%i:%B@ %P\n' | LC_ALL=C sort -t ' ' -k 4 > "$WORK/found" || return 1
+  # The time of birth comes from stat: find's %B@ is no real one where find does not ask statx for it (findutils 4.9, Ubuntu 24.04).
+  ( cd -- "$dir" || exit 1
+    for kind in f d; do
+      find . -mindepth 1 -type "$kind" -printf '%P\0' | LC_ALL=C xargs -0 -r stat --printf "$kind %a %s:%.9Y:%i:%.9W %n\n" -- || exit 1
+    done ) | LC_ALL=C sort -t ' ' -k 4 > "$WORK/found" || return 1
   list="$dir/storage.manifest"; [[ -f "$list" ]] || list=/dev/null
   OUT_DIR="$WORK" LC_ALL=C awk '
     function rest(n,  i, s) { s = $0; for (i = 0; i < n; i++) s = substr(s, index(s, " ") + 1); return s }
