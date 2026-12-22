@@ -139,6 +139,8 @@ file used to carry for earlier installations are in git: `git show b45ae0b:CHANG
 
 ### Security
 
+- **The unused print route `print-via-ipp` is removed (WH-734, no migration).** It sent any bytes a signed-in member of staff gave it to the printer, without a record of who sent them. It answers 404 like any unknown function; the app never needed it. The three form prints, the printer status and cancel are unchanged. [API_CONTRACT.md](docs/API_CONTRACT.md).
+
 - **Node.js 26.15.1 in the storage image: CVE-2026-143945 (WH-708, no migration). Every installation should update.** Node.js 26 before 26.15.1 has a critical fault: a malformed JSON body damages the memory of the process, which can crash the service and may run foreign code. The Storage service reads JSON bodies before it checks the sign-in, so the fault can be reached without signing in. The image's final stage moves from node 26.13.1 to 26.15.1, which also brings the Node security release of 2026-12-09 (http2, tls, crypto and fs fixes). Storage itself stays on v1.98.5. **Operator action:** run the upgrade; it rebuilds the storage image and restarts the service. [CONTAINER_SECURITY.md](docs/CONTAINER_SECURITY.md).
 
 - **nginx 1.30.7 and node 26.13.1 in the storage image (WH-291).** The gateway image moves to nginx 1.30.7, which fixes several HTTP/2 and TLS 1.3 vulnerabilities (among them a flow-control overflow and a request-body loop) and others in modules the gateway does not use. The Storage image's final stage moves to node 26.13.1, the Node security release of 2026-11-11 (http2 and tls fixes). The Storage service speaks plain HTTP behind the gateway, so its exposure was small. Run the upgrade to apply both.

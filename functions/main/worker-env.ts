@@ -56,7 +56,6 @@ export const workerEnvNames: Record<string, readonly string[]> = {
   // The print functions: the signed-in set, and where the bytes go (functions/_shared/print-config.ts). PRINTBRIDGE_TOKEN is the
   // bridge's shared secret; it reaches only these workers. The three preprinted functions also use the REST client (storageApi).
   'get-printer-status': [...signedIn, ...printing],
-  'print-via-ipp': [...signedIn, ...printing],
   // Cancel-Job goes to CUPS (PRINTER_NAME, PRINT_TRANSPORT; never the bridge, so no PRINTBRIDGE_*); the row is read and updated with the
   // server key, through the REST client (storageApi: direct, not through the gateway's rate limit and maintenance answer).
   'cancel-print-job': [...signedIn, ...storageApi, 'PRINT_TRANSPORT', 'PRINTER_NAME'],

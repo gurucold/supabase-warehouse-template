@@ -1,5 +1,5 @@
 // A printer name becomes part of the CUPS URL path, so it is limited to the
-// characters a CUPS queue name can have (the same rule print-via-ipp applies).
+// characters a CUPS queue name can have.
 export function validPrinterName(value: unknown): value is string {
   return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,127}$/.test(value);
 }
