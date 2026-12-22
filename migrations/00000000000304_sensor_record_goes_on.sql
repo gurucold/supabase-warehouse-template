@@ -443,7 +443,7 @@ BEGIN
     RETURN jsonb_build_object('success', false, 'error', 'The end of the range must be after its start', 'error_code', 'INVALID_RANGE');
   END IF;
   -- One value a day or a week is a short answer: the 2 years kept fit in one call.
-  IF p_to - p_from > CASE WHEN v_bucket = 'hour' THEN interval '400 days' ELSE interval '800 days' END THEN
+  IF p_to - p_from > (CASE WHEN v_bucket = 'hour' THEN interval '400 days' ELSE interval '800 days' END) THEN
     RETURN jsonb_build_object('success', false, 'error', format('The range is longer than %s days', CASE WHEN v_bucket = 'hour' THEN 400 ELSE 800 END),
       'error_code', 'RANGE_TOO_LARGE');
   END IF;
