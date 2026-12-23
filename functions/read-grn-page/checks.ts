@@ -1,5 +1,6 @@
 import { type Field, type Line, type Page, FROM_NOTES } from './prompt.ts';
 import { type Choice, type Entry, type Match, matchName, MAX_CHOICES, plainDigits, sameText } from './names.ts';
+import { type DividePlace, placeDivider, type PlaceLabels } from './places.ts';
 
 // From what the reader answered to what the app fills in: which box of the paper fills which field (product spec 3a), the server's own
 // checks, and the marks. Pure functions: nothing here reads the database or the clock.
@@ -25,7 +26,7 @@ export type Reading = {
   lines: ReadLine[];
   pageTotal: null | { total: number; sum: number; matches: boolean };
 };
-export type Lists = { customers: Entry[]; items: Entry[]; supervisors: Entry[] };
+export type Lists = { customers: Entry[]; items: Entry[]; supervisors: Entry[]; places: PlaceLabels };
 /** `fill`: the facility's own number for the one read, where its paper prints an extra letter (WH-809). `numberUsed` is about the number filled in. */
 export type Facts = { today: string; numberUsed: boolean; fill?: { number: string; mark: boolean } | null };
 
@@ -165,32 +166,19 @@ function customerValue({ header, page }: Page, customers: Entry[]): Named {
 // here only because such a box may have something in it.
 type Row = { line: Line; cut: (key: string) => boolean; cutHere: (key: string) => boolean; struck: boolean; unread: boolean };
 
-/** The three parts of "Rank/Room No." as rack, floor and chamber, by the one fixed rule; null when they cannot be divided. */
-export function splitPlace(...parts: string[]): { rack: string; floor: string; chamber: string } | null {
-  const floors: string[] = [], chambers: string[] = [], rest: string[] = [];
-  for (const part of parts) {
-    const pieces = plainDigits(part).toUpperCase().replace(/[\s/.,]+/g, '|')
-      .replace(/BAS[EC]|F\d/g, floor => `|${floor.startsWith('B') ? 'BASE' : floor}|`).split('|').filter(piece => piece !== '');
-    for (const piece of pieces) (/^(?:BASE|F\d)$/.test(piece) ? floors : /^C\d+$/.test(piece) ? chambers : rest).push(piece);
-  }
-  const rack = rest.join('');
-  if (floors.length > 1 || chambers.length > 1 || !/^(?:\d+(?:-\d+)?-?[A-D]*-?(?:GAL)?)?$/.test(rack)) return null;
-  return { rack, floor: floors.join(''), chamber: chambers.join('') };
-}
-
-function placeValues({ line, cut, struck }: Row): Pick<ReadLine, 'rack' | 'floor' | 'chamber'> {
+function placeValues({ line, cut, struck }: Row, divide: DividePlace): Pick<ReadLine, 'rack' | 'floor' | 'chamber'> {
   const doubts = {
     rack: doubt(line.rack, cut('rack'), struck), floor: doubt(line.floor, cut('floor'), struck), chamber: doubt(line.chamber, cut('chamber'), struck),
   };
-  const written = [line.rack, line.floor, line.chamber].map(textOf);
-  const parts = splitPlace(...written);
+  const written = [textOf(line.rack), textOf(line.floor), textOf(line.chamber)] as const;
+  const place = divide(...written);
   // The three stand in one box of the paper: a line gets one mark for them, on the rack, whichever of them is doubtful. What is cut off or
-  // stands in the remarks is said where it is.
-  const unsure = !parts || Object.values(doubts).includes('hardToRead');
+  // stands in the remarks is said where it is. What was read is given with it, unless the only doubt is the reader's own.
+  const divided = place !== null && !place.unsure;
   const part = (key: 'rack' | 'floor' | 'chamber', together: Reason | false = false): Value => (
-    { value: parts?.[key] || null, read: null, marks: marksOf(together, doubts[key] !== 'hardToRead' && doubts[key]) });
-  const rack = part('rack', unsure && 'rackParts');
-  return { rack: parts ? rack : { ...rack, read: written.filter(text => text !== '').join(' / ') }, floor: part('floor'), chamber: part('chamber') };
+    { value: place?.[key] || null, read: null, marks: marksOf(together, doubts[key] !== 'hardToRead' && doubts[key]) });
+  const rack = part('rack', (!divided || Object.values(doubts).includes('hardToRead')) && 'rackParts');
+  return { rack: divided ? rack : { ...rack, read: written.filter(text => text !== '').join(' / ') }, floor: part('floor'), chamber: part('chamber') };
 }
 
 const PLACE_AND_AMOUNT = ['quantity', 'approx_wt_kg', 'rack', 'floor', 'chamber', 'party_mark'] as const;
@@ -229,7 +217,7 @@ function itemValue(rows: Row[], name: string, packing: string, find: FindItem, c
 // blank line has the item of the top.
 // An unread row says nothing about the others: all this is found without it. It then has the item of the row above it, as a blank line has,
 // but only where other blank lines show that the item of the top holds for them, and not when its own item or packing box is cut off.
-function linesAndHeading(page: Row[], items: Entry[]): Pick<Reading, 'lines' | 'headingItem'> {
+function linesAndHeading(page: Row[], items: Entry[], divide: DividePlace): Pick<Reading, 'lines' | 'headingItem'> {
   const all = page.filter(row => !row.unread);
   const find = itemFinder(items);
   const nameOf = (row: Row) => textOf(row.line.particulars);
@@ -279,7 +267,7 @@ function linesAndHeading(page: Row[], items: Entry[]): Pick<Reading, 'lines' | '
       weight = { value: null, read: textOf(line.approx_wt_kg), marks: marksOf('noWeight', doubt(line.approx_wt_kg, cut('approx_wt_kg'), struck)) };
     }
     lines.push({
-      item, quantity: numberValue(line.quantity, cut('quantity'), struck), weight, ...placeValues(row),
+      item, quantity: numberValue(line.quantity, cut('quantity'), struck), weight, ...placeValues(row, divide),
       mark: asWritten(line.party_mark, cut('party_mark'), struck),
       marks: marksOf(struck && 'struckOut'),
     });
@@ -301,7 +289,7 @@ export function buildReading(answer: Page, lists: Lists, facts: Facts): Reading 
     line, cut: (key: string) => cut(key, index), cutHere: (key: string) => named(key, index) && !wholeColumn(key), struck: mayBeStruck(line),
     unread: FILLING.every(key => isBlank(line[key]) && !line[key].doubt),
   })).filter(({ line, unread, cutHere }) => !line.struck_out && (!unread || FILLING.some(cutHere)));
-  const { lines, headingItem } = linesAndHeading(rows, lists.items);
+  const { lines, headingItem } = linesAndHeading(rows, lists.items, placeDivider(lists.places));
   const total = wholeNumber(textOf(header.page_total));
   const sender = person(header.through, cut('through'), lists.customers);
   const sum = lines.reduce((all, line) => all + (line.quantity.value ?? 0), 0);

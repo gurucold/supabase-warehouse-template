@@ -110,19 +110,28 @@ function entries(rows: unknown, name: string, extra: (row: Record<string, unknow
   });
 }
 
-// The lists are short (a warehouse's customers, items and staff), so they are read whole, once each: every name of the page is then
-// compared with the same rows. A deactivated or deleted customer cannot get a new GRN and is left out.
+// One of the two lists of labels; a facility may have emptied it.
+function labels(list: unknown): string[] {
+  if (!Array.isArray(list)) throw new ReadFailure('READ_FAILED', 'get_rack_presets malformed');
+  return list.flatMap(label => text(label) ?? []);
+}
+
+// The lists are short (a warehouse's customers, items and staff, its floors and chambers), so they are read whole, once each: every name of
+// the page is then compared with the same rows. A deactivated or deleted customer cannot get a new GRN and is left out.
 async function facilityLists(rpc: Rpc): Promise<Lists> {
-  const [customers, items, supervisors] = await Promise.all([
+  const [customers, items, supervisors, presets] = await Promise.all([
     dataOf(rpc('search_customers', { p_search_query: '', p_limit: 100000, p_include_inactive: true }), 'search_customers'),
     rpc('search_items_autocomplete', { p_search_query: '', p_active_only: true }),
     dataOf(rpc('get_supervisors', { search_query: '' }), 'get_supervisors'),
+    rpc('get_rack_presets'),
   ]);
+  const { floor, chamber } = isObject(presets) ? presets : {};
   const active = Array.isArray(customers) ? customers.filter(row => isObject(row) && row.active === true && row.deleted !== true) : customers;
   return {
     customers: entries(active, 'search_customers', () => ({})),
     items: entries(isObject(items) ? items.items : null, 'search_items_autocomplete', row => ({ packing: text(row.packaging), weighed: row.track_weight !== false })),
     supervisors: entries(supervisors, 'get_supervisors', row => ({ also: text(row.display_name) })),
+    places: { floor: labels(floor), chamber: labels(chamber) },
   };
 }
 

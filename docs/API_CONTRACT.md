@@ -950,7 +950,7 @@ invoice `year`. Numbers have at most 20 characters (`gr_no` and `disp_no` are `v
 ### Rack presets (migration 131)
 
 The Floor and Chamber buttons of the GRN item form: one list per facility, the same on every phone. A rack is still typed text; the presets only fill it,
-and racks already saved never change. The rows start as BASE, F1, F2, F3, F4 (floor) and C4, C7, C2, Anti-Ch (chamber), version 1.
+and racks already saved never change. They also divide the rack, floor and chamber of a register page read from its photo (WH-810). The rows start as BASE, F1, F2, F3, F4 (floor) and C4, C7, C2, Anti-Ch (chamber), version 1.
 
 - `get_rack_presets()`: administrators, supervisors and staff (a customer: `Customer access denied`). `{success:true, floor:[label,...], chamber:[label,...], version, updated_at, max_label_length:12, max_per_list:20}`,
   each list in the order to show. An older backend answers PGRST202 (the app falls back to its built-in buttons and hides the settings row).
@@ -2487,8 +2487,9 @@ server. The app offers the camera only when it is true.
 6 MB and 8000 pixels a side. Administrators, supervisors and staff. The answer comes within 55 seconds of the request, or `TOOK_TOO_LONG`.
 
 **What happens to the photo.** Its metadata (place, time, phone, comments, a second picture) is removed, only a turned orientation stays;
-then it goes to the Claude API (`claude-haiku-5-5`), once, without a second try. The customers, items and supervisors it is compared with
-are read with the caller's own token after the answer has come, and are not sent anywhere.
+then it goes to the Claude API (`claude-haiku-5-5`), once, without a second try. The customers, items and supervisors it is compared with,
+and the two [rack lists](#rack-presets-migration-131), are read with the caller's own token after the answer has come, and are not sent
+anywhere. If one of them cannot be read, the answer is `READ_FAILED`.
 
 **Refusals.** `{success:false, code, error}`; `error` is English, for operators, and never Anthropic's text.
 
@@ -2526,7 +2527,7 @@ Mark  = { reason, readings?: [{ label: "From" | "Name", text }] }
 - `reason`: `hardToRead`, `cutOff`, `fromNotes` (stands only in the remarks), `struckOut` (a line that may be struck out; one that clearly
   is, is left out), `date` (not a date, or not today or yesterday), `vehicle` (not an Indian registration), `numberUsed`, `noWeight` (a weight on an
   item without one), `wholeKg` (a weight with decimals, such as 52.5: not filled in, `read` has it), `rackParts` (check rack, floor and
-  chamber: they cannot be divided, or one of them is hard to read; once, on `rack`, in place of `hardToRead` on the three), `notExact`, `severalMatches`, `notInList`,
+  chamber: see below, or one of them is hard to read; once, on `rack`, in place of `hardToRead` on the three), `notExact`, `severalMatches`, `notInList`,
   `twoNames` ("From" and "Name" name different customers; `readings` has both).
 - `grnNumber` is the printed prefix and the written number joined, in capitals and without spaces, as read. Where the facility's rule has an
   [extra letter on the paper](#document-numbering-migration-127-2026-10-27) (`paper_letter`, scheme `letters`), `value` is the app's own number for it. With a
@@ -2542,6 +2543,20 @@ Mark  = { reason, readings?: [{ label: "From" | "Name", text }] }
   | the same with 0 or a number above 1000: AA0, AA4283 | A0000, A4283 | `hardToRead` |
   | one letter and digits, the extra letter is missing: A283, B283 | A0283, B0283 | `hardToRead` |
   | anything else: 283, BA283, AAB283 | as read | `hardToRead` |
+- `rack`, `floor` and `chamber` are divided by the facility's own floors and chambers (`get_rack_presets`), whichever of the three parts of
+  the paper's box they stand in, also when they are written together with the rack (`24CF1`). What is left is `rack`: joined, in capitals,
+  not checked against any shape. A facility that has emptied both lists gets everything in `rack`. For floors BASE and F1 to F4 and chambers
+  C4, C7, C2 and Anti-Ch:
+
+  | On the page | Filled in | Mark |
+  |---|---|---|
+  | a label, whatever its capitals, spaces and hyphens: `anti ch` | as the list has it: Anti-Ch | none |
+  | a label with another number: `F5`, `C9` | F5, C9 | `rackParts`, with `read` |
+  | a label with one wrong letter, when no other label is as near: `BASC` | BASE | `rackParts`, with `read` |
+  | two floors, or two chambers | nothing in the three | `rackParts`, with `read` |
+
+  A label of one character, or of digits only, counts as a piece of its own only, never at the end of a longer one (`24A`) or alone in the
+  rack's part. `read` is all that stands in the three parts; it is null when the only doubt is that one of them is hard to read.
 - A name is filled in only when one entry of the list clearly leads: at least 0.80 alike and 0.10 ahead of the next
   (`NAME_MATCH_MIN` and `NAME_MATCH_LEAD`, `functions/read-grn-page/names.ts`). Otherwise `value` is null and `choices` has the nearest.
   An item is compared with its packing. Deactivated customers are left out. `notExact` stands only on a name that is filled in, never beside
