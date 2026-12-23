@@ -9,6 +9,7 @@ import { configure } from '../scripts/configure.mjs';
 import { readEnv } from '../scripts/doctor-common.mjs';
 import { validateOperatorEnv } from '../scripts/doctor.mjs';
 import { stageRotatedEnv } from '../scripts/rotate-keys.mjs';
+import { prepareEncryption, publicKeyOf, publishEncryption, readServerKey } from '../scripts/lan-encryption.mjs';
 
 const root = new URL('..', import.meta.url).pathname;
 const SERVER_KEY = 'config/lan-encryption/private.key';
@@ -44,6 +45,10 @@ case "$1" in
       *' exec -T storage node '*) cat >/dev/null; printf 'OK REST\\nOK configuration\\n' ;;
       *' ps -q supavisor') : ;;
       *' exec -T db psql '*pg_database_collation_actual_version*) printf '%s\\n' "\${FAKE_COLLATION:-2.41|2.41}" ;;   # the collation check: recorded|actual, equal unless FAKE_COLLATION says otherwise
+      # WH-821: the database has migration 323 (FAKE_MIGRATED), and the signer's health answer: nothing, or "current", its own word that it encrypts
+      # under the key the state has at that moment.
+      *' exec -T db psql '*lan_mark_sealed*) printf '%s\\n' "\${FAKE_MIGRATED:-}" ;;
+      *' exec -T lan-signer '*) if [ "\${FAKE_SIGNER:-}" = current ]; then node --input-type=module -e "$FAKE_SIGNER_SCRIPT"; fi ;;
       *' ps -a -q gateway-lan') if [ "$FAKE_LAN" = yes ]; then printf 'a00000000007\\n'; fi ;;
       *'up -d --force-recreate'*' gateway-lan') if [ "$FAKE_DOCKER_FAIL" = lan ]; then echo 'fake: gateway-lan did not start' >&2; exit 4; fi ;;
       *' ps -q '*) printf 'cccccccccccc\\n' ;;
@@ -246,4 +251,107 @@ test('rotation deletes the unused break-glass codes inside its transaction, guar
   assert.match(docs, /Break-glass sign-in codes and pairing codes that were issued and\s+not used are \*\*voided\*\* by a rotation/);
   assert.match(docs, /\n## Retire or lose a host\n/);
   for (const row of ['The MSG91 key', 'The backup key', 'The Cloudflare Tunnel credential']) assert.ok(docs.includes(`| ${row}`), row);
+});
+
+// ---------------------------------------------------------------- WH-821 no. 3: what phones are told after a rotation
+const STATEMENT = 'public/network-encryption.json';
+const REPAIR = 'Warning: phones may still be told the old server key of the encrypted warehouse network (message above). Repair: bash scripts/lan.sh start';
+const TOLD_AT_ONCE = 'Phones are told the new server key already. The LAN signer does not run with it yet: it takes it at its next start (bash scripts/lan.sh start).';
+const SIGNER_SCRIPT = `const { publicKeyOf, readServerKey } = await import(${JSON.stringify(new URL('../scripts/lan-encryption.mjs', import.meta.url).href)});
+process.stdout.write('HTTP/1.1 200 OK\\r\\n\\r\\nok encrypted ' + publicKeyOf(readServerKey(process.env.WAREHOUSE_STATE_DIR)) + '\\n');`;
+
+// A facility with the LAN fallback on; `told` gives its phones the server key it has now, as a start of the listener does.
+function lanFixture({ told = true } = {}) {
+  const f = fixture('warehouse-rotate-said-');
+  const set = { LAN_ENABLED: 'true', LAN_BIND_IP: '192.168.77.5', LAN_HTTP_PORT: '8080', LAN_CIDR: '192.168.77.0/24' };
+  let text = readFileSync(f.envPath, 'utf8');
+  for (const [name, value] of Object.entries(set)) text = text.replace(new RegExp(`^${name}=.*$`, 'm'), `${name}=${value}`);
+  writeFileSync(f.envPath, `${text}COMPOSE_PROFILES=lan\n`, { mode: 0o600 });
+  f.env.WAREHOUSE_LAN_INTERFACES = JSON.stringify([{ name: 'ens33', address: '192.168.77.5', prefix: 24, defaultRoute: true }]);
+  f.env.FAKE_MIGRATED = 't';
+  f.env.FAKE_SIGNER_SCRIPT = SIGNER_SCRIPT;
+  delete f.env.COMPOSE_PROFILES;
+  if (told) {
+    prepareEncryption(f.state, 'yes');
+    assert.equal(publishEncryption(f.state, `ok encrypted ${publicKeyOf(readServerKey(f.state))}\n`), 'new');
+  }
+  return f;
+}
+const said = f => (existsSync(join(f.state, STATEMENT)) ? readFileSync(join(f.state, STATEMENT), 'utf8') : null);
+
+// The ways a rotation can end, by what the stand-in for Docker does.
+const ENDINGS = {
+  'no container of the two': { env: {}, correctedAfter: true },
+  'containers that do not start': { env: { FAKE_LAN: 'yes', FAKE_DOCKER_FAIL: 'lan' }, correctedAfter: true },
+  'a signer that does not answer': { env: { FAKE_LAN: 'yes' }, correctedAfter: true },
+  'a signer that has said the new key': { env: { FAKE_LAN: 'yes', FAKE_SIGNER: 'current' }, correctedAfter: false },
+};
+
+function rotate(f, env) {
+  const result = spawnSync('bash', [script, '--yes'], { encoding: 'utf8', env: { ...f.env, ...env }, timeout: 120000 });
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.match(result.stdout, /Signing keys rotated/);
+  return result;
+}
+
+function assertNoPrivateKey(f, result, ...keys) {
+  for (const [where, text] of [['stdout', result.stdout], ['stderr', result.stderr], ['the Docker arguments', readFileSync(f.log, 'utf8')], ['the public file', said(f) ?? '']]) {
+    for (const key of keys) assert.equal(text.includes(key), false, `the private key is in ${where}`);
+  }
+}
+
+for (const [name, ending] of Object.entries(ENDINGS)) {
+  test(`after a rotation with ${name}, phones that were told a key are told the state's new one, for the same facility`, () => {
+    const f = lanFixture();
+    try {
+      const before = JSON.parse(said(f));
+      const oldKey = readServerKey(f.state);
+      const result = rotate(f, ending.env);
+      const key = readServerKey(f.state);
+      assert.notEqual(key, oldKey);
+      assert.deepEqual(JSON.parse(said(f)), { instanceId: before.instanceId, publicKey: publicKeyOf(key) });
+      assert.equal(statSync(join(f.state, STATEMENT)).mode & 0o777, 0o644, 'the functions read it');
+      assert.equal(result.stdout.split('\n').includes(TOLD_AT_ONCE), ending.correctedAfter, 'said only when no signer has said the key');
+      assert.equal(result.stderr.includes(REPAIR), false);
+      const calls = readFileSync(f.log, 'utf8');
+      assert.equal(/exec -T lan-signer /.test(calls), name.startsWith('a signer'), 'the signer is asked only after it was started');
+      assertNoPrivateKey(f, result, oldKey, key);
+      // Again, by hand: nothing left to change, the file is not written again and nothing is printed.
+      const file = statSync(join(f.state, STATEMENT));
+      const text = said(f);
+      const again = spawnSync(process.execPath, [join(root, 'scripts/lan-encryption.mjs'), 'correct', f.state], { encoding: 'utf8', timeout: 30000 });
+      assert.deepEqual([again.status, again.stdout, again.stderr], [0, '', '']);
+      assert.equal(said(f), text);
+      assert.equal(statSync(join(f.state, STATEMENT)).ino, file.ino);
+    } finally { rmSync(f.scratch, { recursive: true, force: true }); }
+  });
+
+  test(`after a rotation with ${name}, phones that were told nothing are told nothing`, () => {
+    const f = lanFixture({ told: false });
+    try {
+      const oldKey = readServerKey(f.state);
+      // A signer that has said the new key is what first tells phones; that is its start, not the correction.
+      const result = rotate(f, ending.env);
+      if (ending.correctedAfter) assert.equal(said(f), null);
+      else assert.equal(JSON.parse(said(f)).publicKey, publicKeyOf(readServerKey(f.state)));
+      assert.equal(result.stdout.includes(TOLD_AT_ONCE), false);
+      assertNoPrivateKey(f, result, oldKey, readServerKey(f.state));
+    } finally { rmSync(f.scratch, { recursive: true, force: true }); }
+  });
+}
+
+test('a statement that cannot be corrected is a warning with the repair, and the rotation goes on to the doctor', () => {
+  const f = lanFixture();
+  try {
+    // node as it is, except that this one command of this one script fails.
+    writeFileSync(join(f.scratch, 'bin/node'), `#!/bin/sh\ncase "$1 $2" in *scripts/lan-encryption.mjs' correct') echo 'fake: the statement was not written' >&2; exit 1 ;; esac\nexec '${process.execPath}' "$@"\n`, { mode: 0o700 });
+    const oldKey = readServerKey(f.state);
+    const before = said(f);
+    const result = rotate(f, {});
+    assert.equal(said(f), before);
+    assert.ok(result.stderr.split('\n').includes(REPAIR), result.stderr);
+    assert.ok(result.stderr.indexOf('fake: the statement was not written') < result.stderr.indexOf(REPAIR));
+    assert.match(readFileSync(f.log, 'utf8'), /pg_isready/, 'the doctor still runs');
+    assertNoPrivateKey(f, result, oldKey, readServerKey(f.state));
+  } finally { rmSync(f.scratch, { recursive: true, force: true }); }
 });
