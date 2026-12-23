@@ -545,6 +545,10 @@ services:
       nofile:
         soft: 100000
         hard: 100000
+    # Read once, when the pooler starts. The checksum (scripts/compose.sh) makes a changed file a changed definition, so that the next setup or
+    # start replaces the container; Compose does not compare what a mounted file holds (WH-819).
+    labels:
+      warehouse.settings-file.sha256: ${WAREHOUSE_POOLER_SETTINGS_SUM:-}
     volumes:
       - ./volumes/pooler/pooler.exs:/etc/pooler/pooler.exs:ro,z
     healthcheck:
@@ -604,6 +608,9 @@ services:
     # there and the container's start fails with a message that no USB printer was found (docker/cups/entrypoint.sh).
     # The narrower device_cgroup_rules ("c 189:* rmw") would do without privileged but is not verified with this image.
     privileged: true
+    # As for supavisor above: cupsd.conf is read once, when the container starts.
+    labels:
+      warehouse.settings-file.sha256: ${WAREHOUSE_CUPS_SETTINGS_SUM:-}
     volumes:
       - ./cups/config/cupsd.conf:/etc/cups/cupsd.conf.custom:ro,z
       - cups-spool:/var/spool/cups

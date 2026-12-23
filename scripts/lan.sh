@@ -106,10 +106,15 @@ signer_answer() {
 }
 # Starts the listener, encrypted when it can be: lan_up <seconds to wait> <services>. Phones that were told of the encryption send nothing
 # readable here any more, so what they were told is only taken back when the signer itself says that it does not encrypt.
+# WAREHOUSE_LAN_NEW_SIGNER=yes (setup.sh alone): the signer's container is made new, once, with the settings of this run. Its program is
+# docker/lan-signer of this checkout, which `up` does not compare, so an upgrade that changed nothing else would leave the old one running (WH-819).
 lan_up() {
   local wait="$1" signer_state
   shift
   encryption prepare "$state" "$(encryption_migrated)" || true
+  if [[ "${WAREHOUSE_LAN_NEW_SIGNER:-}" == yes ]] && ! compose --profile lan up -d --force-recreate --no-deps lan-signer; then
+    echo 'Warning: the LAN signer was not started anew (message above), so it may still run the program of the release before. Once the cause is fixed: bash scripts/compose.sh --profile lan up -d --force-recreate --no-deps lan-signer' >&2
+  fi
   if compose --profile lan up -d --no-deps --wait --wait-timeout "$wait" "$@"; then
     signer_answer | encryption publish "$state" || true
     return 0

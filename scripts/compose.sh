@@ -131,6 +131,9 @@ lan_key_dir="$STATE/config/lan-encryption"
 if [[ ! -d "$lan_key_dir" ]] && grep -Eq '^COMPOSE_PROFILES=.*\blan\b' "$ENV_FILE"; then mkdir -m 0750 -- "$lan_key_dir" 2>/dev/null || true; fi
 lan_key_gid="$(stat -c %g "$lan_key_dir/private.key" 2>/dev/null || id -g)"
 lan_server_key="$(sed -n 's/^  "publicKey": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1/p' "$lan_key_dir/settings.json" 2>/dev/null || true)"
+# The one settings file each that the pooler and the printing service mount from this checkout: its checksum is a label of the service
+# (docker-compose.yml), so that `up` replaces a container whose file changed and leaves every other alone (WH-819).
+settings_sum() { sha256sum 2>/dev/null -- "$ROOT/docker/$1" | cut -c1-64 || true; }
 # The Windows print bridge (docs/PRINTING.md): with PRINT_TRANSPORT=bridge and no PRINTBRIDGE_URL in compose.env, the address is the
 # WSL2 default gateway (the Windows host), worked out here for every command so that a container recreated by any script gets it.
 # Worked out at each command, never stored: it can change at a Windows restart. A value in compose.env wins.
@@ -141,5 +144,6 @@ if grep -Eq '^PRINT_TRANSPORT=bridge[[:space:]]*$' "$ENV_FILE" && ! grep -Eq '^P
   if [[ -n "$print_url" ]]; then print_override=("PRINTBRIDGE_URL=$print_url"); fi
 fi
 exec env "${unset_args[@]}" "${lan_override[@]}" "${maintenance_override[@]}" "${print_override[@]}" WAREHOUSE_PUBLIC_PATH="$STATE/public" \
+  WAREHOUSE_POOLER_SETTINGS_SUM="$(settings_sum volumes/pooler/pooler.exs)" WAREHOUSE_CUPS_SETTINGS_SUM="$(settings_sum cups/config/cupsd.conf)" \
   WAREHOUSE_LAN_KEY_PATH="$lan_key_dir" WAREHOUSE_LAN_KEY_GID="$lan_key_gid" WAREHOUSE_LAN_SERVER_KEY="$lan_server_key" docker compose --project-directory "$ROOT/docker" --project-name "$PROJECT" \
   --env-file "$ENV_FILE" -f "$ROOT/docker/docker-compose.yml" "${extra[@]}" "$@"

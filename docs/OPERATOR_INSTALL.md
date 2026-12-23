@@ -1545,7 +1545,9 @@ Reserve this address for the host in the router (DHCP reservation). ...
 8. **Upgrades, key rotation and restarts.** `gateway-lan` is the gateway's image, so `setup.sh` and `upgrade.sh` rebuild and recreate both
    together. They (and `start.sh` and `restore.sh`) **never stop for the fallback**: they wait for the public services only and start
    `gateway-lan` afterwards on its own (`bash scripts/lan.sh start`), where a fault is a warning (the port is taken by another program,
-   the container is unhealthy). `bash rotate-keys.sh --yes` recreates `gateway-lan` with the new keys; if that fails it says so and names
+   the container is unhealthy). Every setup, and so every upgrade, also makes the container of `lan-signer` new, because its program comes with
+   the release and only a new container runs it: phones on the warehouse network address are cut off for a moment and send again what was
+   on its way; nobody is signed out. `bash rotate-keys.sh --yes` recreates `gateway-lan` with the new keys; if that fails it says so and names
    the repair, because a container with the old keys refuses every REST request of every phone on the LAN path while the rest of the
    fallback looks fine. `doctor` and the checker send the installation's anon key to the LAN address to catch exactly that.
 9. **Docker.** The fallback assumes a rootful Docker Engine with its iptables rules (the default), where a phone's packets keep their
@@ -3101,7 +3103,9 @@ sudo bash scripts/backup-usb.sh setup --state "$WAREHOUSE_STATE_DIR"   # only if
    configuration, restarts the services whose definition changed, **recreates the `functions` container** and runs
    `node scripts/doctor.mjs --local`. The edge functions (`functions/`, including `functions/_shared/`) are bind-mounted into the
    `functions` container and the edge runtime keeps the modules it has loaded, so neither a checkout nor a start reloads them; forgetting
-   the recreate is the usual way to run new SQL under old function code. Setup does it on every run.
+   the recreate is the usual way to run new SQL under old function code. Setup does it on every run, and the same for `lan-signer` where the
+   LAN fallback is on. The pooler and the printing service, where they run, are replaced when their image, their definition or their settings
+   file (`docker/volumes/pooler/pooler.exs`, `docker/cups/config/cupsd.conf`) changed; replacing the pooler drops the connections that go through it.
    The marker `config/maintenance` is still there, so the gateways that setup recreates come back closed, and `doctor --local` says it could not probe
    the API through them.
    Then `scripts/maintenance.sh off` of the new release opens the API and runs the health check.

@@ -327,6 +327,9 @@ bash "$ROOT/scripts/compose.sh" exec -T db psql -X -q -U supabase_admin -d postg
 # orphans, so they are kept.
 # The LAN fallback (gateway-lan) is left out of this start (WAREHOUSE_COMPOSE_WITHOUT_LAN, scripts/compose.sh): a fault of the fallback never
 # stops a setup or an upgrade, so this waits for the public services only, and lan.sh starts gateway-lan on its own, where a fault is a warning.
+# Where lan.sh starts it in this run it makes the signer beside it (lan-signer) new, for the reason given at the `functions` container below: its
+# program is a directory of this checkout, and only a new container runs what the upgrade brought (WH-819).
+export WAREHOUSE_LAN_NEW_SIGNER=yes
 WAREHOUSE_COMPOSE_WITHOUT_LAN=1 bash "$ROOT/scripts/compose.sh" up -d --remove-orphans --wait --wait-timeout 180
 if [[ -n "$LOCAL_ONLY" ]]; then
   # The warehouse network listener is this facility's only address (WH-146): it is turned on here, and a fault is a failure, not a warning.
@@ -340,6 +343,7 @@ else
   # when it is on. A fault is a warning.
   bash "$ROOT/scripts/lan.sh" default || echo 'Warning: the LAN fallback was not started (message above). The public services are up.' >&2
 fi
+unset WAREHOUSE_LAN_NEW_SIGNER
 # Optional services (printing, sensors, pooler) are not part of that start; the LAN fallback was started by lan.sh above.
 # Replace the running ones whose image or configuration changed.
 bash "$ROOT/scripts/build-images.sh" --replace-optional || echo 'Warning: a running optional service was not replaced (message above). The core services are up.' >&2
