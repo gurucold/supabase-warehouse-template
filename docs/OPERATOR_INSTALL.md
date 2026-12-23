@@ -1546,9 +1546,9 @@ Reserve this address for the host in the router (DHCP reservation). ...
    together. They (and `start.sh` and `restore.sh`) **never stop for the fallback**: they wait for the public services only and start
    `gateway-lan` afterwards on its own (`bash scripts/lan.sh start`), where a fault is a warning (the port is taken by another program,
    the container is unhealthy). Every setup, and so every upgrade, also makes the container of `lan-signer` new, because its program comes with
-   the release and only a new container runs it: phones on the warehouse network address are cut off for a moment and send again what was
-   on its way; nobody is signed out. `bash rotate-keys.sh --yes` recreates `gateway-lan` with the new keys; if that fails it says so and names
-   the repair, because a container with the old keys refuses every REST request of every phone on the LAN path while the rest of the
+   the release and only a new container runs it: phones on the warehouse network address are cut off for about a second, or for up to about
+   10 seconds when the new container gets another address inside Docker, and send again what was on its way; nobody is signed out.
+   `bash rotate-keys.sh --yes` recreates `gateway-lan` with the new keys; if that fails it says so and names the repair, because a container with the old keys refuses every REST request of every phone on the LAN path while the rest of the
    fallback looks fine. `doctor` and the checker send the installation's anon key to the LAN address to catch exactly that.
 9. **Docker.** The fallback assumes a rootful Docker Engine with its iptables rules (the default), where a phone's packets keep their
    source address. Rootless Docker, `"iptables": false` and Docker Desktop do not, and `doctor --lan` warns about them and about a
