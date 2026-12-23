@@ -81,8 +81,9 @@ INSERT INTO public.customers(id, name, mobile) VALUES ('80900000-0000-4000-7000-
 INSERT INTO nl_people VALUES ('admin', pg_temp.nl_login('9000080901')::text), ('supervisor', pg_temp.nl_login('9000080902')::text),
   ('staff', pg_temp.nl_login('9000080903')::text), ('customer', pg_temp.nl_login('9000080904')::text);
 SELECT pg_temp.nl_assert((SELECT count(*) FROM public.goodsreceived) = 0, 'the suite starts with no GRN');
-SELECT pg_temp.nl_assert(pg_temp.nl_rule() = '{"scheme":"letters","prefix":"","width":4,"start":1,"first_letter":"A","per_letter":1000,"check":true}'::jsonb,
-  'the GRN rule starts as the default, without paper_letter: ' || pg_temp.nl_rule()::text);
+-- migrations.sh switches the GRN rule to free before the suites run; every part below sets the rule it needs itself.
+SELECT pg_temp.nl_assert(pg_temp.nl_rule() = '{"scheme":"free","prefix":"","width":4,"start":1,"first_letter":null,"per_letter":null,"check":true}'::jsonb,
+  'the GRN rule the suites start with, without paper_letter: ' || pg_temp.nl_rule()::text);
 SELECT pg_temp.nl_assert((SELECT paper_letter IS NULL FROM warehouse_security.document_numbering WHERE document_type = 'grn'), 'no facility starts with a letter');
 
 -- ===== 0. rights =====
@@ -100,9 +101,15 @@ SELECT pg_temp.nl_assert((SELECT count(*) FROM pg_proc WHERE pronamespace = 'pub
 SELECT pg_temp.nl_assert(pg_temp.nl_as(pg_temp.nl_claims('customer'), 'SELECT public.register_photo_check(''AA283'')')->>'state' = '42501',
   'a customer is still refused register_photo_check');
 
--- ===== 6. the setting (before any other rule change: the feed has one entry per transaction and row) =====
+-- ===== 6. the setting =====
+SELECT pg_temp.nl_rule_is('{"scheme":"letters","first_letter":"A","width":4,"per_letter":1000,"check":true}');
+SELECT pg_temp.nl_assert(pg_temp.nl_rule() = '{"scheme":"letters","prefix":"","width":4,"start":1,"first_letter":"A","per_letter":1000,"check":true}'::jsonb,
+  'the letters rule this part starts from: ' || pg_temp.nl_rule()::text);
+-- The feed keeps one entry per transaction and row: the one of the rule change just made is removed (all of it rolls back), so the entry
+-- found below is the one of the letter alone.
+DELETE FROM warehouse_sync.change_log WHERE xid = pg_current_xact_id() AND tbl = 'settings' AND row_key = 'numbering';
 SELECT pg_temp.nl_assert((SELECT count(*) FROM warehouse_sync.change_log WHERE xid = pg_current_xact_id() AND tbl = 'settings' AND row_key = 'numbering') = 0,
-  'no feed entry of the numbering yet in this transaction');
+  'no feed entry of the numbering in this transaction before the letter is set');
 SELECT 0 AS feed_before \gset
 SELECT pg_temp.nl_history() AS h0 \gset
 -- Who may set it.
