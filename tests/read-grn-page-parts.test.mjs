@@ -411,6 +411,47 @@ test('hasThrough is false without Through and true when Through is written (crit
   assert.deepEqual(withUnknownThrough.sender.marks, [{ reason: 'notInList' }]);
 });
 
+// WH-710 point 11, criterion 6a: a "Through" that is only cut off counts as empty, so the app takes the customer as the sender; the sender
+// keeps the cutOff mark. Any other doubt about the box keeps hasThrough true, as before.
+test('WH-710: a blank Through that is only cut off counts as empty and keeps cutOff on the sender (criterion 6a)', () => {
+  const read = (through, page = {}) => buildReading(makePage({ header: { from: 'Sample Farms', through }, page }), SAMPLE_LISTS, FACTS);
+  const blankSender = marks => ({ value: null, name: null, read: null, choices: [], marks });
+
+  for (const [label, through, page] of [
+    ['named in cut_off_fields', field(''), { cut_off: true, cut_off_fields: ['header.through'] }],
+    ['named without the header prefix', field(''), { cut_off: true, cut_off_fields: ['through'] }],
+    ['the reader says only that it is cut off', field('', true, 'cut off at the edge of the photo'), {}],
+    ['both', field('', true, 'Edge of photo'), { cut_off: true, cut_off_fields: ['header.through'] }],
+  ]) {
+    const reading = read(through, page);
+    assert.equal(reading.hasThrough, false, label);
+    assert.deepEqual(reading.sender, blankSender([{ reason: 'cutOff' }]), label);
+    assert.equal(reading.customer.value, 'cust-1', label);
+  }
+
+  // Any other doubt beside it, or instead of it: the box may hold something, so the sender is not taken from the customer.
+  for (const [label, through, page, marks] of [
+    ['hard to read', field('', true, 'hard to read'), {}, [{ reason: 'hardToRead' }]],
+    ['cut off and hard to read', field('', true, 'cut off, hard to read'), {}, [{ reason: 'cutOff' }]],
+    ['cut off and illegible', field('', true, 'illegible'), { cut_off_fields: ['header.through'] }, [{ reason: 'cutOff' }]],
+    ['cut off and overwritten', field('', true, 'cut off and overwritten'), {}, [{ reason: 'cutOff' }]],
+    ['cut off and struck out', field('', true, 'cut off, struck out'), {}, [{ reason: 'cutOff' }]],
+    ['from the notes', field('', true, 'from notes beside the box'), {}, [{ reason: 'fromNotes' }]],
+  ]) {
+    const reading = read(through, page);
+    assert.equal(reading.hasThrough, true, label);
+    assert.deepEqual(reading.sender, blankSender(marks), label);
+  }
+
+  // Cut off with a part of a name read: a Through, matched as any name (criterion 5).
+  const part = read(field('Alpha Trad'), { cut_off_fields: ['header.through'] });
+  assert.equal(part.hasThrough, true);
+  assert.equal(part.sender.read, 'Alpha Trad');
+  assert.ok(part.sender.marks.some(mark => mark.reason === 'cutOff'), JSON.stringify(part.sender.marks));
+  // Another box cut off says nothing about Through.
+  assert.equal(read(field(''), { cut_off_fields: ['header.remarks'] }).hasThrough, false);
+});
+
 test('headingItem fills blank lines and keeps marks/choices ONLY on headingItem', () => {
   const page = makePage({
     lines: [
