@@ -312,3 +312,48 @@ test('a sealed request with a body under GET or HEAD is malformed; under POST th
   }
   assert.deepEqual(s.passed.map(p => p.method), ['POST']);
 });
+
+// ---------------------------------------------------------------- step 3: condition 8 (WH-814 no. 1, a135906) and the switch turned off
+test('condition 8: a session marked while its exempt identity proof is on its way gets no proof; the answer is the unsigned refusal', async () => {
+  // The exempt request has passed its first question (not sealed) and waits for the inner server; meanwhile a sealed message of the same session
+  // is accepted. The proof is asked again right before it is signed, so the readable way does not reopen for an app that got it.
+  const gate = deferred();
+  const s = harness({ sessions: live(), inner: async (url, init, entry) => {
+    if (entry.url === '/functions/v1/get-public-config') await gate.promise;
+    return Response.json({ ok: true }, { headers: { 'x-request-id': 'inner-1' } });
+  } });
+  const pending = s.handle(new Request('http://lan-signer:9000/functions/v1/get-public-config', { headers: {
+    'x-lan-client-addr': CLIENT, 'x-lan-request-uri': '/functions/v1/get-public-config', 'x-lan-key-id': KEY_ID, 'x-lan-challenge': 'f'.repeat(64) } }));
+  await until(() => s.passed.length === 1, 'the exempt request reached the inner server');
+  const r = byName('one-chunk');
+  assert.equal((await answerOf(await s.handle(sealedRequest(envelopeOf(r))), to(r.rid))).status, 200, 'the sealed message is accepted in the gap');
+  gate.resolve();
+  const response = await pending;
+  assert.equal(response.headers.get('x-lan-proof'), null, 'no version 1 proof for a session that has sent an encrypted message');
+  assert.equal(response.headers.get('x-lan-server-time'), null);
+  const answer = await answerOf(response, null);
+  assert.deepEqual([answer.sealed, answer.status, answer.code], [false, 403, 'lan_sealed_only']);
+  // Without the sealed message in the gap the same request gets its proof (the first question alone does not refuse it).
+  const open = harness({ sessions: live() });
+  const given = await open.handle(new Request('http://lan-signer:9000/functions/v1/get-public-config', { headers: {
+    'x-lan-client-addr': CLIENT, 'x-lan-request-uri': '/functions/v1/get-public-config', 'x-lan-key-id': KEY_ID, 'x-lan-challenge': 'f'.repeat(64) } }));
+  assert.equal(given.status, 200);
+  assert.match(given.headers.get('x-lan-proof') ?? '', /^[0-9a-f]{64}$/);
+});
+
+test('encryption turned off: a session the database marked as sealed is served readable again, signed, and gets its exempt proof', async () => {
+  // `lan.sh encryption off` starts the signer without `sealed`; a phone that used the encryption then comes back over version 1 (after one contact
+  // over the internet), and must not be locked out by the mark of the encrypted time.
+  const s = harness({ sessions: live(true), sealed: null });
+  const signed = await s.handle(readable());
+  assert.equal(signed.status, 200);
+  assert.match(signed.headers.get('x-lan-signature') ?? '', /^[0-9a-f]{64}$/);
+  const proof = await s.handle(new Request('http://lan-signer:9000/functions/v1/get-public-config', { headers: {
+    'x-lan-client-addr': CLIENT, 'x-lan-request-uri': '/functions/v1/get-public-config', 'x-lan-key-id': KEY_ID, 'x-lan-challenge': 'a'.repeat(64) } }));
+  assert.equal(proof.status, 200);
+  assert.match(proof.headers.get('x-lan-proof') ?? '', /^[0-9a-f]{64}$/);
+  assert.deepEqual(s.passed.map(p => p.url), ['/rest/v1/goods', '/functions/v1/get-public-config']);
+  // The same session with the encryption on: readable refused, as before.
+  const on = harness({ sessions: live(true) });
+  assert.equal((await answerOf(await on.handle(readable()), null)).code, 'lan_sealed_only');
+});

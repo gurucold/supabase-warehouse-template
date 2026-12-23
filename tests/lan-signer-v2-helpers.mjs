@@ -2,7 +2,7 @@
 // node:crypto from the format (product WH-701-format.md, sections 4 to 7), not with docker/lan-signer/envelope.ts, and checked against the
 // fixed vectors in tests/fixtures/lan-v2-vectors.json (made by a script of their own); a signer whose key lookup, database calls and inner
 // server are stand-ins at the network edge. Every key, id and value is invented. No network.
-import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, hkdfSync, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { canonicalRequest, createSigner } from '../docker/lan-signer/signer.ts';
 
@@ -63,17 +63,18 @@ export function sealParts({ key, keyId, time, rid, plain, lastFlag = true, first
 export const seal = options => { const { header, chunks } = sealParts(options); return Buffer.concat([header, ...chunks]); };
 export const newRid = () => randomBytes(16).toString('hex');
 
-/** Opens a sealed answer with the session's key, checking its header against the request; throws when anything does not hold. */
-export function openAnswer(bytes, { key, keyId, rid }) {
+/** Opens a sealed answer with the session's key, checking its header against the request; throws when anything does not hold. For the code
+ * sign-in (`code: true`) `key` is the secret of that message and `keyId` the server key's name (32 hex digits). */
+export function openAnswer(bytes, { key, keyId, rid, code = false }) {
   const buf = Buffer.from(bytes);
   if (buf.length < 61 + TAG + 1) throw new Error(`answer too short: ${buf.length}`);
   const header = buf.subarray(0, 61);
-  if (header.toString('latin1', 0, 4) !== 'WHL2' || header[4] !== 0x02) throw new Error('not an answer header');
+  if (header.toString('latin1', 0, 4) !== 'WHL2' || header[4] !== (code ? 0x12 : 0x02)) throw new Error('not an answer header');
   if (!header.subarray(5, 21).equals(uuidBytes(keyId))) throw new Error('answer for another key');
   if (header.subarray(29, 45).toString('hex') !== rid) throw new Error('answer for another request');
   const sid = header.subarray(45, 61);
   const salt = Buffer.concat([Buffer.from(rid, 'hex'), sid]);
-  const messageKey = Buffer.from(hkdfSync('sha256', Buffer.from(key, 'hex'), salt, 'WH-LAN-2 ans', 32));
+  const messageKey = Buffer.from(hkdfSync('sha256', Buffer.from(key, 'hex'), salt, code ? 'WH-LAN-2 code ans' : 'WH-LAN-2 ans', 32));
   const sealed = buf.subarray(61);
   const whole = CHUNK + TAG;
   const count = Math.ceil(sealed.length / whole);
@@ -93,6 +94,41 @@ export function openAnswer(bytes, { key, keyId, rid }) {
   const meta = JSON.parse(all.subarray(4, 4 + metaLength).toString('utf8'));
   if (Object.keys(meta.h).sort().join() !== [...ANSWER_HEADER_NAMES].sort().join()) throw new Error(`answer headers: ${Object.keys(meta.h)}`);
   return { status: meta.s, headers: meta.h, body: all.subarray(4 + metaLength), time: Number(header.readBigUInt64BE(21)), sid: sid.toString('hex') };
+}
+
+// ---------------------------------------------------------------- the sealed code sign-in (WH-701 step 3; format section 8)
+// The phone's side, from the format: header "WHL2" | 0x11 | first 16 bytes of SHA-256(P) | time | rid, then the one-time public key E, then one
+// chunk; dh = X25519(e, P); S = HKDF(dh, salt E | P, "WH-LAN-2 code"); k_req = HKDF(S, rid, "WH-LAN-2 code req"); additional data = header | E.
+const X25519_PKCS8 = Buffer.from('302e020100300506032b656e04220420', 'hex');
+const X25519_SPKI = Buffer.from('302a300506032b656e032100', 'hex');
+const x25519Private = hex => createPrivateKey({ key: Buffer.concat([X25519_PKCS8, Buffer.from(hex, 'hex')]), format: 'der', type: 'pkcs8' });
+const x25519Public = hex => createPublicKey({ key: Buffer.concat([X25519_SPKI, Buffer.from(hex, 'hex')]), format: 'der', type: 'spki' });
+/** The public key (hex) of an X25519 private key (hex). */
+export const x25519PublicOf = hex => Buffer.from(createPublicKey(x25519Private(hex)).export({ format: 'jwk' }).x, 'base64url').toString('hex');
+/** The name a code request gives a server key by: the first 16 bytes of its SHA-256. */
+export const serverKeyName = publicHex => sha(Buffer.from(publicHex, 'hex')).slice(0, 32);
+/** An invented server key pair (fixed, so a failure can be read again), and a second one. */
+export const SERVER_PRIVATE = '6b9e1f2a3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7';
+export const OTHER_SERVER_PRIVATE = '1d2c3b4a59687766554433221100ffeeddccbbaa99887766554433221100ff0e';
+
+/**
+ * A code request as the phone seals it. `plain`: the meta and the body (requestPlain). `ephemeral`: the phone's one-time private key (hex), new
+ * by default. `name` overrides the key name in the header, `type` its type. Returns the envelope and the secret S (hex) its answer is sealed under.
+ */
+export function sealCode({ serverPublic, time, rid = newRid(), plain, ephemeral = randomBytes(32).toString('hex'), name = serverKeyName(serverPublic), type = 0x11 }) {
+  const e = Buffer.from(x25519PublicOf(ephemeral), 'hex');
+  const p = Buffer.from(serverPublic, 'hex');
+  const dh = diffieHellman({ privateKey: x25519Private(ephemeral), publicKey: x25519Public(serverPublic) });
+  const secret = Buffer.from(hkdfSync('sha256', dh, Buffer.concat([e, p]), 'WH-LAN-2 code', 32));
+  const header = Buffer.alloc(45);
+  header.write('WHL2', 0, 'latin1');
+  header[4] = type;
+  Buffer.from(name, 'hex').copy(header, 5);
+  header.writeBigUInt64BE(BigInt(time), 21);
+  Buffer.from(rid, 'hex').copy(header, 29);
+  const key = Buffer.from(hkdfSync('sha256', secret, Buffer.from(rid, 'hex'), 'WH-LAN-2 code req', 32));
+  const chunk = sealChunk(key, Buffer.concat([header, e]), 0, true, plain);
+  return { envelope: Buffer.concat([header, e, chunk]), secret: secret.toString('hex'), rid, name: header.subarray(5, 21).toString('hex') };
 }
 
 /** A request body that hands out the given pieces one at a time, as asked for; `stall` keeps it open after them until `end()`. */
@@ -153,11 +189,12 @@ const deferred = () => { let resolve; const promise = new Promise(r => { resolve
 export { deferred };
 
 /**
+ * `code`: the sealed code sign-in ({ key: ServerKey of server-key.ts, facility }); `store`: where the replay mark is kept (WH-700).
  * A signer with stand-ins at its network edge. `sessions`: key id -> { key, sealed } (the database's view; lan_mark_sealed sets `sealed`).
  * `sealed`: the instance id, or null for the switch off. `mark`: what lan_mark_sealed answers ('ok' | 'ended' | 'fail'). `inner`: the
  * inner server, (url, init, entry of `passed`) -> Response. Every call is recorded in `calls` (rpc name and key id) and `passed` (inner server).
  */
-export function harness({ sessions = new Map(), sealed = INSTANCE_ID, mark = () => 'ok', inner, lookup, time = vectors.time, log } = {}) {
+export function harness({ sessions = new Map(), sealed = INSTANCE_ID, code, store, mark = () => 'ok', inner, lookup, time = vectors.time, log } = {}) {
   const calls = [];
   const passed = [];
   const logs = [];
@@ -190,7 +227,7 @@ export function harness({ sessions = new Map(), sealed = INSTANCE_ID, mark = () 
     return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json', 'x-request-id': 'inner-1', 'set-cookie': 'secret=1' } });
   };
   const handle = createSigner({ env: name => ENV[name], fetch, now: () => clock.wall, monotonic: () => clock.mono,
-    ...(sealed ? { sealed: { instanceId: sealed } } : {}), log: line => { logs.push(line); log?.(line); } });
+    ...(sealed ? { sealed: { instanceId: sealed, ...(code ? { code } : {}) } } : {}), ...(store ? { store } : {}), log: line => { logs.push(line); log?.(line); } });
   clock.mono = 400_000; // the service started 400 s before `time`, so a request 301 s old is outside the window, not before the start
   return { handle, calls, passed, logs, clock };
 }

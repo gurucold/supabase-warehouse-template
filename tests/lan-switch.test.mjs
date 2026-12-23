@@ -380,6 +380,8 @@ test('the published ports of gateway-lan are read from docker ps in each form', 
 const fakeDocker = `#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
 printf '%s\\n' "\${COMPOSE_PROFILES+profiles=}\${COMPOSE_PROFILES-}" >> "$FAKE_ENV_LOG"
+# WH-701: the whole environment compose.sh gives docker, when a test asks for it.
+if [ -n "\${FAKE_WHOLE_ENV_LOG:-}" ]; then { printf '%s\\n' "--- $*"; env; } >> "$FAKE_WHOLE_ENV_LOG"; fi
 case "$1" in
   ps) case "$*" in
         *service=gateway-lan*Ports*) printf '%s\\n' "\${FAKE_LAN_PORTS:-}" ;;
@@ -406,6 +408,8 @@ const fetchStub = `globalThis.fetch = async (url, options) => {
   (await import('node:fs')).appendFileSync(process.env.FAKE_FETCH_LOG, url + '\\n');
   // The identity check of the signer (WH-133): the signer's own refusal for a key id no session has.
   if (options?.headers?.['x-lan-key-id']) return { ok: false, status: 403, headers: new Headers(), json: async () => ({ code: 'lan_key_unknown' }) };
+  // WH-701: the key proof of version 2 asked without its headers; an encrypting signer refuses it lan_malformed (FAKE_PROOF_CODE: another answer).
+  if (new URL(url).pathname === '/lan/2/proof') return { ok: false, status: 403, headers: new Headers(), json: async () => ({ code: process.env.FAKE_PROOF_CODE ?? 'lan_malformed' }) };
   return { ok: true, status: 200, headers: new Headers({ 'x-warehouse-path': 'lan' }), json: async () => ({ success: true, data: { instanceId: process.env.FAKE_INSTANCE_ID } }) };
 };
 `;
@@ -1100,5 +1104,144 @@ test('lan.sh follow: a move that fails leaves compose.env as it was and exits 1'
     assert.equal(run.status, 1);
     assert.equal(lastLine(run), 'LAN follow: failed: the fallback could not be moved from 192.168.77.5 to 192.168.77.9 (message above); compose.env is as it was.');
     assert.equal(f.env(), before);
+  } finally { clean(f); }
+});
+
+// ---------------------------------------------------------------- WH-701: the encryption, through lan.sh (91f6cd9)
+const SAID = 'public/network-encryption.json';
+const SETTINGS = 'config/lan-encryption/settings.json';
+const ENCRYPTED = { FAKE_MIGRATED: 't' };
+const said = f => (existsSync(join(f.state, SAID)) ? JSON.parse(readFileSync(join(f.state, SAID), 'utf8')) : null);
+const keyOf = f => readServerKey(f.state);
+
+test('lan.sh on auto with the migration and the signer\'s word: phones are told the key, status and the operator\'s lines say it, the key is never printed', () => {
+  const f = fixture();
+  const whole = join(f.scratch, 'whole-env.log');
+  try {
+    const run = f.lan(['on', 'auto'], { ...ENCRYPTED, FAKE_SIGNER_HEALTH: signerHealth(f.state), FAKE_WHOLE_ENV_LOG: whole });
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+    const manifest = JSON.parse(readFileSync(join(f.state, 'public/instance.json'), 'utf8'));
+    assert.deepEqual(said(f), { instanceId: manifest.instanceId, publicKey: publicKeyOf(keyOf(f)) });
+    assert.match(run.stdout, /^The warehouse network is encrypted now, for every phone whose app supports it; an older app goes on as before \(signed, readable\)\. To turn that off: bash scripts\/lan\.sh encryption off$/m);
+    assert.match(run.stdout, /What an app that supports it sends there is encrypted; an older app sends its tokens across the Wi-Fi unencrypted while it uses the address/);
+    assert.doesNotMatch(run.stdout, /Plain http: tokens cross the Wi-Fi unencrypted while it is in use/);
+    // The doctor step asked the signer's key proof.
+    assert.match(f.fetched(), /^http:\/\/192\.168\.77\.5:8080\/lan\/2\/proof$/m);
+    const status = f.lan(['status']);
+    assert.equal(status.stdout.trimEnd().split('\n').at(-1), 'The warehouse network is encrypted for every phone whose app supports it. To turn that off: bash scripts/lan.sh encryption off');
+    // compose.sh gives the signer the public key as a value, the directory to mount and the key file's group; the private key is in no
+    // environment, no docker argument and no output.
+    const env = readFileSync(whole, 'utf8');
+    const up = env.split('\n--- ').find(block => / up -d --no-deps --wait --wait-timeout 180 lan-signer gateway-lan functions\n/.test(block));
+    assert.ok(up, 'the up of the fallback was seen');
+    assert.match(up, new RegExp(`^WAREHOUSE_LAN_SERVER_KEY=${publicKeyOf(keyOf(f))}$`, 'm'));
+    assert.match(up, new RegExp(`^WAREHOUSE_LAN_KEY_PATH=${join(f.state, 'config/lan-encryption').replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}$`, 'm'));
+    assert.match(up, new RegExp(`^WAREHOUSE_LAN_KEY_GID=${statSync(join(f.state, 'config/lan-encryption/private.key')).gid}$`, 'm'));
+    for (const text of [env, f.calls(), run.stdout, run.stderr, status.stdout, status.stderr]) assert.equal(text.includes(keyOf(f)), false);
+  } finally { clean(f); }
+});
+
+test('lan.sh: a signer that does not say it encrypts, or names another key, tells no phone and warns; a passing fault later takes nothing back', () => {
+  const f = fixture();
+  try {
+    const plainSigner = f.lan(['on', 'auto'], { ...ENCRYPTED, FAKE_SIGNER_HEALTH: SIGNER_PLAIN });
+    assert.equal(plainSigner.status, 0, plainSigner.stderr);
+    assert.equal(said(f), null);
+    assert.equal(existsSync(join(f.state, SETTINGS)), false, 'the signer is to run without the encryption');
+    assert.match(plainSigner.stderr, /Warning: the warehouse network is not encrypted: the LAN signer could not use the server key \(its log says why: bash scripts\/compose\.sh --profile lan logs lan-signer\)\. Phones go on as before, signed and readable\./);
+    const otherKey = f.lan(['start'], { ...ENCRYPTED, FAKE_SIGNER_HEALTH: signerHealth(f.state, 'c'.repeat(64)) });
+    assert.equal(otherKey.status, 0);
+    assert.equal(said(f), null);
+    // Told once, then starts at which the signer does not answer, the database does not answer, or both: what phones were told stays.
+    assert.equal(f.lan(['start'], { ...ENCRYPTED, FAKE_SIGNER_HEALTH: signerHealth(f.state) }).status, 0);
+    const told = said(f);
+    assert.ok(told);
+    for (const extra of [{ FAKE_MIGRATED: 't', FAKE_SIGNER_HEALTH: '' }, { FAKE_SIGNER_HEALTH: signerHealth(f.state) }, {}]) {
+      const run = f.lan(['start'], extra);
+      assert.equal(run.status, 0, run.stderr);
+      assert.deepEqual(said(f), told, JSON.stringify(extra));
+    }
+    assert.match(f.lan(['start'], { FAKE_MIGRATED: 't' }).stderr, /Warning: the LAN signer did not say whether it encrypts, so phones are told what they were told before\. Check: node scripts\/doctor\.mjs --lan/);
+  } finally { clean(f); }
+});
+
+test('lan.sh: a signer that does not come up with an encryption no phone knows yet starts again without it; one that phones know is not withdrawn', () => {
+  const f = fixture();
+  try {
+    assert.equal(f.lan(['on', 'auto']).status, 0);
+    const run = f.lan(['start'], { ...ENCRYPTED, FAKE_SIGNER_HEALTH: signerHealth(f.state), FAKE_FAIL_UP_ONCE: 'yes', FAKE_LAN_STATE: 'restarting unhealthy' });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stderr, /Warning: the LAN signer did not start with the encryption \(message above\), so the warehouse network is started without it: signed, readable, as before\./);
+    assert.deepEqual([said(f), existsSync(join(f.state, SETTINGS))], [null, false]);
+    assert.equal(f.calls().match(/ --profile lan up -d --no-deps --wait --wait-timeout 60 lan-signer gateway-lan$/gm).length, 2, 'started again');
+    // Once phones were told, a failed start is a warning and nothing is withdrawn: they send nothing readable any more.
+    assert.equal(f.lan(['start'], { ...ENCRYPTED, FAKE_SIGNER_HEALTH: signerHealth(f.state) }).status, 0);
+    const told = said(f);
+    rmSync(`${join(f.scratch, 'docker.log')}.once`, { force: true });
+    const failed = f.lan(['start'], { ...ENCRYPTED, FAKE_SIGNER_HEALTH: signerHealth(f.state), FAKE_FAIL_UP_ONCE: 'yes', FAKE_LAN_STATE: 'restarting unhealthy' });
+    assert.equal(failed.status, 0);
+    assert.match(failed.stderr, /Warning: the LAN fallback \(the gateway-lan service\) did not start or did not become healthy/);
+    assert.deepEqual(said(f), told);
+    assert.ok(existsSync(join(f.state, SETTINGS)));
+  } finally { clean(f); }
+});
+
+test('lan.sh encryption off and on: recorded in compose.env, kept by later starts and by an upgrade\'s configure, phones told at once; on that cannot be done fails', () => {
+  const f = fixture();
+  try {
+    const health = { ...ENCRYPTED, FAKE_SIGNER_HEALTH: signerHealth(f.state) };
+    assert.equal(f.lan(['on', 'auto'], health).status, 0);
+    assert.ok(said(f));
+    const off = f.lan(['encryption', 'off'], health);
+    assert.equal(off.status, 0, off.stderr);
+    assert.match(f.env(), /^LAN_ENCRYPTION_OFF=true$/m);
+    assert.deepEqual([said(f), existsSync(join(f.state, SETTINGS))], [null, false]);
+    assert.match(off.stdout, /^The encryption of the warehouse network is off, and stays off at the next setup or upgrade\./m);
+    assert.match(f.calls(), / --profile lan up -d --no-deps --wait --wait-timeout 60 lan-signer gateway-lan$/m, 'the signer is started again without it');
+    // An upgrade: configure (setup) and then lan.sh start, with everything there for the encryption.
+    configure(root, { stateDir: f.state, apiUrl: 'https://api.example.test', company: 'Acme', providerEnv: join(f.scratch, 'provider.env') });
+    assert.match(f.env(), /^LAN_ENCRYPTION_OFF=true$/m);
+    const start = f.lan(['start'], health);
+    assert.equal(start.status, 0);
+    assert.equal(start.stderr, '', 'off is the operator\'s choice, not a fault');
+    assert.equal(said(f), null);
+    assert.equal(f.lan(['status']).stdout.trimEnd().split('\n').at(-1), 'The encryption of the warehouse network is off: it was turned off on this server. To turn it on: bash scripts/lan.sh encryption on');
+    // On, with a signer that does not encrypt: refused, exit 1, nothing told.
+    const notNow = f.lan(['encryption', 'on'], { ...ENCRYPTED, FAKE_SIGNER_HEALTH: SIGNER_PLAIN });
+    assert.equal(notNow.status, 1);
+    assert.match(notNow.stderr, /The encryption of the warehouse network was not turned on \(message above\)\./);
+    assert.doesNotMatch(f.env(), /LAN_ENCRYPTION_OFF/);
+    assert.equal(said(f), null);
+    const on = f.lan(['encryption', 'on'], health);
+    assert.equal(on.status, 0, on.stderr);
+    assert.ok(said(f));
+    // With the stack stopped the choice is recorded and taken up at the next start.
+    const stopped = f.lan(['encryption', 'off'], { ...health, FAKE_STOPPED: 'yes' });
+    assert.equal(stopped.status, 0);
+    assert.match(stopped.stdout, /^The choice is recorded\. The LAN fallback is not running now; its next start takes it up\.$/m);
+    assert.equal(said(f), null, 'phones are told at once');
+    assert.equal(f.lan(['encryption', 'maybe']).status, 1);
+    assert.equal(f.lan(['encryption']).status, 1);
+  } finally { clean(f); }
+});
+
+test('lan.sh encryption off at a local-only facility says that each phone that used it is paired again', () => {
+  const f = fixture({ env: text => text.replace(/^INGRESS=.*$/m, 'INGRESS=local-only') });
+  try {
+    if (!/^INGRESS=local-only$/m.test(f.env())) writeFileSync(f.envPath, `${f.env()}INGRESS=local-only\n`, { mode: 0o600 });
+    assert.equal(f.lan(['on', 'auto'], { ...ENCRYPTED, FAKE_SIGNER_HEALTH: signerHealth(f.state) }).status, 0);
+    const off = f.lan(['encryption', 'off']);
+    assert.equal(off.status, 0);
+    assert.match(off.stderr, /This facility has no internet address, so a phone that used the encryption cannot learn this: pair each phone again \(bash scripts\/pairing-code\.sh\), or turn the encryption on again\./);
+  } finally { clean(f); }
+});
+
+test('lan.sh off (the whole fallback) takes back what phones were told', () => {
+  const f = fixture();
+  try {
+    assert.equal(f.lan(['on', 'auto'], { ...ENCRYPTED, FAKE_SIGNER_HEALTH: signerHealth(f.state) }).status, 0);
+    assert.ok(said(f));
+    assert.equal(f.lan(['off']).status, 0);
+    assert.deepEqual([said(f), existsSync(join(f.state, SETTINGS))], [null, false]);
   } finally { clean(f); }
 });

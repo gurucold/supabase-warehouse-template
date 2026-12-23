@@ -1086,3 +1086,45 @@ exit 0
     assert.equal(existsSync(join(scratchRoot, '.verify-restore.Zz9')), false);
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 });
+
+test('WH-701: the server key of the encrypted warehouse network is in every backup as lan-server.key, private and checksummed, and in no listing or message', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'warehouse-backup-lan-key-'));
+  const key = '3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b';
+  try {
+    const backup = (name, withKey) => {
+      const state = join(scratch, `${name}-state`);
+      const bin = join(scratch, `${name}-bin`);
+      const destination = join(scratch, `${name}-backup`);
+      for (const path of [state, join(state, 'config'), join(state, 'public'), join(state, 'data'), join(state, 'data/db'), join(state, 'data/storage'), bin]) mkdirSync(path, { recursive: true, mode: 0o700 });
+      writeFileSync(join(state, 'config/compose.env'), `WAREHOUSE_PROJECT_NAME=warehouse-backup-test\nWAREHOUSE_DB_PATH=${state}/data/db\nWAREHOUSE_STORAGE_PATH=${state}/data/storage\n`, { mode: 0o600 });
+      writeFileSync(join(state, 'public/instance.json'), '{"schemaVersion":1}\n');
+      writeFileSync(join(state, 'data/storage/object'), 'object data');
+      if (withKey) {
+        mkdirSync(join(state, 'config/lan-encryption'), { mode: 0o750 });
+        writeFileSync(join(state, 'config/lan-encryption/private.key'), `${key}\n`, { mode: 0o640 });
+      }
+      fakeBackupDocker(bin);
+      const result = spawnSync('bash', [backupScript(), destination], {
+        encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, WAREHOUSE_STATE_DIR: state, FAKE_DOCKER_LOG: join(scratch, `${name}-docker.log`) },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      return { destination, result, log: readFileSync(join(scratch, `${name}-docker.log`), 'utf8') };
+    };
+    const { destination, result, log } = backup('with', true);
+    const entry = join(destination, 'lan-server.key');
+    assert.equal(readFileSync(entry, 'utf8'), `${key}\n`);
+    assert.equal(statSync(entry).mode & 0o777, 0o600, 'a secret like compose.env');
+    const sums = readFileSync(join(destination, 'SHA256SUMS'), 'utf8');
+    assert.match(sums, new RegExp(`^${createHash('sha256').update(`${key}\n`).digest('hex')}  lan-server\\.key$`, 'm'));
+    assert.equal(spawnSync('sha256sum', ['-c', '--quiet', 'SHA256SUMS'], { cwd: destination, encoding: 'utf8' }).status, 0);
+    // Only the entry itself holds the key: not the listing, the metadata, any other file, the output or a docker argument.
+    for (const name of readdirSync(destination)) {
+      if (name !== 'lan-server.key' && statSync(join(destination, name)).isFile()) assert.equal(readFileSync(join(destination, name), 'latin1').includes(key), false, name);
+    }
+    for (const text of [result.stdout, result.stderr, log]) assert.equal(text.includes(key), false);
+    // An installation from before the key: the backup has no such entry and is made as before.
+    const before = backup('without', false);
+    assert.equal(existsSync(join(before.destination, 'lan-server.key')), false);
+    assert.doesNotMatch(readFileSync(join(before.destination, 'SHA256SUMS'), 'utf8'), /lan-server\.key/);
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+});
