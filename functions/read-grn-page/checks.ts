@@ -45,6 +45,11 @@ function doubt(field: Field, isCut: boolean, lineStruck = false): Reason | false
   return field.doubt && !(lineStruck && isStruck(field)) && 'hardToRead';
 }
 
+// The box is cut off and nothing else is said about it: a doubt of the reader's, if there is one, is about that alone.
+const WRITTEN = /hard to read|illegible|overwritten/i;
+const isOnlyCut = (field: Field, isCut: boolean): boolean => doubt(field, isCut) === 'cutOff'
+  && (!field.doubt || (CUT.test(field.reason) && !STRUCK.test(field.reason) && !WRITTEN.test(field.reason)));
+
 // The boxes the reader named as cut off: a header key, a line's column for every line, or one line's box ("lines[2].rack").
 function cutBoxes(keys: string[]): (key: string, line?: number) => boolean {
   const cut = new Set(keys.map(key => key.trim().replace(/^(?:header|lines)\./, '').replace(/^lines\[\]\./, '')));
@@ -301,8 +306,9 @@ export function buildReading(answer: Page, lists: Lists, facts: Facts): Reading 
     customer: customerValue(answer, lists.customers),
     sender,
     supervisor: person(header.supervised_by, cut('supervised_by'), lists.supervisors),
-    // Something may stand there that could not be read: then the sender is not taken from the customer either.
-    hasThrough: !isBlank(header.through) || sender.marks.length > 0,
+    // Something may stand there that could not be read: then the sender is not taken from the customer either. A blank box that is only cut
+    // off is taken as blank; the mark on the sender says that the hidden part may hold a name (product spec, step 8).
+    hasThrough: !isBlank(header.through) || (sender.marks.length > 0 && !isOnlyCut(header.through, cut('through'))),
     headingItem,
     lines,
     pageTotal: total === null ? null : { total, sum, matches: total === sum },

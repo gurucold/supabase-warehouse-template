@@ -2513,7 +2513,7 @@ A missing or expired token answers 401, and an ended session or a deactivated ac
 reading = { grnNumber                         : Value & { onPage?: string },
             date, vehicle, remarks            : Value,           // date "YYYY-MM-DD"
             customer, sender, supervisor      : Named,
-            hasThrough  : boolean,                               // false: nothing is written on "Through", so sender is empty
+            hasThrough  : boolean,                               // false: nothing is written on "Through", so sender is empty (see below)
             headingItem : null | Named & { lines: number[] },    // an item written once for several lines, and those lines (from 0)
             lines       : [{ item: Named, quantity, weight, rack, floor, chamber, mark : Value, marks: Mark[] }],
             pageTotal   : null | { total, sum, matches } }       // the total written on the page, and the sum of the lines read
@@ -2529,6 +2529,9 @@ Mark  = { reason, readings?: [{ label: "From" | "Name", text }] }
   item without one), `wholeKg` (a weight with decimals, such as 52.5: not filled in, `read` has it), `rackParts` (check rack, floor and
   chamber: see below, or one of them is hard to read; once, on `rack`, in place of `hardToRead` on the three), `notExact`, `severalMatches`, `notInList`,
   `twoNames` ("From" and "Name" name different customers; `readings` has both).
+- With `hasThrough` false the sender is the customer. `sender` then has no mark, or the mark `cutOff` alone: nothing was read on "Through",
+  and the box is cut off at the edge of the photo, so the hidden part may hold a name. With any other doubt about a box in which nothing was
+  read (hard to read, struck out), also beside `cutOff`, `hasThrough` is true: something is written there, and the sender stays empty.
 - `grnNumber` is the printed prefix and the written number joined, in capitals and without spaces, as read. Where the facility's rule has an
   [extra letter on the paper](#document-numbering-migration-127-2026-10-27) (`paper_letter`, scheme `letters`), `value` is the app's own number for it. With a
   mark on it, whichever it is, `read` has what the page says, also when that is the same as `value`. Without a mark `read` is null and the optional key `onPage`
