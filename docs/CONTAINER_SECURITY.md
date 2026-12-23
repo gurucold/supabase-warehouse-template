@@ -345,7 +345,9 @@ the fallback; `bash scripts/lan.sh encryption off` turns it off and `encryption 
   signer are all there. Phones are told (`public/network-encryption.json`, read by the functions at each answer) only after the running signer
   has said itself that it encrypts under this key. If anything is missing the listener serves signed requests as before, with a warning, and
   phones are told nothing. What phones were told is not taken back because something does not answer, only when the signer says that it
-  does not encrypt: a phone that was told goes back to readable requests only on the server's own word over https. For the same reason a key that
+  does not encrypt: a phone that was told goes back to readable requests only on the server's own word over https or, in a local-only facility,
+  which has no https, when it is paired again. A phone whose own note of this is damaged counts every server as one that encrypts: the next
+  https answer puts it right, and in a local-only facility whose server does not encrypt it has to be paired again. For the same reason a key that
   `rotate-keys.sh` made new while no signer could say so replaces the old one in what phones are told at once: saying nothing meanwhile would end the
   encryption for them, and the old key opens nothing here any more.
 - *A lost or changed key.* Phones keep the public key. With another private key (a restore without `lan-server.key` onto a new host, a deleted file,
@@ -425,7 +427,11 @@ default, a facility carries this exposure without having asked for it, until its
 `bash scripts/lan.sh off` ends it, and setup and upgrades then leave it off.
 
 *What anybody on the Wi-Fi still sees of an encrypted phone:* the addresses, `/lan/2` or `/lan/2/code`, the sizes and times of its messages and
-the id of its session, which is the same for the session's life, so its messages can be linked.
+the id of its session, which is the same for the session's life, so its messages can be linked. While a phone is being paired with a local-only
+facility it holds no key yet, so it asks for the server's public configuration (`get-public-config`) once in clear, before the pairing code is
+spent. The answer names the facility and, where they are set, the name, email and phone of the grievance contact it publishes in its terms, but no
+other person, and the server gives it to anybody who asks. No secret leaves the phone in it, and what it says about the encryption is not believed:
+the encrypted pairing answer says that.
 
 *Closed by signing (WH-133):*
 

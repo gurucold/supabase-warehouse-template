@@ -666,10 +666,13 @@ unchanged. It replaces rule 2 of the hand-off below (the `instanceId` probe) wit
 ### Encryption on the LAN path (WH-701, migration 323)
 
 The signer also takes a request, and gives its answer, as one encrypted message ("version 2"). It is on by default and said by the server
-(item 7); an app must not use these addresses with a server that does not say so. Where it is off, or on an older server, `POST /lan/2`,
-`POST /lan/2/code` and `GET /lan/2/proof` get the 403 `lan_not_signed` of any address the signer does not know. The signed requests above
-stay as they are for every session that sends no encrypted one (item 5). The code is `docker/lan-signer/envelope.ts`, `server-key.ts` and
-`signer.ts`:
+(item 7). An app that holds a session's key may ask any server for the key proof, `GET /lan/2/proof` (item 3): a phone that was paired
+before its server encrypted learns it that way. It sends nothing to `POST /lan/2` or `POST /lan/2/code` before the server has said that
+it encrypts: over https, in a pairing answer or by a passed proof; for `/lan/2/code` the QR code of item 8 counts too. Where the
+encryption is off, and on an older server that signs (migration 163), all three addresses get the unsigned 403 `lan_not_signed` of any
+address the signer does not know; a server from before the signing answers the gateway's 404. Neither is proof of anything: it does not
+make a phone that knows the server as encrypting go back (item 7). The signed requests above stay as they are for every session that sends
+no encrypted one (item 5). The code is `docker/lan-signer/envelope.ts`, `server-key.ts` and `signer.ts`:
 
 1. **Request and answer.** `POST <lan>/lan/2`, the body an envelope. A sealed answer is HTTP 200, `application/octet-stream`; the real
    status and headers are inside.
@@ -725,7 +728,8 @@ stay as they are for every session that sends no encrypted one (item 5). The cod
      `lan_encryption: true`, `instance_id` and `lan_server_key`.
 
    An app that was told so sends this server no signed (readable) request and no readable sign-in code any more. It goes back only after an
-   https answer without `lanEncryption`; nothing it receives on the LAN path changes that. `rotate-keys.sh` makes a new `P`.
+   https answer without `lanEncryption` or, in a local-only facility, which has no https, after the encrypted answer of a new pairing without
+   `lan_encryption`; nothing it receives in clear on the LAN path changes that. `rotate-keys.sh` makes a new `P`.
 8. **The QR code of a sign-in code.** `scripts/break-glass-admin.sh` shows it while the encryption is on. JSON, exactly these fields:
    `{"v":1,"kind":"signin","addr":"http://<lan address>:<port>","instance_id":"<uuid>","code":"<six digits>","phone":"<ten digits>","key":"<P>"}`.
    A phone refuses an answer whose `data.facility.instance_id` is not the `instance_id` of the QR code.

@@ -7,9 +7,11 @@
 # docs/OPERATOR_INSTALL.md, "LAN fallback", first. The listener passes every request through its signer, the lan-signer service, which this
 # script starts, recreates and removes with gateway-lan. What an app that supports it sends and gets there is encrypted (WH-701); an older
 # app's requests and answers are signed with the session's warehouse network key, so nothing can be changed on the way, but everything can be
-# read, tokens included. Every start of the listener turns the encryption on when the server key, the database's migration and the signer
-# are there, tells phones only after the signer has said that it encrypts, and leaves everything signed as before, with a warning, when
-# anything is missing (scripts/lan-encryption.mjs).
+# read, tokens included. Of an encrypted phone the Wi-Fi still sees the addresses under /lan/2, sizes, times and the id of its session, and, while
+# it is being paired with a local-only facility, the server's public configuration (docs/CONTAINER_SECURITY.md, "The exposure the owner accepted").
+# Every start of the listener turns the encryption on when the server key, the database's migration and the signer are there, tells phones only
+# after the signer has said that it encrypts, and leaves everything signed as before, with a warning, when anything is missing
+# (scripts/lan-encryption.mjs).
 #
 #   bash scripts/lan.sh on [<address>|auto] [--cidr <range>] [--port <n>]
 #                                   Turns the fallback on. <address> is the host's own private address (10.x.x.x, 172.16-31.x.x,
@@ -32,7 +34,8 @@
 #                                   turn it on by default.
 #   bash scripts/lan.sh encryption off|on
 #                                   Turns the encryption off, or on again. The choice is recorded (LAN_ENCRYPTION_OFF=true in compose.env), so
-#                                   setup and upgrade keep it off. It prints what phones do then; a local-only facility pairs them again.
+#                                   setup and upgrade keep it off. It prints what phones do then; a local-only facility pairs them again,
+#                                   and, while its server does not encrypt, a phone whose own note of the encryption was damaged.
 #   bash scripts/lan.sh start       For start.sh, setup.sh and restore.sh, which start everything else without gateway-lan (the
 #                                   fallback must never stop them): starts the service when compose.env turns the fallback on and the
 #                                   host has the address. It always exits 0; a fault is a warning. For setup.sh it also makes the signer

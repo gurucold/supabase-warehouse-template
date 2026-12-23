@@ -1389,8 +1389,10 @@ when `NTPSynchronized` is `no`. Signing is not affected (the server's time is us
 
 **What it exposes, plainly.** What a phone sends and gets is encrypted when its app supports it ([Encryption](#encryption-of-the-warehouse-network)). With an older app everyone on the Wi-Fi can **read** the traffic (plain http);
 nobody can **change** a request or an answer, because each is signed with the key of a signed-in session. A phone learns that this server encrypts when it is paired, so **pair a phone that was paired before this release again** once its app is
-updated; and after going back to an older release, or after `bash scripts/lan.sh encryption off`, **pair every phone again**, because there is no internet address that could tell it. A stranger who
-joins the Wi-Fi cannot sign in without a code. Use WPA2 or WPA3, and, if you can, a separate network for the server and the staff phones. The pairing exchange and the download page are the only unsigned calls.
+updated; and after going back to an older release, or after `bash scripts/lan.sh encryption off`, **pair every phone again**, because there is no internet address that could tell it. While this server
+does not encrypt, a single phone may need the same: one whose own note of the encryption was damaged takes the server for one that encrypts and cannot work with it until it is paired again. A stranger who
+joins the Wi-Fi cannot sign in without a code. Use WPA2 or WPA3, and, if you can, a separate network for the server and the staff phones. While a phone is being paired it asks for the server's public
+configuration in clear, once: everyone on the Wi-Fi can read in it the facility's name and the grievance contact you publish in the terms, but nothing about the person who is being paired. The pairing exchange (which has its own encryption) and the download page are not signed either.
 
 ## LAN fallback (plain http on the warehouse network)
 
@@ -1574,7 +1576,9 @@ bash scripts/lan.sh encryption on     # and on again
 - **What phones do when you turn it off**, or go back to a release without it. A phone that has used it sends nothing readable over the Wi-Fi until it
   has reached this server over the internet once and learned that it no longer encrypts; until then it does not use the warehouse network
   address, so do it while the internet works. After that it uses the address signed and readable, like an older app. In a
-  [local-only facility](#local-only-facility-no-domain-no-internet) there is no internet address to learn it from: **pair every phone again**. `off` is
+  [local-only facility](#local-only-facility-no-domain-no-internet) there is no internet address to learn it from: **pair every phone again**. While
+  the server of such a facility does not encrypt, also pair a phone again whose own note of the encryption was damaged: it takes the server for one
+  that encrypts and cannot work with it. Elsewhere such a phone is put right when it next reaches the server over the internet. `off` is
   remembered (`LAN_ENCRYPTION_OFF=true` in `config/compose.env`) through upgrades, restarts and `lan.sh off` and `on`.
 - **Upgrade the server first, then the app.** An app that supports it works with an older server too, but unencrypted.
 - **The server key.** The server has a key of its own, `config/lan-encryption/private.key`, by which a phone without a session knows it when somebody
@@ -1585,9 +1589,10 @@ bash scripts/lan.sh encryption on     # and on again
 - **Install `qrencode`** (`sudo apt install qrencode`) while the internet works. `scripts/break-glass-admin.sh` then shows its code as a QR code
   too, which works on any phone in an outage; without it only a phone that has used this facility over the internet since the server's last upgrade can type the
   code. `doctor` and setup warn while it is missing.
-- **What is not hidden:** that a phone talks to the server, when and how much. And somebody on the Wi-Fi can still disturb: whoever has read the id
-  of a phone's session, which every message shows, can keep the server busy with large messages, and every phone is then told that it is
-  busy while that lasts. Nothing is read or changed by it. Keep the Wi-Fi password to the people who work there.
+- **What is not hidden:** that a phone talks to the server, when and how much. While a phone is being paired with a local-only facility, also the
+  server's public configuration: the facility's name and the grievance contact it publishes, no other person. And somebody on the Wi-Fi can still
+  disturb: whoever has read the id of a phone's session, which every message shows, can keep the server busy with large messages, and every phone
+  is then told that it is busy while that lasts. Nothing is read or changed by it. Keep the Wi-Fi password to the people who work there.
 
 `node scripts/doctor.mjs --lan` runs only the LAN checks: the address is on this host, the container is published on that address and
 nothing else, `http://<address>:<port>/functions/v1/get-public-config` answers from this host with this installation's `instanceId` and
