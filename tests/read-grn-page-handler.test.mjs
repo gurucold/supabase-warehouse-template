@@ -379,3 +379,68 @@ test('set-capability toggles registerPhoto on and off cleanly', () => {
     rmSync(stateDir, { recursive: true, force: true });
   }
 });
+
+// ----- WH-809: the extra letter on the paper, the function's side (spec register-number-letter.md, criteria 1, 5, 7, 12; upgrade order) ---
+// register_photo_check of a database with migration "register_number_letter" adds `fill` where the paper prints an extra letter; one before it,
+// or one without a letter, answers as before. The function sends what was read and fills in what comes back.
+async function readWith(checkData, header = { grn_prefix: 'AA', grn_number: '283' }) {
+  const order = [];
+  const sent = [];
+  const asked = [];
+  const res = await handle(makeReq(), makeDeps({
+    order,
+    askFn: async (...args) => { asked.push(args); return makePageJson({ header }); },
+    rpcHandlers: {
+      register_photo_check: args => {
+        sent.push(args);
+        if (!('p_gr_no' in args)) return jsonResp({ success: true, data: { limit: 60, used: 0, reached: false, number_used: null } });
+        return jsonResp({ success: true, data: { limit: 60, used: 0, reached: false, ...checkData(args.p_gr_no) } });
+      },
+    },
+  }));
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  return { number: body.reading.grnNumber, order, sent, asked };
+}
+
+test('WH-809: a database before the rule (no fill): the number is filled in as read and number_used is about it', async () => {
+  const before = await readWith(() => ({ number_used: false }));
+  assert.deepEqual(before.number, { value: 'AA283', read: null, marks: [] });
+  const used = await readWith(no => ({ number_used: no === 'AA283' }));
+  assert.deepEqual(used.number, { value: 'AA283', read: null, marks: [{ reason: 'numberUsed' }] });
+  assert.deepEqual(before.sent.map(a => a.p_gr_no ?? null), [null, 'AA283'], 'the number is sent as read');
+});
+
+test('WH-809: a database with the rule: the number of fill is filled in, onPage without a mark, read with one', async () => {
+  const plain = await readWith(() => ({ number_used: false, fill: { number: 'A0283', mark: false, number_used: false } }));
+  assert.deepEqual(plain.number, { value: 'A0283', read: null, marks: [], onPage: 'AA283' });
+  const marked = await readWith(() => ({ number_used: false, fill: { number: 'B0283', mark: true, number_used: false } }), { grn_prefix: 'AB', grn_number: '283' });
+  assert.deepEqual(marked.number, { value: 'B0283', read: 'AB283', marks: [{ reason: 'hardToRead' }] });
+  const hyphen = await readWith(() => ({ number_used: false, fill: { number: 'A0283', mark: false, number_used: false } }), { grn_prefix: 'AA-', grn_number: '283' });
+  assert.deepEqual(hyphen.sent.at(-1), { p_gr_no: 'AA-283' }, 'the hyphen goes to the database as read');
+  assert.deepEqual(hyphen.number, { value: 'A0283', read: null, marks: [], onPage: 'AA-283' });
+});
+
+test('WH-809: "already used" is about the number filled in, not about what was read', async () => {
+  const filledUsed = await readWith(() => ({ number_used: false, fill: { number: 'A0283', mark: false, number_used: true } }));
+  assert.deepEqual(filledUsed.number, { value: 'A0283', read: 'AA283', marks: [{ reason: 'numberUsed' }] });
+  const readUsed = await readWith(() => ({ number_used: true, fill: { number: 'A0283', mark: false, number_used: false } }));
+  assert.deepEqual(readUsed.number, { value: 'A0283', read: null, marks: [], onPage: 'AA283' });
+});
+
+test('WH-809: a fill that is not one (no text number) is passed over: the number as read', async () => {
+  for (const fill of [null, 'A0283', { number: 283, mark: false }, { mark: true }, []]) {
+    const odd = await readWith(() => ({ number_used: true, fill }));
+    assert.deepEqual(odd.number, { value: 'AA283', read: null, marks: [{ reason: 'numberUsed' }] }, JSON.stringify(fill));
+  }
+});
+
+test('WH-809: the letter never reaches the reader: the question is asked before the number is checked, with the photo and the key only', async () => {
+  const run = await readWith(() => ({ number_used: false, fill: { number: 'A0283', mark: false, number_used: false } }));
+  assert.equal(run.asked.length, 1);
+  assert.equal(run.asked[0].length, 3);
+  assert.ok(run.asked[0][0] instanceof Uint8Array);
+  assert.equal(run.asked[0][1], FAKE_KEY);
+  assert.ok(run.asked[0][2] instanceof AbortSignal);
+  assert.ok(run.order.indexOf('ask') < run.order.lastIndexOf('rpc:register_photo_check'), run.order.join(','));
+});

@@ -1079,3 +1079,66 @@ test('WH-710 #8: exact match sets read to null and API_CONTRACT wording matches 
   assert.equal(exactCarried.lines[2].item.read, null);
   assert.deepEqual(exactCarried.lines[2].item.marks, [{ reason: 'notExact' }]);
 });
+
+// ----- WH-809: the extra letter on the paper (spec register-number-letter.md, criteria 1, 2, 8, 9, 11, 12; server side) ---------------
+const FACTS = { today: '2026-12-22', numberUsed: false };
+const numberOf = (header, facts, page = {}) => buildReading(makePage({ header, page }), SAMPLE_LISTS, { ...FACTS, ...facts }).grnNumber;
+
+test('WH-809: with no fill (no letter, another scheme, a database before the rule) the number is exactly as before', () => {
+  for (const fill of [undefined, null]) {
+    const facts = fill === undefined ? {} : { fill };
+    assert.deepEqual(numberOf({ grn_prefix: 'AA', grn_number: '283' }, facts), { value: 'AA283', read: null, marks: [] });
+    assert.deepEqual(numberOf({ grn_prefix: 'AA', grn_number: '283' }, { ...facts, numberUsed: true }), { value: 'AA283', read: null, marks: [{ reason: 'numberUsed' }] });
+    assert.deepEqual(numberOf({ grn_prefix: 'AA', grn_number: field('283', true, 'faint ink') }, facts), { value: 'AA283', read: null, marks: [{ reason: 'hardToRead' }] });
+    assert.deepEqual(numberOf({ grn_prefix: 'AA', grn_number: '283' }, { ...facts, numberUsed: true }, { cut_off_fields: ['grn_number'] }),
+      { value: 'AA283', read: null, marks: [{ reason: 'numberUsed' }, { reason: 'cutOff' }] });
+    assert.deepEqual(numberOf({ grn_prefix: 'A A', grn_number: '૨૮૩' }, facts), { value: 'AA283', read: null, marks: [] });
+    assert.deepEqual(numberOf({}, facts), { value: null, read: null, marks: [] });
+    assert.deepEqual(numberOf({ grn_number: '28 3 ?' }, facts), { value: null, read: '28 3 ?', marks: [{ reason: 'hardToRead' }] });
+    assert.equal('onPage' in numberOf({ grn_prefix: 'AA', grn_number: '283' }, facts), false);
+  }
+});
+
+test('WH-809: a changed number without a mark carries what the page says as onPage, never as read', () => {
+  const number = numberOf({ grn_prefix: 'AA', grn_number: '283' }, { fill: { number: 'A0283', mark: false } });
+  assert.deepEqual(number, { value: 'A0283', read: null, marks: [], onPage: 'AA283' });
+});
+
+test('WH-809: with any mark the filled number carries what the page says as read and no onPage', () => {
+  const cases = [
+    // The rule's own mark (a letter that is not the current one, 0, above the numbers per letter, the extra letter missing, anything else).
+    [{ grn_prefix: 'AB', grn_number: '283' }, { fill: { number: 'B0283', mark: true } }, {}, { value: 'B0283', read: 'AB283', marks: [{ reason: 'hardToRead' }] }],
+    [{ grn_prefix: 'A', grn_number: '283' }, { fill: { number: 'A0283', mark: true } }, {}, { value: 'A0283', read: 'A283', marks: [{ reason: 'hardToRead' }] }],
+    // As read, marked: read is the same as value.
+    [{ grn_number: '283' }, { fill: { number: '283', mark: true } }, {}, { value: '283', read: '283', marks: [{ reason: 'hardToRead' }] }],
+    // "This GRN number is already used", about the number filled in.
+    [{ grn_prefix: 'AA', grn_number: '283' }, { numberUsed: true, fill: { number: 'A0283', mark: false } }, {}, { value: 'A0283', read: 'AA283', marks: [{ reason: 'numberUsed' }] }],
+    // The reader's own doubt, and a cut-off box: the number is changed the same way and keeps that mark.
+    [{ grn_prefix: 'AA', grn_number: field('283', true, 'faint ink') }, { fill: { number: 'A0283', mark: false } }, {}, { value: 'A0283', read: 'AA283', marks: [{ reason: 'hardToRead' }] }],
+    [{ grn_prefix: 'AA', grn_number: '283' }, { fill: { number: 'A0283', mark: false } }, { cut_off_fields: ['grn_number'] }, { value: 'A0283', read: 'AA283', marks: [{ reason: 'cutOff' }] }],
+    // Two reasons for hardToRead give one mark; every mark at once keeps its order.
+    [{ grn_prefix: 'AB', grn_number: field('283', true, 'smudged') }, { numberUsed: true, fill: { number: 'B0283', mark: true } }, { cut_off_fields: ['grn_number'] },
+      { value: 'B0283', read: 'AB283', marks: [{ reason: 'numberUsed' }, { reason: 'cutOff' }, { reason: 'hardToRead' }] }],
+  ];
+  for (const [header, facts, page, expected] of cases) {
+    const number = numberOf(header, facts, page);
+    assert.deepEqual(number, expected, JSON.stringify(header));
+    assert.equal('onPage' in number, false, JSON.stringify(header));
+  }
+});
+
+test('WH-809: a number that could not be read stays as today whatever fill says', () => {
+  assert.deepEqual(numberOf({ grn_number: '28 3 ?' }, { fill: { number: 'A0283', mark: false } }), { value: null, read: '28 3 ?', marks: [{ reason: 'hardToRead' }] });
+  assert.deepEqual(numberOf({}, { fill: { number: 'A0283', mark: false } }), { value: null, read: null, marks: [] });
+});
+
+test('WH-809: no new reason: every mark of a filled number is one an app of today knows', () => {
+  const known = new Set(['numberUsed', 'hardToRead', 'cutOff', 'fromNotes']);
+  for (const fill of [{ number: 'A0283', mark: false }, { number: 'B0283', mark: true }]) {
+    for (const numberUsed of [false, true]) {
+      const number = numberOf({ grn_prefix: 'AA', grn_number: field('283', true, 'from notes beside it') }, { numberUsed, fill });
+      for (const mark of number.marks) assert.ok(known.has(mark.reason), mark.reason);
+      assert.deepEqual(Object.keys(number).sort(), ['marks', 'read', 'value']);
+    }
+  }
+});
