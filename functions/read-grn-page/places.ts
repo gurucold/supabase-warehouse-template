@@ -6,7 +6,8 @@ import { plainDigits } from './names.ts';
 
 /** The labels of the two lists, as the facility spells them. */
 export type PlaceLabels = { floor: string[]; chamber: string[] };
-/** `unsure`: a label was read with one wrong letter, or it has a number that is not in the lists. */
+/** `unsure`: a person should look. A label was read with one wrong letter, has a number that is not in the lists, is as near to one label as to
+ * another, or was cut out of a word; or only a number is left in the floor's or the chamber's own part. */
 export type Place = { rack: string; floor: string; chamber: string; unsure: boolean };
 /** The three parts as they were read; null when two floors or two chambers stand on the line. */
 export type DividePlace = (rack: string, floor: string, chamber: string) => Place | null;
@@ -66,13 +67,31 @@ function rulesOf(kind: Kind, label: string): Rules {
   };
 }
 
+// Whether a label found at `at` is torn out of a word: two or more letters touch its own ("SHELF 3", "BASEMENT") and no number stands before
+// it in the same piece. With a number there, or with one letter, it was written together with the rack ("24CF1", "BASEC").
+const NOT_IN_WORD = /[^\p{L}\p{M}]/u;
+function isOutOfWord(line: string, label: string, at: number): boolean {
+  const before = line.slice(0, at).split(/[ /]/).pop() ?? '';
+  if (/\d/.test(before)) return false;
+  const start = /^\p{L}/u.test(label) ? before.split(NOT_IN_WORD).pop() ?? '' : '';
+  const end = /[\p{L}\p{M}]$/u.test(label) ? line.slice(at + label.length).split(NOT_IN_WORD)[0] : '';
+  return (`${start}${end}`.match(/\p{L}/gu) ?? []).length > 1;
+}
+
+// Whether only a number is left in the floor's or the chamber's own part ("31C/|/4"): more likely a floor or a chamber without its letter than
+// a piece of the rack. A number that stood there with a label is the rack when nothing else is left on the line ("/24|/|").
+function hasLoneNumber(line: string): boolean {
+  const parts = line.split('/'), left = parts.map(part => part.replace(/[- |]/g, ''));
+  return left.some((text, index) => index > 0 && /^\d+$/.test(text) && !(parts[index].includes('|') && left.join('') === text));
+}
+
 /** How the lines of a page are divided at a facility with these lists. */
 export function placeDivider(labels: PlaceLabels): DividePlace {
   // The longest label first: "ROOM 2" is not the floor "ROOM" and a 2.
   const all = (['floor', 'chamber'] as const).flatMap(kind => labels[kind].map(label => ({ kind, label })))
     .filter(({ label }) => unitsOf(label).length > 0).sort((a, b) => plain(b.label).length - plain(a.label).length)
     .map(({ kind, label }) => rulesOf(kind, label));
-  // What is as near to another label is neither of them.
+  // What is as near to another label is neither of them: it stays where it is.
   for (const { wrongLetter, near } of all) {
     if (wrongLetter) wrongLetter.rivals = all.flatMap(other => (other.near && other.near !== near ? [other.near] : []));
   }
@@ -95,12 +114,14 @@ export function placeDivider(labels: PlaceLabels): DividePlace {
       const { rule, found } = step;
       if (place[rule.kind] !== '') return null;
       place[rule.kind] = rule.value(found);
-      place.unsure ||= rule.unsure;
+      place.unsure ||= rule.unsure || isOutOfWord(line, found[0], found.index);
       line = `${line.slice(0, found.index)}|${line.slice(found.index + found[0].length)}`;
     }
-    // A hyphen between the rack and a label joins the two: it stays only where more of the rack follows.
+    // A pattern that still fits is that of a wrong letter, as near to one label as to another. A facility without labels has no marks.
+    place.unsure ||= rules.some(rule => rule.pattern.test(line)) || (rules.length > 0 && hasLoneNumber(line));
+    // A hyphen that joins the rack to a label, or to nothing, goes: it stays only where more of the rack follows.
     place.rack = line.replace(/[- |]*\|[- |]*/g, joint => (joint.includes('-') ? '|' : '')).replace(/[ /]/g, '')
-      .replace(/^\|+|\|+$/g, '').replace(/\|+/g, '-');
+      .replace(/^\|+|[-|]+$/g, '').replace(/\|+/g, '-');
     return place;
   };
 }

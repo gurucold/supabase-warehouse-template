@@ -2548,7 +2548,8 @@ Mark  = { reason, readings?: [{ label: "From" | "Name", text }] }
   | anything else: 283, BA283, AAB283 | as read | `hardToRead` |
 - `rack`, `floor` and `chamber` are divided by the facility's own floors and chambers (`get_rack_presets`), whichever of the three parts of
   the paper's box they stand in, also when they are written together with the rack (`24CF1`). What is left is `rack`: joined, in capitals,
-  not checked against any shape. A facility that has emptied both lists gets everything in `rack`. For floors BASE and F1 to F4 and chambers
+  without a hyphen at its end, not checked against any shape. A facility that has emptied both lists gets everything in `rack`, without a
+  mark. For floors BASE and F1 to F4 and chambers
   C4, C7, C2 and Anti-Ch:
 
   | On the page | Filled in | Mark |
@@ -2556,6 +2557,10 @@ Mark  = { reason, readings?: [{ label: "From" | "Name", text }] }
   | a label, whatever its capitals, spaces and hyphens: `anti ch` | as the list has it: Anti-Ch | none |
   | a label with another number: `F5`, `C9` | F5, C9 | `rackParts`, with `read` |
   | a label with one wrong letter, when no other label is as near: `BASC` | BASE | `rackParts`, with `read` |
+  | as near to two labels: `BASC` where the floors are BASE and BASS | neither; it stays in `rack` | `rackParts`, with `read` |
+  | a label cut out of a word: two or more letters touch it, and no number stands before them in the same piece: `SHELF 3` | rack SHEL, floor F3 | `rackParts`, with `read` |
+  | only a number left in the floor's or the chamber's own part: `31C`, `Base`, `4` | rack 31C4, floor BASE | `rackParts`, with `read` |
+  | letters left there: `24`, `F1`, `A` | rack 24A, floor F1 | none |
   | two floors, or two chambers | nothing in the three | `rackParts`, with `read` |
 
   A label of one character, or of digits only, counts as a piece of its own only, never at the end of a longer one (`24A`) or alone in the
