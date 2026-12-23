@@ -1,0 +1,1010 @@
+{
+ "about": "WH-701, version 2 of the messages on the warehouse network: fixed vectors for the app and the tests. Every key, id and value is invented. Made from the format document by a script of its own (Python, OpenSSL) that uses no code of the signer.",
+ "format": "product/tech/WH-701-format.md, sections 4 to 7",
+ "conventions": {
+  "hex": "every key, id part, header, body and envelope is lower-case hex; key ids and the instance id are UUIDs in text",
+  "long": "an envelope over 4096 bytes is given by its length, its SHA-256, its first 64 and last 32 bytes; a long body by a rule",
+  "messageKey": "request: HKDF-SHA256(ikm = key, salt = rid, info = \"WH-LAN-2 req\", 32 bytes); answer: salt = rid | sid, info = \"WH-LAN-2 ans\"",
+  "meta": "the exact text that was sealed. A receiver takes the keys in any order; the ten (answer: eight) header names are all there, empty when the header is not sent",
+  "server": "broken requests: the server knows key for keyId and no other key, its clock stands at time, and it started before time - 300 (so time-too-old is refused for the window)"
+ },
+ "key": "9501fabf2aecc3acdf964118e8ba4ec148d34c0e6ab98cb812c92769ff8b3d25",
+ "keyId": "7a1c2e90-5b3d-4f68-9a07-c1d2e3f40516",
+ "time": 1800000000,
+ "chunkBytes": 1048576,
+ "requests": [
+  {
+   "name": "one-chunk",
+   "key": "9501fabf2aecc3acdf964118e8ba4ec148d34c0e6ab98cb812c92769ff8b3d25",
+   "keyId": "7a1c2e90-5b3d-4f68-9a07-c1d2e3f40516",
+   "time": 1800000000,
+   "rid": "2086be2ff030ccf16d1b5328301a9a81",
+   "method": "POST",
+   "target": "/rest/v1/rpc/example_save?select=id&note=eq.1",
+   "headers": {
+    "accept": "application/json",
+    "accept-profile": "",
+    "apikey": "example-anon-key",
+    "authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJleGFtcGxlIiwic2Vzc2lvbl9pZCI6IjdhMWMyZTkwLTViM2QtNGY2OC05YTA3LWMxZDJlM2Y0MDUxNiJ9.ZXhhbXBsZQ",
+    "cache-control": "",
+    "content-profile": "",
+    "content-type": "application/json",
+    "prefer": "return=representation",
+    "range": "",
+    "x-upsert": ""
+   },
+   "meta": "{\"m\":\"POST\",\"t\":\"/rest/v1/rpc/example_save?select=id&note=eq.1\",\"h\":{\"accept\":\"application/json\",\"accept-profile\":\"\",\"apikey\":\"example-anon-key\",\"authorization\":\"Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJleGFtcGxlIiwic2Vzc2lvbl9pZCI6IjdhMWMyZTkwLTViM2QtNGY2OC05YTA3LWMxZDJlM2Y0MDUxNiJ9.ZXhhbXBsZQ\",\"cache-control\":\"\",\"content-profile\":\"\",\"content-type\":\"application/json\",\"prefer\":\"return=representation\",\"range\":\"\",\"x-upsert\":\"\"}}",
+   "bodyLength": 36,
+   "bodySha256": "a2e77a0793352525ca9df56a7dfe5dc787bc82f485b7fccd066a04aa6463caae",
+   "body": "7b22705f6e6f7465223a223320626167732c20e0aaace0aa9fe0aabee0aa95e0aabe227d",
+   "messageKey": "aaef80b989c2d080be127b1c0eeb842e69fa5b772c1b12dd4376f86b941e5f47",
+   "header": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2002086be2ff030ccf16d1b5328301a9a81",
+   "plaintextLength": 484,
+   "chunks": 1,
+   "envelopeLength": 545,
+   "envelopeSha256": "68369d639a44e0abd93afde71548956ce5ff0bf46f983d528c236972978b0f44",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2002086be2ff030ccf16d1b5328301a9a81055fae889c70fb9518aa301eb2238e0c736e7d8ac0c42e1e22bb41ec0fcb93520d1865634c91b5028317a7bc9f1624fdd2afed52d60a1badcfb1b4d9db9e9297362ec3c69917aa9c725683e3bfcd7971783b04707122722303f3d115cbb9cf0beb315a7d7d064cc84cc2ab335d1362cd1163df37b2835eb14584914aea0b8cf1481fa519d95ad95c668856956e11471d9439daac6c4f8cb629d6dfa34fdbeb30465e227b9c9df81821865c5acd8bb5b64093979d1b58b649cbb6d5252f0762d0ee796a8460439bc813ff3740750f0681a95e65b1fef4b907fb6b1196048e6b7eed14be4dc5981947bc58e377f0aaf98143288fe56e5419f021a50dbbffcfdfd8d49c7636ae5f4d92666608b638a898ab5f120ea210435905e4444eccfed12f5c249d8a3b460f138c71e4de3bf15aeded48014deaf4956cd8528099de979bc99b279daec8282f14caeb234c24847d449d4ecf796cf6d3b107833372f5289a70794333eb35868aba76e9dc6cf38e58273ce27355d8ac8b4599be0d6007526ded8b82b5ff51b8c2ecb460adfde47a33fc7cd85f2f925c4099361935da2330f0b4f4544e86f194eca43ae895eaf5d7ce430a874412a6c54869793a4c178eb39032d50966f4ae00b210fc2ef65f4d7f17a5db6b9aa5eaee74f76d4842e2224cc52c10c06472dc2a763af54328f7b015801513a41f25b3"
+  },
+  {
+   "name": "empty-body",
+   "key": "9501fabf2aecc3acdf964118e8ba4ec148d34c0e6ab98cb812c92769ff8b3d25",
+   "keyId": "7a1c2e90-5b3d-4f68-9a07-c1d2e3f40516",
+   "time": 1800000000,
+   "rid": "2afe91a865e36a5ac279f0bc50b4dcbc",
+   "method": "GET",
+   "target": "/rest/v1/items?select=id&limit=50",
+   "headers": {
+    "accept": "application/json",
+    "accept-profile": "",
+    "apikey": "example-anon-key",
+    "authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJleGFtcGxlIiwic2Vzc2lvbl9pZCI6IjdhMWMyZTkwLTViM2QtNGY2OC05YTA3LWMxZDJlM2Y0MDUxNiJ9.ZXhhbXBsZQ",
+    "cache-control": "",
+    "content-profile": "",
+    "content-type": "",
+    "prefer": "",
+    "range": "",
+    "x-upsert": ""
+   },
+   "meta": "{\"m\":\"GET\",\"t\":\"/rest/v1/items?select=id&limit=50\",\"h\":{\"accept\":\"application/json\",\"accept-profile\":\"\",\"apikey\":\"example-anon-key\",\"authorization\":\"Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJleGFtcGxlIiwic2Vzc2lvbl9pZCI6IjdhMWMyZTkwLTViM2QtNGY2OC05YTA3LWMxZDJlM2Y0MDUxNiJ9.ZXhhbXBsZQ\",\"cache-control\":\"\",\"content-profile\":\"\",\"content-type\":\"\",\"prefer\":\"\",\"range\":\"\",\"x-upsert\":\"\"}}",
+   "bodyLength": 0,
+   "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "body": "",
+   "messageKey": "ff6dd7eeb795a0f0472045cbb80b3a7616e185a7115c32edbd7a1c39be353309",
+   "header": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2002afe91a865e36a5ac279f0bc50b4dcbc",
+   "plaintextLength": 398,
+   "chunks": 1,
+   "envelopeLength": 459,
+   "envelopeSha256": "665ae17b1db2cea74994b262a4fb81e3407c97127ed2a2bb80715b0a3d32c9d1",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2002afe91a865e36a5ac279f0bc50b4dcbca357cc80a7a0789b1bb7af885496f9f8afd7693ea71e3dfcc3a07ad07300b9cf2e9a07751318069e5ab269a67d324c31576da8f21fa7e5de395b4a46a65117542d7149dce18378038911fa9dc63d82bc8040286c267de5f1c1139bccaf4f4ae114bcbe9244e19d2c2e7649f51d64505baedfa72c86549fb0f88cd62943c889ca54f08d5ab0e9e527b284f837601c8696bc38bb976feaa477c1c836e8a5f84f10bf7bf73a692467da13caf93e5bca6ae3f97502acdfa7e28f1682c5924e4a9aeeb7cff35271e2c8e866eec7930ab18524fd41b843878eb3c394421422c4c266ca5a2716da7e612678af40e103992ee6fc99827bf328eb4334f8287f25bc849eec85ae03324abf9af6daef65616178fa241c476178857b36d8d7380af0fca5af59784e351087a891a9f2a500bbd031dc7008ca7e67bbdb9a090b878cabb01431db99554b57678ebb0a2456f5bd7bfa903bccbff830b6ddbe022ca6d1df25e54a6170d0983d959d4095d1ad4efaae83e95f3ebe0d347561b6b5357f72392a0d33ff248e2e6178aa6d674a76b520d1780a2ff5f134a570b9394872f551e3a058"
+  },
+  {
+   "name": "exactly-one-full-chunk",
+   "key": "9501fabf2aecc3acdf964118e8ba4ec148d34c0e6ab98cb812c92769ff8b3d25",
+   "keyId": "7a1c2e90-5b3d-4f68-9a07-c1d2e3f40516",
+   "time": 1800000000,
+   "rid": "a92c77a298fc104a92f39c1a2207b13c",
+   "method": "POST",
+   "target": "/storage/v1/object/grn-images/example/photo.jpg",
+   "headers": {
+    "accept": "",
+    "accept-profile": "",
+    "apikey": "example-anon-key",
+    "authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJleGFtcGxlIiwic2Vzc2lvbl9pZCI6IjdhMWMyZTkwLTViM2QtNGY2OC05YTA3LWMxZDJlM2Y0MDUxNiJ9.ZXhhbXBsZQ",
+    "cache-control": "",
+    "content-profile": "",
+    "content-type": "image/jpeg",
+    "prefer": "",
+    "range": "",
+    "x-upsert": "false"
+   },
+   "meta": "{\"m\":\"POST\",\"t\":\"/storage/v1/object/grn-images/example/photo.jpg\",\"h\":{\"accept\":\"\",\"accept-profile\":\"\",\"apikey\":\"example-anon-key\",\"authorization\":\"Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJleGFtcGxlIiwic2Vzc2lvbl9pZCI6IjdhMWMyZTkwLTViM2QtNGY2OC05YTA3LWMxZDJlM2Y0MDUxNiJ9.ZXhhbXBsZQ\",\"cache-control\":\"\",\"content-profile\":\"\",\"content-type\":\"image/jpeg\",\"prefer\":\"\",\"range\":\"\",\"x-upsert\":\"false\"}}",
+   "bodyLength": 1048164,
+   "bodySha256": "15bd913500bb2dd6ff4617f4b1b7ed9dd084d084d8046d193b18feb086cde66a",
+   "bodyRule": "byte i (from 0) of the body is i mod 251",
+   "messageKey": "c26e5eeab388242023497cbe531e1e1212e4d6fb43d108cb97ff32faed6db5c1",
+   "header": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d200a92c77a298fc104a92f39c1a2207b13c",
+   "plaintextLength": 1048576,
+   "chunks": 1,
+   "envelopeLength": 1048637,
+   "envelopeSha256": "25081d0b4d23d9ec8718f497b1c9a046b6add4ed76db2321fd57f95037ac5de2",
+   "envelopeFirst64": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d200a92c77a298fc104a92f39c1a2207b13cc66150aadb8a4e77df9c94f3a2bd81f3f6520f",
+   "envelopeLast32": "34516b9d949b337d8942bdcc24b4ab1b1d535567a567dee2d81175d09a46cc74",
+   "note": "The plaintext is exactly 1048576 bytes: one chunk, and it is the last."
+  },
+  {
+   "name": "one-byte-into-the-second-chunk",
+   "key": "9501fabf2aecc3acdf964118e8ba4ec148d34c0e6ab98cb812c92769ff8b3d25",
+   "keyId": "7a1c2e90-5b3d-4f68-9a07-c1d2e3f40516",
+   "time": 1800000000,
+   "rid": "285bc1a958f406d5ef4d2059dd073b14",
+   "method": "POST",
+   "target": "/storage/v1/object/grn-images/example/photo.jpg",
+   "headers": {
+    "accept": "",
+    "accept-profile": "",
+    "apikey": "example-anon-key",
+    "authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJleGFtcGxlIiwic2Vzc2lvbl9pZCI6IjdhMWMyZTkwLTViM2QtNGY2OC05YTA3LWMxZDJlM2Y0MDUxNiJ9.ZXhhbXBsZQ",
+    "cache-control": "",
+    "content-profile": "",
+    "content-type": "image/jpeg",
+    "prefer": "",
+    "range": "",
+    "x-upsert": "false"
+   },
+   "meta": "{\"m\":\"POST\",\"t\":\"/storage/v1/object/grn-images/example/photo.jpg\",\"h\":{\"accept\":\"\",\"accept-profile\":\"\",\"apikey\":\"example-anon-key\",\"authorization\":\"Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJleGFtcGxlIiwic2Vzc2lvbl9pZCI6IjdhMWMyZTkwLTViM2QtNGY2OC05YTA3LWMxZDJlM2Y0MDUxNiJ9.ZXhhbXBsZQ\",\"cache-control\":\"\",\"content-profile\":\"\",\"content-type\":\"image/jpeg\",\"prefer\":\"\",\"range\":\"\",\"x-upsert\":\"false\"}}",
+   "bodyLength": 1048165,
+   "bodySha256": "9dbd97b1d2daf451a7bb7fd2983f28c85170ed02882b3a153cafe22deaf7eb5f",
+   "bodyRule": "byte i (from 0) of the body is i mod 251",
+   "messageKey": "5654b9ec7d0d7daa27080fbdcd34b0e2e0440474300dca1578d515a39b688645",
+   "header": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d200285bc1a958f406d5ef4d2059dd073b14",
+   "plaintextLength": 1048577,
+   "chunks": 2,
+   "envelopeLength": 1048654,
+   "envelopeSha256": "ac667265210b452d038288eec708e7e3ce981fa71f3962646c815919b8343c79",
+   "envelopeFirst64": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d200285bc1a958f406d5ef4d2059dd073b1404508df3463c59a57bc8ccaac0b816bd8340d6",
+   "envelopeLast32": "d2881ba69c460d4b717c6da6c04ccbe2a1cf77701d6736b2e7da784f2c5c9a86",
+   "note": "The second chunk holds one byte."
+  },
+  {
+   "name": "two-chunks",
+   "key": "9501fabf2aecc3acdf964118e8ba4ec148d34c0e6ab98cb812c92769ff8b3d25",
+   "keyId": "7a1c2e90-5b3d-4f68-9a07-c1d2e3f40516",
+   "time": 1800000000,
+   "rid": "1b92ae511e3749b0ae6be173350fee9b",
+   "method": "POST",
+   "target": "/storage/v1/object/grn-images/example/photo.jpg",
+   "headers": {
+    "accept": "",
+    "accept-profile": "",
+    "apikey": "example-anon-key",
+    "authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJleGFtcGxlIiwic2Vzc2lvbl9pZCI6IjdhMWMyZTkwLTViM2QtNGY2OC05YTA3LWMxZDJlM2Y0MDUxNiJ9.ZXhhbXBsZQ",
+    "cache-control": "",
+    "content-profile": "",
+    "content-type": "image/jpeg",
+    "prefer": "",
+    "range": "",
+    "x-upsert": "false"
+   },
+   "meta": "{\"m\":\"POST\",\"t\":\"/storage/v1/object/grn-images/example/photo.jpg\",\"h\":{\"accept\":\"\",\"accept-profile\":\"\",\"apikey\":\"example-anon-key\",\"authorization\":\"Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJleGFtcGxlIiwic2Vzc2lvbl9pZCI6IjdhMWMyZTkwLTViM2QtNGY2OC05YTA3LWMxZDJlM2Y0MDUxNiJ9.ZXhhbXBsZQ\",\"cache-control\":\"\",\"content-profile\":\"\",\"content-type\":\"image/jpeg\",\"prefer\":\"\",\"range\":\"\",\"x-upsert\":\"false\"}}",
+   "bodyLength": 1500000,
+   "bodySha256": "5596d05b12f12e268d4d9418b201f81533c985c09d28f2b91c2b013174e1be48",
+   "bodyRule": "byte i (from 0) of the body is i mod 251",
+   "messageKey": "81c3dcd2c2847569b275003d89f87e6ffc0dcffac54ce408dbf9438a451109b3",
+   "header": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2001b92ae511e3749b0ae6be173350fee9b",
+   "plaintextLength": 1500412,
+   "chunks": 2,
+   "envelopeLength": 1500489,
+   "envelopeSha256": "39a64585442ee1c78660410f4fa92813be0034bc27734bb8afc0c716b1bde3bb",
+   "envelopeFirst64": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2001b92ae511e3749b0ae6be173350fee9be01457a3caaf67ca1707a27ab04dd03bf0fb71",
+   "envelopeLast32": "1a0ae7e145c9c2d92e8bcb226039224d4668047de11c23ce4a1e40a4ca40ac6b"
+  },
+  {
+   "name": "two-full-chunks",
+   "key": "9501fabf2aecc3acdf964118e8ba4ec148d34c0e6ab98cb812c92769ff8b3d25",
+   "keyId": "7a1c2e90-5b3d-4f68-9a07-c1d2e3f40516",
+   "time": 1800000000,
+   "rid": "0b8eb1267384b1abb2fa412d697cf204",
+   "method": "POST",
+   "target": "/storage/v1/object/grn-images/example/photo.jpg",
+   "headers": {
+    "accept": "",
+    "accept-profile": "",
+    "apikey": "example-anon-key",
+    "authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJleGFtcGxlIiwic2Vzc2lvbl9pZCI6IjdhMWMyZTkwLTViM2QtNGY2OC05YTA3LWMxZDJlM2Y0MDUxNiJ9.ZXhhbXBsZQ",
+    "cache-control": "",
+    "content-profile": "",
+    "content-type": "image/jpeg",
+    "prefer": "",
+    "range": "",
+    "x-upsert": "false"
+   },
+   "meta": "{\"m\":\"POST\",\"t\":\"/storage/v1/object/grn-images/example/photo.jpg\",\"h\":{\"accept\":\"\",\"accept-profile\":\"\",\"apikey\":\"example-anon-key\",\"authorization\":\"Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJleGFtcGxlIiwic2Vzc2lvbl9pZCI6IjdhMWMyZTkwLTViM2QtNGY2OC05YTA3LWMxZDJlM2Y0MDUxNiJ9.ZXhhbXBsZQ\",\"cache-control\":\"\",\"content-profile\":\"\",\"content-type\":\"image/jpeg\",\"prefer\":\"\",\"range\":\"\",\"x-upsert\":\"false\"}}",
+   "bodyLength": 2096740,
+   "bodySha256": "fec9e3bfb8c4188e0495d1f826fe7cd7933cd2f5c65be613761da389e053120a",
+   "bodyRule": "byte i (from 0) of the body is i mod 251",
+   "messageKey": "ef94e1a4dfab304cef97bc769621f1ebc9e92f021b0019a506578f1eaf40e662",
+   "header": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2000b8eb1267384b1abb2fa412d697cf204",
+   "plaintextLength": 2097152,
+   "chunks": 2,
+   "envelopeLength": 2097229,
+   "envelopeSha256": "d0231505580a5ed8356ba7fd9b6b2d126bf1ba1fb4013d886d0fdba1d25e3000",
+   "envelopeFirst64": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2000b8eb1267384b1abb2fa412d697cf204e680401232d8173926e95bb1112100883a710c",
+   "envelopeLast32": "3871b50ec547aff7611c8d1bd820add10059f5fa454a1884e90934a07559150e",
+   "note": "The second chunk is full and is the last."
+  },
+  {
+   "name": "largest-meta",
+   "key": "9501fabf2aecc3acdf964118e8ba4ec148d34c0e6ab98cb812c92769ff8b3d25",
+   "keyId": "7a1c2e90-5b3d-4f68-9a07-c1d2e3f40516",
+   "time": 1800000000,
+   "rid": "d8f0191a7e5b35d0c72f30fcbd397124",
+   "method": "GET",
+   "target": "/rest/v1/items",
+   "headers": {
+    "accept": "application/json",
+    "accept-profile": "",
+    "apikey": "",
+    "authorization": "",
+    "cache-control": "",
+    "content-profile": "",
+    "content-type": "",
+    "prefer": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "range": "",
+    "x-upsert": ""
+   },
+   "meta": "{\"m\":\"GET\",\"t\":\"/rest/v1/items\",\"h\":{\"accept\":\"application/json\",\"accept-profile\":\"\",\"apikey\":\"\",\"authorization\":\"\",\"cache-control\":\"\",\"content-profile\":\"\",\"content-type\":\"\",\"prefer\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"range\":\"\",\"x-upsert\":\"\"}}",
+   "bodyLength": 0,
+   "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "body": "",
+   "messageKey": "f415ece40db04dc0ba1919a8da358bebc181f0f64653bf2f8f355f3e67771661",
+   "header": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d200d8f0191a7e5b35d0c72f30fcbd397124",
+   "plaintextLength": 16388,
+   "chunks": 1,
+   "envelopeLength": 16449,
+   "envelopeSha256": "ff882819c9c975e9fb3a3b810e9568a0582ac73ac18c84f5bb32fe79c758240e",
+   "envelopeFirst64": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d200d8f0191a7e5b35d0c72f30fcbd397124c1c93b7364d0e37e77f98711633ae3db16d8e1",
+   "envelopeLast32": "d8f0bcf24ea5e8ebde73d3464fc78550f6625ec8c785cb5cae67c293b46bce2c",
+   "note": "The meta is exactly 16384 bytes, the most allowed."
+  }
+ ],
+ "answers": [
+  {
+   "name": "answer-one-chunk",
+   "key": "9501fabf2aecc3acdf964118e8ba4ec148d34c0e6ab98cb812c92769ff8b3d25",
+   "keyId": "7a1c2e90-5b3d-4f68-9a07-c1d2e3f40516",
+   "time": 1800000001,
+   "rid": "2086be2ff030ccf16d1b5328301a9a81",
+   "sid": "f42cf850b975fa485b14c66c38fdda25",
+   "status": 200,
+   "headers": {
+    "content-disposition": "",
+    "content-range": "0-0/1",
+    "content-type": "application/json; charset=utf-8",
+    "location": "",
+    "preference-applied": "",
+    "retry-after": "",
+    "www-authenticate": "",
+    "x-request-id": "example-1"
+   },
+   "meta": "{\"s\":200,\"h\":{\"content-disposition\":\"\",\"content-range\":\"0-0/1\",\"content-type\":\"application/json; charset=utf-8\",\"location\":\"\",\"preference-applied\":\"\",\"retry-after\":\"\",\"www-authenticate\":\"\",\"x-request-id\":\"example-1\"}}",
+   "bodyLength": 41,
+   "bodySha256": "d41e4f45e10a6d51c7df9957956974325602aefc669c2edf20cf3a28d6157c02",
+   "body": "7b2273756363657373223a747275652c226e616d65223a22e0aaace0aa9fe0aabee0aa95e0aabe227d",
+   "messageKey": "4f3d8897ce50e02b384a2370c3a1191294473edc248296de422d1f7f201dc5f3",
+   "header": "57484c32027a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2012086be2ff030ccf16d1b5328301a9a81f42cf850b975fa485b14c66c38fdda25",
+   "plaintextLength": 262,
+   "chunks": 1,
+   "envelopeLength": 339,
+   "envelopeSha256": "4b4b668b004b43a34483b4da384bf9ede415723f7bcaa2510d6942ef43876eb7",
+   "envelope": "57484c32027a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2012086be2ff030ccf16d1b5328301a9a81f42cf850b975fa485b14c66c38fdda258276c01c8a9f1c60fda896d31847a3700b203b0facbcf8a56aaefa7ca0895c7a40b7f9b5dea063baaa703b578abf02ead88dc48de702bd12597787bb9f0f53b34427578a75872b13f0ff850f8405c5e5233509b838023bb62a1d7d24a9f06df14c8d7b54a14ccafa6cffdcdff0edeb72ccec455d7434a841dd979067572bd82a138423df9a6d5491cab38c73deea7d6e3fe7b0b87f25cd0510f1fa04cfdacda38cef908ae4b1feb109f0728b2f6451d790d6909fdf78786f2fee3b77f71b3dba1788b8a0910531cccc01e8ecc7f34cd016c647dd03fd2442e86ea32b0720c911b1c451efd2153af8afa88c4a6f0066ca5b22bd06a00b59acb7c64a5ff4be200e165a7049d05b40b365698bbbb5422121b7418d80a342"
+  },
+  {
+   "name": "answer-empty-body",
+   "key": "9501fabf2aecc3acdf964118e8ba4ec148d34c0e6ab98cb812c92769ff8b3d25",
+   "keyId": "7a1c2e90-5b3d-4f68-9a07-c1d2e3f40516",
+   "time": 1800000001,
+   "rid": "2086be2ff030ccf16d1b5328301a9a81",
+   "sid": "33f14667f4721c4333751ff34e1cca0f",
+   "status": 204,
+   "headers": {
+    "content-disposition": "",
+    "content-range": "",
+    "content-type": "",
+    "location": "",
+    "preference-applied": "",
+    "retry-after": "",
+    "www-authenticate": "",
+    "x-request-id": ""
+   },
+   "meta": "{\"s\":204,\"h\":{\"content-disposition\":\"\",\"content-range\":\"\",\"content-type\":\"\",\"location\":\"\",\"preference-applied\":\"\",\"retry-after\":\"\",\"www-authenticate\":\"\",\"x-request-id\":\"\"}}",
+   "bodyLength": 0,
+   "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "body": "",
+   "messageKey": "e835dcae657b5c7c4ca5c427138efd9f891da49f73dc74be1ccdb0e85e33398f",
+   "header": "57484c32027a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2012086be2ff030ccf16d1b5328301a9a8133f14667f4721c4333751ff34e1cca0f",
+   "plaintextLength": 176,
+   "chunks": 1,
+   "envelopeLength": 253,
+   "envelopeSha256": "717ed24b1765f51bd4171058b97cc0954ece23f04b37838c8ef6f47b04278426",
+   "envelope": "57484c32027a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2012086be2ff030ccf16d1b5328301a9a8133f14667f4721c4333751ff34e1cca0f9b86f3c55067fbe61d5f21b5dc53caa08286f49f6b17d4ab649649bfcab1e2f89aa87241deacce570d38a2a04db1fe662d5ed9e779f182040bdb3cfa4c5b6aede4d962abec144e9f6efca04c844add7bbfa0346f28f14f248ad61d8ce4dec75db3317bd1e6eb27a937e33330fac31269da3fd213f5fd59ed06b985e2260a2dc169c9730b0b68d204fdad6fe60869373bdfc171cdc6769bd6d9da51354080bbf4e9439063207570f1171d8bf90813e33da8a27b65ad7de826ea14cd33ca8e156d"
+  },
+  {
+   "name": "answer-sealed-refusal",
+   "key": "9501fabf2aecc3acdf964118e8ba4ec148d34c0e6ab98cb812c92769ff8b3d25",
+   "keyId": "7a1c2e90-5b3d-4f68-9a07-c1d2e3f40516",
+   "time": 1800000001,
+   "rid": "2086be2ff030ccf16d1b5328301a9a81",
+   "sid": "e542ad27a7e95fbd46d429e5783da7bd",
+   "status": 403,
+   "headers": {
+    "content-disposition": "",
+    "content-range": "",
+    "content-type": "application/json; charset=utf-8",
+    "location": "",
+    "preference-applied": "",
+    "retry-after": "",
+    "www-authenticate": "",
+    "x-request-id": ""
+   },
+   "meta": "{\"s\":403,\"h\":{\"content-disposition\":\"\",\"content-range\":\"\",\"content-type\":\"application/json; charset=utf-8\",\"location\":\"\",\"preference-applied\":\"\",\"retry-after\":\"\",\"www-authenticate\":\"\",\"x-request-id\":\"\"}}",
+   "bodyLength": 69,
+   "bodySha256": "cf283e7ea7e3d54ba94d4b0643dc87fdad81ec534ad99e5977f92832c54f869c",
+   "body": "7b226d657373616765223a225468697320726571756573742077617320616c7265616479207265636569766564222c22636f6465223a226c616e5f7265706c61796564227d",
+   "messageKey": "39809f11b69da4822fb1222a090e8603c3f272dc439ad3053ea091e2f85c8cbd",
+   "header": "57484c32027a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2012086be2ff030ccf16d1b5328301a9a81e542ad27a7e95fbd46d429e5783da7bd",
+   "plaintextLength": 276,
+   "chunks": 1,
+   "envelopeLength": 353,
+   "envelopeSha256": "c0d7f41eab2af52e7aaca5dc7e9f73bd0d312a98281b6ddea9545345df3a4788",
+   "envelope": "57484c32027a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2012086be2ff030ccf16d1b5328301a9a81e542ad27a7e95fbd46d429e5783da7bdc2da76cde09b7fbd26c8fe8a775b139939629c2e8ef18b9da3131a848bef22143c942918c4af4355eb6a5a097513815c2adaeddd12183e12666def22ff3b239d5bc9d0fce3d30f88f33f104b1b9cf718bc15773ec3973bd90e9a470bc2c022aac0f99b2c39e74b2a2028630c30fb3471a8448af16f2d32d77419fc34e18c79b33b8f4b9bb5fe539d1467f47addcdc7343cca965e0edbdd66f8739286bf7bc5b1138ae9d0d7f0d8e3267b78d9387323af0b30e150b78037e446dab91b59aedad94a5d81002a9a320fcc80fa6957273935d07632a3ee6a8365ddb96f3ce0d1c20658a7fa0528c938b7e132f8a2414c99f494f4533721e906ee7d2dc07e164725a22d77f3d669fa311faaaaff15f676549f39190cb26e8c2d177951192cfbfef573686ce68f",
+   "note": "A refusal after chunk 0 was proved: sealed like any answer, HTTP status 200 outside."
+  },
+  {
+   "name": "answer-two-chunks",
+   "key": "9501fabf2aecc3acdf964118e8ba4ec148d34c0e6ab98cb812c92769ff8b3d25",
+   "keyId": "7a1c2e90-5b3d-4f68-9a07-c1d2e3f40516",
+   "time": 1800000001,
+   "rid": "2086be2ff030ccf16d1b5328301a9a81",
+   "sid": "95f3355c8ece298c640a7a22fd27672d",
+   "status": 200,
+   "headers": {
+    "content-disposition": "inline; filename=\"example.pdf\"",
+    "content-range": "",
+    "content-type": "application/pdf",
+    "location": "",
+    "preference-applied": "",
+    "retry-after": "",
+    "www-authenticate": "",
+    "x-request-id": ""
+   },
+   "meta": "{\"s\":200,\"h\":{\"content-disposition\":\"inline; filename=\\\"example.pdf\\\"\",\"content-range\":\"\",\"content-type\":\"application/pdf\",\"location\":\"\",\"preference-applied\":\"\",\"retry-after\":\"\",\"www-authenticate\":\"\",\"x-request-id\":\"\"}}",
+   "bodyLength": 1200000,
+   "bodySha256": "7b30b0e3bdc9398dead57d36d66dfa731e362446f95a6cc1280f398bf5df455d",
+   "bodyRule": "byte i (from 0) of the body is i mod 251",
+   "messageKey": "e784b8e8d37f28b09db7e1a157b36e684000af6867a222ef489ac4923cc0e06c",
+   "header": "57484c32027a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2012086be2ff030ccf16d1b5328301a9a8195f3355c8ece298c640a7a22fd27672d",
+   "plaintextLength": 1200223,
+   "chunks": 2,
+   "envelopeLength": 1200316,
+   "envelopeSha256": "fe69a1343350668d64d774aa1acbccc7386b4da627f3ba28bce12f75b61a145e",
+   "envelopeFirst64": "57484c32027a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2012086be2ff030ccf16d1b5328301a9a8195f3355c8ece298c640a7a22fd27672d446357",
+   "envelopeLast32": "6d8c22f9b2edb0af304d4c013e04d351067ceae30f6880389126d6d4a17fada6"
+  }
+ ],
+ "proof": {
+  "key": "9501fabf2aecc3acdf964118e8ba4ec148d34c0e6ab98cb812c92769ff8b3d25",
+  "keyId": "7a1c2e90-5b3d-4f68-9a07-c1d2e3f40516",
+  "challenge": "76d87c70fb28ae899f6d91015a60235950d063d5b683489fff7afe7e9d88cdc8",
+  "serverTime": "1800000000",
+  "instanceId": "3d5b7f91-2c4e-4a60-8b72-94a6b8cad0e1",
+  "text": "WH-LAN-PROOF-2\n7a1c2e90-5b3d-4f68-9a07-c1d2e3f40516\n76d87c70fb28ae899f6d91015a60235950d063d5b683489fff7afe7e9d88cdc8\n1800000000\n3d5b7f91-2c4e-4a60-8b72-94a6b8cad0e1",
+  "proof": "799f4842e954cff9edae68b592503e921852654eecdca2334f62a167e21a92f5",
+  "request": {
+   "method": "GET",
+   "target": "/lan/2/proof",
+   "headers": {
+    "X-Lan-Key-Id": "7a1c2e90-5b3d-4f68-9a07-c1d2e3f40516",
+    "X-Lan-Challenge": "76d87c70fb28ae899f6d91015a60235950d063d5b683489fff7afe7e9d88cdc8"
+   }
+  },
+  "answer": {
+   "status": 200,
+   "body": ""
+  }
+ },
+ "brokenRequests": [
+  {
+   "name": "empty",
+   "how": "no bytes at all",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "envelopeLength": 0,
+   "envelopeSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "envelope": ""
+  },
+  {
+   "name": "other-magic",
+   "how": "\"WHL3\" instead of \"WHL2\"",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "envelopeLength": 545,
+   "envelopeSha256": "0f64c6c36d5ddef72fe5eae8ab513d31cfe499965cd9de80bc1c395f786243ce",
+   "envelope": "57484c33017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2002086be2ff030ccf16d1b5328301a9a81055fae889c70fb9518aa301eb2238e0c736e7d8ac0c42e1e22bb41ec0fcb93520d1865634c91b5028317a7bc9f1624fdd2afed52d60a1badcfb1b4d9db9e9297362ec3c69917aa9c725683e3bfcd7971783b04707122722303f3d115cbb9cf0beb315a7d7d064cc84cc2ab335d1362cd1163df37b2835eb14584914aea0b8cf1481fa519d95ad95c668856956e11471d9439daac6c4f8cb629d6dfa34fdbeb30465e227b9c9df81821865c5acd8bb5b64093979d1b58b649cbb6d5252f0762d0ee796a8460439bc813ff3740750f0681a95e65b1fef4b907fb6b1196048e6b7eed14be4dc5981947bc58e377f0aaf98143288fe56e5419f021a50dbbffcfdfd8d49c7636ae5f4d92666608b638a898ab5f120ea210435905e4444eccfed12f5c249d8a3b460f138c71e4de3bf15aeded48014deaf4956cd8528099de979bc99b279daec8282f14caeb234c24847d449d4ecf796cf6d3b107833372f5289a70794333eb35868aba76e9dc6cf38e58273ce27355d8ac8b4599be0d6007526ded8b82b5ff51b8c2ecb460adfde47a33fc7cd85f2f925c4099361935da2330f0b4f4544e86f194eca43ae895eaf5d7ce430a874412a6c54869793a4c178eb39032d50966f4ae00b210fc2ef65f4d7f17a5db6b9aa5eaee74f76d4842e2224cc52c10c06472dc2a763af54328f7b015801513a41f25b3"
+  },
+  {
+   "name": "type-answer",
+   "how": "type 0x02 (an answer) sent as a request",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "envelopeLength": 545,
+   "envelopeSha256": "077d3b8ec25a680638236358a2e59ea56490043e5a738b045fb6b700536084ca",
+   "envelope": "57484c32027a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2002086be2ff030ccf16d1b5328301a9a81055fae889c70fb9518aa301eb2238e0c736e7d8ac0c42e1e22bb41ec0fcb93520d1865634c91b5028317a7bc9f1624fdd2afed52d60a1badcfb1b4d9db9e9297362ec3c69917aa9c725683e3bfcd7971783b04707122722303f3d115cbb9cf0beb315a7d7d064cc84cc2ab335d1362cd1163df37b2835eb14584914aea0b8cf1481fa519d95ad95c668856956e11471d9439daac6c4f8cb629d6dfa34fdbeb30465e227b9c9df81821865c5acd8bb5b64093979d1b58b649cbb6d5252f0762d0ee796a8460439bc813ff3740750f0681a95e65b1fef4b907fb6b1196048e6b7eed14be4dc5981947bc58e377f0aaf98143288fe56e5419f021a50dbbffcfdfd8d49c7636ae5f4d92666608b638a898ab5f120ea210435905e4444eccfed12f5c249d8a3b460f138c71e4de3bf15aeded48014deaf4956cd8528099de979bc99b279daec8282f14caeb234c24847d449d4ecf796cf6d3b107833372f5289a70794333eb35868aba76e9dc6cf38e58273ce27355d8ac8b4599be0d6007526ded8b82b5ff51b8c2ecb460adfde47a33fc7cd85f2f925c4099361935da2330f0b4f4544e86f194eca43ae895eaf5d7ce430a874412a6c54869793a4c178eb39032d50966f4ae00b210fc2ef65f4d7f17a5db6b9aa5eaee74f76d4842e2224cc52c10c06472dc2a763af54328f7b015801513a41f25b3"
+  },
+  {
+   "name": "type-code-sign-in",
+   "how": "type 0x11 belongs to another address",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "envelopeLength": 545,
+   "envelopeSha256": "d5f161ee377989fc2c9f56b5b43c9d2f71774e71c7717cfc046eba81922fd2ac",
+   "envelope": "57484c32117a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2002086be2ff030ccf16d1b5328301a9a81055fae889c70fb9518aa301eb2238e0c736e7d8ac0c42e1e22bb41ec0fcb93520d1865634c91b5028317a7bc9f1624fdd2afed52d60a1badcfb1b4d9db9e9297362ec3c69917aa9c725683e3bfcd7971783b04707122722303f3d115cbb9cf0beb315a7d7d064cc84cc2ab335d1362cd1163df37b2835eb14584914aea0b8cf1481fa519d95ad95c668856956e11471d9439daac6c4f8cb629d6dfa34fdbeb30465e227b9c9df81821865c5acd8bb5b64093979d1b58b649cbb6d5252f0762d0ee796a8460439bc813ff3740750f0681a95e65b1fef4b907fb6b1196048e6b7eed14be4dc5981947bc58e377f0aaf98143288fe56e5419f021a50dbbffcfdfd8d49c7636ae5f4d92666608b638a898ab5f120ea210435905e4444eccfed12f5c249d8a3b460f138c71e4de3bf15aeded48014deaf4956cd8528099de979bc99b279daec8282f14caeb234c24847d449d4ecf796cf6d3b107833372f5289a70794333eb35868aba76e9dc6cf38e58273ce27355d8ac8b4599be0d6007526ded8b82b5ff51b8c2ecb460adfde47a33fc7cd85f2f925c4099361935da2330f0b4f4544e86f194eca43ae895eaf5d7ce430a874412a6c54869793a4c178eb39032d50966f4ae00b210fc2ef65f4d7f17a5db6b9aa5eaee74f76d4842e2224cc52c10c06472dc2a763af54328f7b015801513a41f25b3"
+  },
+  {
+   "name": "type-code-sign-in-answer",
+   "how": "type 0x12 belongs to another address",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "envelopeLength": 545,
+   "envelopeSha256": "d5c53b1daa71defd70b9477acfea5ccb600d9a10d9489470ec44ecf89740e2f6",
+   "envelope": "57484c32127a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2002086be2ff030ccf16d1b5328301a9a81055fae889c70fb9518aa301eb2238e0c736e7d8ac0c42e1e22bb41ec0fcb93520d1865634c91b5028317a7bc9f1624fdd2afed52d60a1badcfb1b4d9db9e9297362ec3c69917aa9c725683e3bfcd7971783b04707122722303f3d115cbb9cf0beb315a7d7d064cc84cc2ab335d1362cd1163df37b2835eb14584914aea0b8cf1481fa519d95ad95c668856956e11471d9439daac6c4f8cb629d6dfa34fdbeb30465e227b9c9df81821865c5acd8bb5b64093979d1b58b649cbb6d5252f0762d0ee796a8460439bc813ff3740750f0681a95e65b1fef4b907fb6b1196048e6b7eed14be4dc5981947bc58e377f0aaf98143288fe56e5419f021a50dbbffcfdfd8d49c7636ae5f4d92666608b638a898ab5f120ea210435905e4444eccfed12f5c249d8a3b460f138c71e4de3bf15aeded48014deaf4956cd8528099de979bc99b279daec8282f14caeb234c24847d449d4ecf796cf6d3b107833372f5289a70794333eb35868aba76e9dc6cf38e58273ce27355d8ac8b4599be0d6007526ded8b82b5ff51b8c2ecb460adfde47a33fc7cd85f2f925c4099361935da2330f0b4f4544e86f194eca43ae895eaf5d7ce430a874412a6c54869793a4c178eb39032d50966f4ae00b210fc2ef65f4d7f17a5db6b9aa5eaee74f76d4842e2224cc52c10c06472dc2a763af54328f7b015801513a41f25b3"
+  },
+  {
+   "name": "cut-in-the-header",
+   "how": "the first 44 bytes only",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "envelopeLength": 44,
+   "envelopeSha256": "de25cc08f6cb0b8fd2e54e1f0c8068a303c40b91c39a17bdf850906e40fe6827",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2002086be2ff030ccf16d1b5328301a9a"
+  },
+  {
+   "name": "header-only",
+   "how": "no chunk",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "envelopeLength": 45,
+   "envelopeSha256": "7fa47e620ad3896e1169c41be437cc6c68e8a858acd886ce56200f396ba57548",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2002086be2ff030ccf16d1b5328301a9a81"
+  },
+  {
+   "name": "chunk-without-plaintext",
+   "how": "one chunk of 16 bytes: a tag and nothing in it",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "envelopeLength": 61,
+   "envelopeSha256": "99336595f66e78fafe7b4c0e17fa620ef62f8351c520d0854b606d51c584221f",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2002086be2ff030ccf16d1b5328301a9a812a763af54328f7b015801513a41f25b3"
+  },
+  {
+   "name": "five-bytes-after-a-full-chunk",
+   "how": "exactly-one-full-chunk, then 5 zero bytes: too few for a chunk",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "envelopeLength": 1048642,
+   "envelopeSha256": "56f4f57a0afdebd42e07b1858ca7d0d8ea615f9ec6de1f77bde847253d13fc93",
+   "envelopeFirst64": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d200a92c77a298fc104a92f39c1a2207b13cc66150aadb8a4e77df9c94f3a2bd81f3f6520f",
+   "envelopeLast32": "9b337d8942bdcc24b4ab1b1d535567a567dee2d81175d09a46cc740000000000"
+  },
+  {
+   "name": "three-bytes-of-plaintext",
+   "how": "no room for the length of the meta",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "plaintext": "000000",
+   "rid": "ab2ea667873de2a3e9bb268256679e1e",
+   "time": 1800000000,
+   "envelopeLength": 64,
+   "envelopeSha256": "8639d6e8e6dc9832133b8b8b8a8a4a378bec1b1cd9f82bcd45b9aadf37671b32",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d200ab2ea667873de2a3e9bb268256679e1eabd25c8886f7348968d22edd85eb0f591382d1"
+  },
+  {
+   "name": "meta-too-long",
+   "how": "the meta says 16385 bytes",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "rid": "705002da23acb4148d10c84b68e0bb82",
+   "time": 1800000000,
+   "plaintextRule": "uint32 16385, then 20000 bytes 0x78",
+   "envelopeLength": 20065,
+   "envelopeSha256": "98de5da32df139eb09f339faee9ceb6120c011f5e5ed42567bf9672679920f58",
+   "envelopeFirst64": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d200705002da23acb4148d10c84b68e0bb823314a8ee71f70444af4f12255a7e0025ab8c2e",
+   "envelopeLast32": "e34fb7e8a16cbc0ca49687a2b19b48c3c330d14740a49fdb2490ceaf29221ffe"
+  },
+  {
+   "name": "meta-past-the-plaintext",
+   "how": "the meta says 200 bytes, 100 follow",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "plaintext": "000000c87b226d223a22474554222c2274223a222f726573742f76312f6974656d73222c2268223a7b22616363657074223a226170706c69636174696f6e2f6a736f6e222c226163636570742d70726f66696c65223a22222c226170696b6579223a22222c226175",
+   "rid": "e10bc3cde47b7adc2a6d764224a5cc1c",
+   "time": 1800000000,
+   "envelopeLength": 165,
+   "envelopeSha256": "2bb9bcb4bcab918a7f8f47e9836d332d6bb4a8bd5711aae4247b90ee72636670",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d200e10bc3cde47b7adc2a6d764224a5cc1cc58f3c88c6bacab1f4237fe8f6bc48907065c9da6e86bf239bdbe0cd41e3d00470a71abc15e8c0554f79f03365a4ce39c06d914122ac5471c1ed3b0671cc9ddd09ceafe5a1de98d09818e3e004bfb2af591a91b2b50943b6f5bde0f68718ad757b0d4df239aff10cb8eef06af74625987add45d27af408be"
+  },
+  {
+   "name": "meta-not-json",
+   "how": "the meta is not JSON",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "plaintext": "0000000a7b226d223a2247455422",
+   "rid": "9d9c46097c532f4f301e9e23ffdc5614",
+   "time": 1800000000,
+   "envelopeLength": 75,
+   "envelopeSha256": "f7be872f9ae773f2b3fc1871867463a8f9458c2f6ec24eb8c621dbd9747601ca",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2009d9c46097c532f4f301e9e23ffdc5614a459b4d7d8659687116e68677ae780537012a0c35e2718e20a200520f74a"
+  },
+  {
+   "name": "meta-not-utf8",
+   "how": "the meta is not UTF-8",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "plaintext": "000000d57b226d223a22474554222c2274223a222f726573742f76312f6974fffe6d73222c2268223a7b22616363657074223a226170706c69636174696f6e2f6a736f6e222c226163636570742d70726f66696c65223a22222c226170696b6579223a22222c22617574686f72697a6174696f6e223a22222c2263616368652d636f6e74726f6c223a22222c22636f6e74656e742d70726f66696c65223a22222c22636f6e74656e742d74797065223a22222c22707265666572223a22222c2272616e6765223a22222c22782d757073657274223a22227d7d",
+   "rid": "0368593aacef3fb7ab02250c1226358a",
+   "time": 1800000000,
+   "envelopeLength": 278,
+   "envelopeSha256": "595aac328227cb194003debdbaa5e97f47b07bfec82407452a42fa3d399ec362",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2000368593aacef3fb7ab02250c1226358ad89f4b1b85e427ed57fec00c4ed2099f49a61a2f290bbf4fb08ad08f738278147a57156695e04d8729ceb964673acd02b6b51d55d2e3d458735e88b5ab58e6c9d2479bff730238f9ad3c46c94e9261da7c995ce44f92bd000b786b04d3bd3e3ba2b8c9615d16edbe812d778d154e807facb1528d467ac0023e156909e73d54dec9f1ccf8aaa74c9f203b84e8595a567142179f397070c057748290e9d82b147ae8af8c388e14d56ddc1bd0a8486637a9cc23275a153547fa1817570722ae19ccf39c4aa6f3fe656703ce4e5d37f1f12fc15e0cd6da2d4e363a45d778cb2c2784e41aae3b8c90a0ec1d"
+  },
+  {
+   "name": "meta-with-another-key",
+   "how": "a fourth key, \"x\"",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "plaintext": "000000da7b226d223a22474554222c2274223a222f726573742f76312f6974656d73222c2268223a7b22616363657074223a226170706c69636174696f6e2f6a736f6e222c226163636570742d70726f66696c65223a22222c226170696b6579223a22222c22617574686f72697a6174696f6e223a22222c2263616368652d636f6e74726f6c223a22222c22636f6e74656e742d70726f66696c65223a22222c22636f6e74656e742d74797065223a22222c22707265666572223a22222c2272616e6765223a22222c22782d757073657274223a22227d2c2278223a317d",
+   "rid": "f4bc7ce3aad1045d658c366c5f4ae8de",
+   "time": 1800000000,
+   "envelopeLength": 283,
+   "envelopeSha256": "bfad560f0f1e200fcc5434e8c92579a692d8cdd8e0d9af85de36dd251feb39e3",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d200f4bc7ce3aad1045d658c366c5f4ae8de1582bd68c79e4ae3582357ff2a0964983ad3479ce8fcb8a40819047c5a3f20b8ff424cfc5420ed7f00a87fad5d2eb077941437c909756308aad9c57d86eb9093d2362689888c3054783daf11158c26a3f3c7e212783c153aa1d57991c9e86719b6058af92756c4cbcac372cf4e89cacb3ddf43155693a0cb1ae3fba4340455d871653146dec4df9af3aacb9a2c0ce205828145e58c1c6ecc5e4036a87f92e4b631c61c4951fb163dbad1679992e414bd30378c5a56f4108f59257ba42bebdf5c58f3e4c52ba8b8204561843d6ca6fbe99462d2963bf01e62d98ec725cc98ea6d70605ad76ddb174b60c9a6224680"
+  },
+  {
+   "name": "meta-without-headers",
+   "how": "no \"h\"",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "plaintext": "000000207b226d223a22474554222c2274223a222f726573742f76312f6974656d73227d",
+   "rid": "53b8d9e4019e6b52408581250d466d4a",
+   "time": 1800000000,
+   "envelopeLength": 97,
+   "envelopeSha256": "9a09078f32990a7aa540de86e6f7a444cffece7c9997d34f856936c413cd358f",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d20053b8d9e4019e6b52408581250d466d4a595ff6f97952054e56e60e0e78f69522dba5f5fcfa18b9882f59f611f4c0b66fe841886d73666e97a2cfbd647d0147c6bbe9b0ba"
+  },
+  {
+   "name": "meta-with-another-header",
+   "how": "an eleventh header",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "plaintext": "000000ec7b226d223a22474554222c2274223a222f726573742f76312f6974656d73222c2268223a7b22616363657074223a226170706c69636174696f6e2f6a736f6e222c226163636570742d70726f66696c65223a22222c226170696b6579223a22222c22617574686f72697a6174696f6e223a22222c2263616368652d636f6e74726f6c223a22222c22636f6e74656e742d70726f66696c65223a22222c22636f6e74656e742d74797065223a22222c22707265666572223a22222c2272616e6765223a22222c22782d757073657274223a22222c22782d7265616c2d6970223a223139322e302e322e31227d7d",
+   "rid": "405298798d52252f841815a866d4db4e",
+   "time": 1800000000,
+   "envelopeLength": 301,
+   "envelopeSha256": "7b0a1871eacec16fd314d13b7039c37a892af7bb82cde513e45a371f19553850",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d200405298798d52252f841815a866d4db4e29aaf5959f9275526073b8e7c4515fd6034588ea8007afa5ebcd9b69c463e631a6c39dda86c9ec3d3b868c6583d46b06fa4d4b99b4f230821c15547d0418ddf785789ede9a58b6ab99094db189d93593b3f3b09d48949a1320c6e00dc17f3850319e5c0bebb5323ee5ad0e46fcc236ed8251975758772899c0085af49c22e331ce51a5a235e095d31aea41a2b4b5a3214ca7e3349f23882abedc4389bf7522a1533d70758a6f1b5ca8e473c8da7d8e64e3df8aa9c8771e56a50f54c09b9dc951d74d4d8212e4a79744fd16067239b335e4197c13058f1a4798be2173ae95cefb168bcb2741e963191062b8b5abf8bf732fc2126737ebfd47c6f8bb5b49a350cd"
+  },
+  {
+   "name": "meta-with-nine-headers",
+   "how": "a header left out instead of empty",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "plaintext": "000000c97b226d223a22474554222c2274223a222f726573742f76312f6974656d73222c2268223a7b22616363657074223a226170706c69636174696f6e2f6a736f6e222c226163636570742d70726f66696c65223a22222c226170696b6579223a22222c22617574686f72697a6174696f6e223a22222c2263616368652d636f6e74726f6c223a22222c22636f6e74656e742d70726f66696c65223a22222c22636f6e74656e742d74797065223a22222c22707265666572223a22222c22782d757073657274223a22227d7d",
+   "rid": "201f78cd687a5ab04c19b7d7bbab8b70",
+   "time": 1800000000,
+   "envelopeLength": 266,
+   "envelopeSha256": "d6e3f9e1b5d7fab575cd810b41b911eedef6e86f68895340d492abd84969146f",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d200201f78cd687a5ab04c19b7d7bbab8b70f03aa837bb43240a09220da2b93ad36021fd0b8740464ee970612c0e12da9e9625a7efc667650d932d0bb05d68936725ac4232227b09e863b47a294de15c6e113a7ad2731b34e3ceefd66b71db8385cba9103f15c81b2ddbb5f30c625f343869b4d60a56593bbf7190f496d8f7adb172c6a52faf78716d112517c718fef6544c9dcf690da8bd32e987a44da7908f34b0bc3efbe645ab70df2558845eebec904531d234bf05b771e2ed24fd1d068d4e1698fd8d69f683d5b534c369ed1da117bc0e081774b103b0348e231e804c5a71b75ddf93ca6b4f3ee3cd3773d603"
+  },
+  {
+   "name": "meta-header-not-text",
+   "how": "a header value that is a number",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "plaintext": "000000d37b226d223a22474554222c2274223a222f726573742f76312f6974656d73222c2268223a7b22616363657074223a226170706c69636174696f6e2f6a736f6e222c226163636570742d70726f66696c65223a22222c226170696b6579223a22222c22617574686f72697a6174696f6e223a22222c2263616368652d636f6e74726f6c223a22222c22636f6e74656e742d70726f66696c65223a22222c22636f6e74656e742d74797065223a22222c22707265666572223a22222c2272616e6765223a352c22782d757073657274223a22227d7d",
+   "rid": "1a2c561ec8c8aa5453d7481840c393a2",
+   "time": 1800000000,
+   "envelopeLength": 276,
+   "envelopeSha256": "3ca2032a87727bd7547dd8a991b8949a2bf8a31b4fce1e73586f175257892a43",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2001a2c561ec8c8aa5453d7481840c393a22f312f19b11b1d369418f814c3dcfa09543c7b4439996a1c8739f0f46c16f24e3371cd52ae438fb52e7454f0ce1d45dd251715bf9f317d574001074495b3be02f1243e365bcc55f82cf8cdc2d6d05a582a435d84b01550a0d5920c5152125264afca6320d59fe37758015a988813b1247d1aa2ec3a472e6719eb3ceb394d5c6674aa4fe9675fada983cb04f3d1d462671a9b6dc8f00837b1e75a6947752188b40e7f6a1d05aba2a4fb2d579a224cb060a40ced14961df545606461a5c9117c588fa6a5141fd7e8aebb86866e40d4177e170c0db1e794bc5a5bddcc354a62aa6dfe2284e7dfb3bd"
+  },
+  {
+   "name": "meta-header-with-line-break",
+   "how": "a header value with a line break",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "plaintext": "000000cd7b226d223a22474554222c2274223a222f726573742f76312f6974656d73222c2268223a7b22616363657074223a22615c725c6e783a2079222c226163636570742d70726f66696c65223a22222c226170696b6579223a22222c22617574686f72697a6174696f6e223a22222c2263616368652d636f6e74726f6c223a22222c22636f6e74656e742d70726f66696c65223a22222c22636f6e74656e742d74797065223a22222c22707265666572223a22222c2272616e6765223a22222c22782d757073657274223a22227d7d",
+   "rid": "1d35c8634c182299a2f64c4f4ed47f3a",
+   "time": 1800000000,
+   "envelopeLength": 270,
+   "envelopeSha256": "c2319ea557bcbb646f284738f7a9827df8e8d55ad07eefaf621284c8093671db",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2001d35c8634c182299a2f64c4f4ed47f3af41d2a56b72af59577a04df096987e8d4cc103bfc76ebb7dd16000ed0f1098118e47858ae569abecea22e74d67de7bb91c070ed2a5c19e54236f11c36af4337ac403549b0c745b256cc42116d751726838491e0c37ff51f464dc95dbde1c8ee0abb1e87bf4fc6bdb3e9eca6df3f417be18c6c27e9ba86d711b048417b4ed56892785d8553995d9039f6f0b16075293c44ca2b5320f82f581561bea1b77331b6ef045f1c085294979f262e00db908915d9579a2b61094ecd999148dbc5361aea449652515c5aea27a70a7552439564daafe9f20ee55f650b04bb9ea0990b51f4e23"
+  },
+  {
+   "name": "meta-method-lower-case",
+   "how": "the method is not upper case",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "plaintext": "000000d47b226d223a22676574222c2274223a222f726573742f76312f6974656d73222c2268223a7b22616363657074223a226170706c69636174696f6e2f6a736f6e222c226163636570742d70726f66696c65223a22222c226170696b6579223a22222c22617574686f72697a6174696f6e223a22222c2263616368652d636f6e74726f6c223a22222c22636f6e74656e742d70726f66696c65223a22222c22636f6e74656e742d74797065223a22222c22707265666572223a22222c2272616e6765223a22222c22782d757073657274223a22227d7d",
+   "rid": "e08e090948d17c0ebcdb1eb1b67332ff",
+   "time": 1800000000,
+   "envelopeLength": 277,
+   "envelopeSha256": "059eabd4634ccbdba27b5316913252cae6eaebd233d18ab792f00e812193bfa6",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d200e08e090948d17c0ebcdb1eb1b67332ff41e5c3104900d5cfe75aca498fdc311d34414f92d8c45725fbba5373300460361a2ef613ab59f5a689fa36c0ff34d0f2e17f67ed49581fb3cd12da7d6a3a6cd5c8a14e97fb04d450bb0d8268ee1d8dcf24df9956c860d6d478618d68f5676fa03b95d2b59057a16b2741a2e9b5490686d8ed1a8a88b66da87e980eab36aa6dace80803124b26e90325ec4213ba62098e711ff106257a4c7b94ea7768a27f93ef54a512c99a3b89ac5d82ec478dec17a6c051e5f351ba284a9cc6845a35d7e7ee1a151b85eeb75fdfec6e681b5b64500c0fba70d6a020b533480e3f3e4fa0f1ae95ae669c1973e9d5"
+  },
+  {
+   "name": "meta-target-with-a-space",
+   "how": "the target is not a request target",
+   "expect": {
+    "status": 403,
+    "code": "lan_malformed",
+    "sealed": false
+   },
+   "plaintext": "000000d57b226d223a22474554222c2274223a222f726573742f76312f697420656d73222c2268223a7b22616363657074223a226170706c69636174696f6e2f6a736f6e222c226163636570742d70726f66696c65223a22222c226170696b6579223a22222c22617574686f72697a6174696f6e223a22222c2263616368652d636f6e74726f6c223a22222c22636f6e74656e742d70726f66696c65223a22222c22636f6e74656e742d74797065223a22222c22707265666572223a22222c2272616e6765223a22222c22782d757073657274223a22227d7d",
+   "rid": "51d4a2114c2245e3a725ab67d6220958",
+   "time": 1800000000,
+   "envelopeLength": 278,
+   "envelopeSha256": "98bcee5348ec24da727488ce565adc9772f9b3745feb40f824afbfec3c3a497f",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d20051d4a2114c2245e3a725ab67d62209582c880a29e8efae985d8c20c8a7eca429a504b6d264b033ca5e812768deaadf80ec0a0f89519e3a77c4e6d81c9097cede3d90e52e8262d0fb9ee87295469013cd830d395b0a8ec37850adc7e981ae2ee97b016e522f42d097a7ae2bc11efbea37e27026eba929bee0564d8ebf7f1648ceb1b57753d333aa2b855c7142b2e29d5a2927e895bdec82c9568d2905289068a6e77c2daec62efa1d361cc4399293786e372b6616f5a59863dbdec22f4c8d26db5f296227d09fbae5e6c9f5fa979e6e79f3bd1f37ae1e26ed3989b1384d14e5d0bddf3e27442dc49ba6af43a7a686415496d29deb4df3b4d872"
+  },
+  {
+   "name": "ciphertext-changed",
+   "how": "one-chunk with bit 0 of byte 60 flipped",
+   "expect": {
+    "status": 403,
+    "code": "lan_seal",
+    "sealed": false
+   },
+   "envelopeLength": 545,
+   "envelopeSha256": "dcebf63f3143928a93d0eead70954c834e422db59848d64431e404d65557dc65",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2002086be2ff030ccf16d1b5328301a9a81055fae889c70fb9518aa301eb2238e0d736e7d8ac0c42e1e22bb41ec0fcb93520d1865634c91b5028317a7bc9f1624fdd2afed52d60a1badcfb1b4d9db9e9297362ec3c69917aa9c725683e3bfcd7971783b04707122722303f3d115cbb9cf0beb315a7d7d064cc84cc2ab335d1362cd1163df37b2835eb14584914aea0b8cf1481fa519d95ad95c668856956e11471d9439daac6c4f8cb629d6dfa34fdbeb30465e227b9c9df81821865c5acd8bb5b64093979d1b58b649cbb6d5252f0762d0ee796a8460439bc813ff3740750f0681a95e65b1fef4b907fb6b1196048e6b7eed14be4dc5981947bc58e377f0aaf98143288fe56e5419f021a50dbbffcfdfd8d49c7636ae5f4d92666608b638a898ab5f120ea210435905e4444eccfed12f5c249d8a3b460f138c71e4de3bf15aeded48014deaf4956cd8528099de979bc99b279daec8282f14caeb234c24847d449d4ecf796cf6d3b107833372f5289a70794333eb35868aba76e9dc6cf38e58273ce27355d8ac8b4599be0d6007526ded8b82b5ff51b8c2ecb460adfde47a33fc7cd85f2f925c4099361935da2330f0b4f4544e86f194eca43ae895eaf5d7ce430a874412a6c54869793a4c178eb39032d50966f4ae00b210fc2ef65f4d7f17a5db6b9aa5eaee74f76d4842e2224cc52c10c06472dc2a763af54328f7b015801513a41f25b3"
+  },
+  {
+   "name": "tag-changed",
+   "how": "one-chunk with bit 0 of the last byte flipped",
+   "expect": {
+    "status": 403,
+    "code": "lan_seal",
+    "sealed": false
+   },
+   "envelopeLength": 545,
+   "envelopeSha256": "2969d44d83a13e227cd9860a0b617db9a9a6dfc39480234193ff402ac4436e91",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2002086be2ff030ccf16d1b5328301a9a81055fae889c70fb9518aa301eb2238e0c736e7d8ac0c42e1e22bb41ec0fcb93520d1865634c91b5028317a7bc9f1624fdd2afed52d60a1badcfb1b4d9db9e9297362ec3c69917aa9c725683e3bfcd7971783b04707122722303f3d115cbb9cf0beb315a7d7d064cc84cc2ab335d1362cd1163df37b2835eb14584914aea0b8cf1481fa519d95ad95c668856956e11471d9439daac6c4f8cb629d6dfa34fdbeb30465e227b9c9df81821865c5acd8bb5b64093979d1b58b649cbb6d5252f0762d0ee796a8460439bc813ff3740750f0681a95e65b1fef4b907fb6b1196048e6b7eed14be4dc5981947bc58e377f0aaf98143288fe56e5419f021a50dbbffcfdfd8d49c7636ae5f4d92666608b638a898ab5f120ea210435905e4444eccfed12f5c249d8a3b460f138c71e4de3bf15aeded48014deaf4956cd8528099de979bc99b279daec8282f14caeb234c24847d449d4ecf796cf6d3b107833372f5289a70794333eb35868aba76e9dc6cf38e58273ce27355d8ac8b4599be0d6007526ded8b82b5ff51b8c2ecb460adfde47a33fc7cd85f2f925c4099361935da2330f0b4f4544e86f194eca43ae895eaf5d7ce430a874412a6c54869793a4c178eb39032d50966f4ae00b210fc2ef65f4d7f17a5db6b9aa5eaee74f76d4842e2224cc52c10c06472dc2a763af54328f7b015801513a41f25b2"
+  },
+  {
+   "name": "time-changed",
+   "how": "one-chunk with bit 0 of the time flipped",
+   "expect": {
+    "status": 403,
+    "code": "lan_seal",
+    "sealed": false
+   },
+   "envelopeLength": 545,
+   "envelopeSha256": "b3f95a01cb80b9681960271bbd482a5d03792dd8f14eaf8b86aa8d74aaf458a1",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2012086be2ff030ccf16d1b5328301a9a81055fae889c70fb9518aa301eb2238e0c736e7d8ac0c42e1e22bb41ec0fcb93520d1865634c91b5028317a7bc9f1624fdd2afed52d60a1badcfb1b4d9db9e9297362ec3c69917aa9c725683e3bfcd7971783b04707122722303f3d115cbb9cf0beb315a7d7d064cc84cc2ab335d1362cd1163df37b2835eb14584914aea0b8cf1481fa519d95ad95c668856956e11471d9439daac6c4f8cb629d6dfa34fdbeb30465e227b9c9df81821865c5acd8bb5b64093979d1b58b649cbb6d5252f0762d0ee796a8460439bc813ff3740750f0681a95e65b1fef4b907fb6b1196048e6b7eed14be4dc5981947bc58e377f0aaf98143288fe56e5419f021a50dbbffcfdfd8d49c7636ae5f4d92666608b638a898ab5f120ea210435905e4444eccfed12f5c249d8a3b460f138c71e4de3bf15aeded48014deaf4956cd8528099de979bc99b279daec8282f14caeb234c24847d449d4ecf796cf6d3b107833372f5289a70794333eb35868aba76e9dc6cf38e58273ce27355d8ac8b4599be0d6007526ded8b82b5ff51b8c2ecb460adfde47a33fc7cd85f2f925c4099361935da2330f0b4f4544e86f194eca43ae895eaf5d7ce430a874412a6c54869793a4c178eb39032d50966f4ae00b210fc2ef65f4d7f17a5db6b9aa5eaee74f76d4842e2224cc52c10c06472dc2a763af54328f7b015801513a41f25b3"
+  },
+  {
+   "name": "rid-changed",
+   "how": "one-chunk with bit 0 of the first byte of rid flipped",
+   "expect": {
+    "status": 403,
+    "code": "lan_seal",
+    "sealed": false
+   },
+   "envelopeLength": 545,
+   "envelopeSha256": "0b4f35f4859b8d1a22b8a78345ac4648ecb7716c0e6e84d478cc4d3bb53cfd27",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2002186be2ff030ccf16d1b5328301a9a81055fae889c70fb9518aa301eb2238e0c736e7d8ac0c42e1e22bb41ec0fcb93520d1865634c91b5028317a7bc9f1624fdd2afed52d60a1badcfb1b4d9db9e9297362ec3c69917aa9c725683e3bfcd7971783b04707122722303f3d115cbb9cf0beb315a7d7d064cc84cc2ab335d1362cd1163df37b2835eb14584914aea0b8cf1481fa519d95ad95c668856956e11471d9439daac6c4f8cb629d6dfa34fdbeb30465e227b9c9df81821865c5acd8bb5b64093979d1b58b649cbb6d5252f0762d0ee796a8460439bc813ff3740750f0681a95e65b1fef4b907fb6b1196048e6b7eed14be4dc5981947bc58e377f0aaf98143288fe56e5419f021a50dbbffcfdfd8d49c7636ae5f4d92666608b638a898ab5f120ea210435905e4444eccfed12f5c249d8a3b460f138c71e4de3bf15aeded48014deaf4956cd8528099de979bc99b279daec8282f14caeb234c24847d449d4ecf796cf6d3b107833372f5289a70794333eb35868aba76e9dc6cf38e58273ce27355d8ac8b4599be0d6007526ded8b82b5ff51b8c2ecb460adfde47a33fc7cd85f2f925c4099361935da2330f0b4f4544e86f194eca43ae895eaf5d7ce430a874412a6c54869793a4c178eb39032d50966f4ae00b210fc2ef65f4d7f17a5db6b9aa5eaee74f76d4842e2224cc52c10c06472dc2a763af54328f7b015801513a41f25b3"
+  },
+  {
+   "name": "cut-in-the-chunk",
+   "how": "one-chunk without its last byte",
+   "expect": {
+    "status": 403,
+    "code": "lan_seal",
+    "sealed": false
+   },
+   "envelopeLength": 544,
+   "envelopeSha256": "8cd0900a5c3668d0ff86642bb9dfaa0466e046c975f063d838c2a3d0344f2c5a",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2002086be2ff030ccf16d1b5328301a9a81055fae889c70fb9518aa301eb2238e0c736e7d8ac0c42e1e22bb41ec0fcb93520d1865634c91b5028317a7bc9f1624fdd2afed52d60a1badcfb1b4d9db9e9297362ec3c69917aa9c725683e3bfcd7971783b04707122722303f3d115cbb9cf0beb315a7d7d064cc84cc2ab335d1362cd1163df37b2835eb14584914aea0b8cf1481fa519d95ad95c668856956e11471d9439daac6c4f8cb629d6dfa34fdbeb30465e227b9c9df81821865c5acd8bb5b64093979d1b58b649cbb6d5252f0762d0ee796a8460439bc813ff3740750f0681a95e65b1fef4b907fb6b1196048e6b7eed14be4dc5981947bc58e377f0aaf98143288fe56e5419f021a50dbbffcfdfd8d49c7636ae5f4d92666608b638a898ab5f120ea210435905e4444eccfed12f5c249d8a3b460f138c71e4de3bf15aeded48014deaf4956cd8528099de979bc99b279daec8282f14caeb234c24847d449d4ecf796cf6d3b107833372f5289a70794333eb35868aba76e9dc6cf38e58273ce27355d8ac8b4599be0d6007526ded8b82b5ff51b8c2ecb460adfde47a33fc7cd85f2f925c4099361935da2330f0b4f4544e86f194eca43ae895eaf5d7ce430a874412a6c54869793a4c178eb39032d50966f4ae00b210fc2ef65f4d7f17a5db6b9aa5eaee74f76d4842e2224cc52c10c06472dc2a763af54328f7b015801513a41f25"
+  },
+  {
+   "name": "last-flag-missing",
+   "how": "the only chunk sealed with the flag 0x00",
+   "expect": {
+    "status": 403,
+    "code": "lan_seal",
+    "sealed": false
+   },
+   "plaintext": "000000d47b226d223a22474554222c2274223a222f726573742f76312f6974656d73222c2268223a7b22616363657074223a226170706c69636174696f6e2f6a736f6e222c226163636570742d70726f66696c65223a22222c226170696b6579223a22222c22617574686f72697a6174696f6e223a22222c2263616368652d636f6e74726f6c223a22222c22636f6e74656e742d70726f66696c65223a22222c22636f6e74656e742d74797065223a22222c22707265666572223a22222c2272616e6765223a22222c22782d757073657274223a22227d7d",
+   "rid": "15262610d19e8eeb800bf9c15524df45",
+   "time": 1800000000,
+   "envelopeLength": 277,
+   "envelopeSha256": "177ec3bb4cdd0135066847f9aa4ac68a21cebec1417f7e393fc2e39f873629c8",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d20015262610d19e8eeb800bf9c15524df453de52c52eb570c4d67d2574831a00c4c581d24907beb6ab21d66fa72992b2352bafff970d9149d7aceaf086f737c90f512b084baac4fa68559a1483b14cf42bdd20a8a5078099e53392c8c07c95dc3c33eb596342b02faedb6ba55befe7f0dafb2e4511437ee98ad35f1e481804c93309e0e5fa3f397b49b11ee87c1e056e756532cf130fc9a39d9ac03ff09f4f3346c12d1b70932d774a6afaa87f709a89a41e5cfe29cc9492c59dbb81bdb1cc7eae0976f71f4cd8a0e6c7952ed99d0d3972254ea5f9a34dcb7ae2a4a88ae1d30c8832a1d117ce4ad6b6d4bde27d0fcd6da4e43af0c423df4a6ca"
+  },
+  {
+   "name": "index-from-one",
+   "how": "the only chunk sealed with index 1",
+   "expect": {
+    "status": 403,
+    "code": "lan_seal",
+    "sealed": false
+   },
+   "plaintext": "000000d47b226d223a22474554222c2274223a222f726573742f76312f6974656d73222c2268223a7b22616363657074223a226170706c69636174696f6e2f6a736f6e222c226163636570742d70726f66696c65223a22222c226170696b6579223a22222c22617574686f72697a6174696f6e223a22222c2263616368652d636f6e74726f6c223a22222c22636f6e74656e742d70726f66696c65223a22222c22636f6e74656e742d74797065223a22222c22707265666572223a22222c2272616e6765223a22222c22782d757073657274223a22227d7d",
+   "rid": "6b5a8fa02a88b2d68e96146cd6e86e19",
+   "time": 1800000000,
+   "envelopeLength": 277,
+   "envelopeSha256": "2ca34993419cf0368ae927366fc6ebc8798885ab3fd9079aaeaefe56cb032f80",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2006b5a8fa02a88b2d68e96146cd6e86e19992f0a15dd3c7dccc144cd4d582f4ead8c65cf5aaaf17731679f26bdc0d4b97ee389ffa1fc33c84c36d71be860f7b97b3311bf8741c9a84e85b807cbe1b6dcd2c296fefa6e6fff1f18507566fb02f6a03fcb6cb62197e6caf9a69b08f21689ae98dfb173e68a257d7f8d16e0570260290d372314252b60928425c259816c1067a699e29b43e75d03e3933e17e8a79a39e41eb3209197964b98acfe44c4b67d8010c55549c0e32f3437d39596e0c0d7c188b0b37cd8e7b7a89fe5ae3c0e9b6aa46de95ff5e68671feda2f5a6b0a8a5732bcc9b0a65f1065f287b7fc90e657ee9dd637fda11b6ed8fa"
+  },
+  {
+   "name": "another-key",
+   "how": "sealed with another session key",
+   "expect": {
+    "status": 403,
+    "code": "lan_seal",
+    "sealed": false
+   },
+   "plaintext": "000000d47b226d223a22474554222c2274223a222f726573742f76312f6974656d73222c2268223a7b22616363657074223a226170706c69636174696f6e2f6a736f6e222c226163636570742d70726f66696c65223a22222c226170696b6579223a22222c22617574686f72697a6174696f6e223a22222c2263616368652d636f6e74726f6c223a22222c22636f6e74656e742d70726f66696c65223a22222c22636f6e74656e742d74797065223a22222c22707265666572223a22222c2272616e6765223a22222c22782d757073657274223a22227d7d",
+   "rid": "ebaf316340c1b5c8c9f5b293e52f4614",
+   "time": 1800000000,
+   "envelopeLength": 277,
+   "envelopeSha256": "e89bb581bf18fcafee3c826c9e1e2e5ddb87de54b57355d06cb19a534173688e",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d200ebaf316340c1b5c8c9f5b293e52f4614f04ed6acfa5bde8db3512e29cad0f2deae0ad713f6e35d72dd10d3815ae1e2cc5c1b4b0ea08c4cc1a01c907965d7b2ee39788d1fe0b6c1539c1b5696e93b5388a9bc3ad202c022290d8439be1e846df4c44b591e3753a2712fd85f1695484f21826efddf9360895c231e2fbe13e0f3254909d6df9689c206d9c07f366925b31de5769d3d26b7c314d833ca41ae2ae416245893b882f54e1dcfd98bcc60c51d9fee5adde971aec0e44ae557d1d5a90fc2b69a6f1f9455cc2f8f8e2f17142b08f08af2063888814806eda649a33d45a1fffb4318c0705d94b028d8edcc2e8f92774506757e8c5d524f"
+  },
+  {
+   "name": "time-too-old",
+   "how": "a correct envelope whose time is 301 seconds before the server clock (server clock = this file's \"time\")",
+   "expect": {
+    "status": 403,
+    "code": "lan_time",
+    "sealed": true
+   },
+   "plaintext": "000000d47b226d223a22474554222c2274223a222f726573742f76312f6974656d73222c2268223a7b22616363657074223a226170706c69636174696f6e2f6a736f6e222c226163636570742d70726f66696c65223a22222c226170696b6579223a22222c22617574686f72697a6174696f6e223a22222c2263616368652d636f6e74726f6c223a22222c22636f6e74656e742d70726f66696c65223a22222c22636f6e74656e742d74797065223a22222c22707265666572223a22222c2272616e6765223a22222c22782d757073657274223a22227d7d",
+   "rid": "5d410c7654364859dcc7baf0d039b702",
+   "time": 1799999699,
+   "envelopeLength": 277,
+   "envelopeSha256": "58be05aa22da7c4811ee4524df6493cb88e5c12f51dc087532bbb34e7631328d",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d0d35d410c7654364859dcc7baf0d039b702241e92d030b39f9e3aeeea2454735a772c979bc58359f840cd65e486a44eec2c4d25fd6d3448296cd5da823b5ee8fb3153a4257f4dde754ec8af33feb6a2b844ea8b73628907624117563f2f628ff64268d41ec3861543141bbbfb8db80257e219b6fe5e9fa8b7b540ab9863cbf7237cf9788dc89c1aadec4b3d8b4d0d4ca3b51bcd5e5e3a6cf3a72775132718d86cc6d1adf5582e86f485382d827056ce3c331255a34493bdf70630fcb9169eb18a4c49737d2dbf2cbacc8ccca42b9e56fe5685b6239f916383d6cf43185c1e0691e5688500ba532fad89177d9118d2903b3ae219f3737386abbf"
+  },
+  {
+   "name": "time-too-new",
+   "how": "a correct envelope whose time is 301 seconds after the server clock",
+   "expect": {
+    "status": 403,
+    "code": "lan_time",
+    "sealed": true
+   },
+   "plaintext": "000000d47b226d223a22474554222c2274223a222f726573742f76312f6974656d73222c2268223a7b22616363657074223a226170706c69636174696f6e2f6a736f6e222c226163636570742d70726f66696c65223a22222c226170696b6579223a22222c22617574686f72697a6174696f6e223a22222c2263616368652d636f6e74726f6c223a22222c22636f6e74656e742d70726f66696c65223a22222c22636f6e74656e742d74797065223a22222c22707265666572223a22222c2272616e6765223a22222c22782d757073657274223a22227d7d",
+   "rid": "83cf49efba4f5067d3d5e5701e81503b",
+   "time": 1800000301,
+   "envelopeLength": 277,
+   "envelopeSha256": "6a45377cd3ff49066c6445ad3405b40062bb36857f8ca146842e5272cb3f7a03",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d32d83cf49efba4f5067d3d5e5701e81503b51f90d22fb00337286dc825106e7a5742cdf1a8841609e4b0267f079fcffc497b726270aa657edf09f8cfc961b02c399dac6cf21c473a83f8c6838b3c0ae3a352bcf4de7c2c86ceb226a6c489f36cb147e9ee20e583d65fab66457b347affa2b1eb34355ded73c38a1fcd7750f9c8bb5a5f0e9d281499bb6526835320faaf529b5e60a2872a800ae30a4a555e6f109645d9bfda75131004d9659db3ab978986fbbfac17087349de48e864383037f63870a6eb45f2e3a66a0c232966aec65e233f9023c3579a30a564ae46ed4f772857639d2af382c3a1bf37c80a240b56b573c353fc2cd90cfc496"
+  },
+  {
+   "name": "second-chunk-cut-off",
+   "how": "two-chunks without its second chunk",
+   "expect": {
+    "status": 403,
+    "code": "lan_seal",
+    "sealed": false
+   },
+   "envelopeLength": 1048637,
+   "envelopeSha256": "2093d52d52865af63a312597cb8a125beff4559b713f0ad4719c716579edda2f",
+   "envelopeFirst64": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2001b92ae511e3749b0ae6be173350fee9be01457a3caaf67ca1707a27ab04dd03bf0fb71",
+   "envelopeLast32": "71a69cf1298a1c32b736c72cb8abe621a39e9950bd8716e0b82d81350b6d0b23"
+  },
+  {
+   "name": "second-chunk-changed",
+   "how": "two-chunks with bit 0 of the first byte of chunk 1 flipped; chunk 0 is good, so its rid counts as used",
+   "expect": {
+    "status": 403,
+    "code": "lan_seal",
+    "sealed": false
+   },
+   "envelopeLength": 1500489,
+   "envelopeSha256": "9528d9be67c1aaec7147e19f08fb6ff755be0340715451582f7b726005638ee4",
+   "envelopeFirst64": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2001b92ae511e3749b0ae6be173350fee9be01457a3caaf67ca1707a27ab04dd03bf0fb71",
+   "envelopeLast32": "1a0ae7e145c9c2d92e8bcb226039224d4668047de11c23ce4a1e40a4ca40ac6b"
+  },
+  {
+   "name": "chunks-swapped",
+   "how": "two-full-chunks with its two chunks exchanged",
+   "expect": {
+    "status": 403,
+    "code": "lan_seal",
+    "sealed": false
+   },
+   "envelopeLength": 2097229,
+   "envelopeSha256": "56cbec7cb5681258c32483bfe497c95e3765fdace706d94f968e2446348dae14",
+   "envelopeFirst64": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2000b8eb1267384b1abb2fa412d697cf2048fc637228371da1de023ec2116e14050446f76",
+   "envelopeLast32": "13b92c1fa880d297027b0d8edda3d088e060971e16b171dde75ff7e4634b8d1a"
+  },
+  {
+   "name": "chunk-of-another-message",
+   "how": "header and chunk 0 of two-chunks, then chunk 1 of two-full-chunks",
+   "expect": {
+    "status": 403,
+    "code": "lan_seal",
+    "sealed": false
+   },
+   "envelopeLength": 2097229,
+   "envelopeSha256": "7147a4565a9c794721df673efb7c8007f9f280c3697ecc313b337179a9946377",
+   "envelopeFirst64": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2001b92ae511e3749b0ae6be173350fee9be01457a3caaf67ca1707a27ab04dd03bf0fb71",
+   "envelopeLast32": "3871b50ec547aff7611c8d1bd820add10059f5fa454a1884e90934a07559150e"
+  },
+  {
+   "name": "key-id-unknown",
+   "how": "the key id is not a live session's",
+   "expect": {
+    "status": 403,
+    "code": "lan_key_unknown",
+    "sealed": false
+   },
+   "plaintext": "000000d47b226d223a22474554222c2274223a222f726573742f76312f6974656d73222c2268223a7b22616363657074223a226170706c69636174696f6e2f6a736f6e222c226163636570742d70726f66696c65223a22222c226170696b6579223a22222c22617574686f72697a6174696f6e223a22222c2263616368652d636f6e74726f6c223a22222c22636f6e74656e742d70726f66696c65223a22222c22636f6e74656e742d74797065223a22222c22707265666572223a22222c2272616e6765223a22222c22782d757073657274223a22227d7d",
+   "rid": "cf681e4a720196f2614030e1594db725",
+   "time": 1800000000,
+   "envelopeLength": 277,
+   "envelopeSha256": "6166e23628987611d04b5991663074ee1acfc0638358e35c7e0d75f31d694e38",
+   "envelope": "57484c32010f9e8d7c6b5a49388271605f4e3d2c1b000000006b49d200cf681e4a720196f2614030e1594db7251e1283a324d6fcaf6c7094d7132061cd7ad59b46f55a40187248ee2b5a26db56023905d3c07f53d3137017dd5d824326146c55672a8581246c468cbb4e79956a6f64e4b6b2858d241a1fde46fc51608ef69035c3274b64dd98427aa465068e93fa743c2927093632256cd12f6de364d53e7a5692265759f89645bbe26e51b64b44fb085826598ccc6629bfaf67f115b12b15d1135c59145ef5f63a6f64d060bb18f76bc60e304d6e7a691e5a4f2cba289f173e39ba3bc6b97387840c5867bfd093979c7ac11f3f82e69f63884d7d056aa19339323f98a9cfd7832f27100f032541877896587726cd"
+  },
+  {
+   "name": "target-not-canonical",
+   "how": "a URL parser would rewrite the target",
+   "expect": {
+    "status": 403,
+    "code": "lan_request_target",
+    "sealed": true
+   },
+   "plaintext": "000000da7b226d223a22474554222c2274223a222f726573742f76312f2e2e2f76312f6974656d73222c2268223a7b22616363657074223a226170706c69636174696f6e2f6a736f6e222c226163636570742d70726f66696c65223a22222c226170696b6579223a22222c22617574686f72697a6174696f6e223a22222c2263616368652d636f6e74726f6c223a22222c22636f6e74656e742d70726f66696c65223a22222c22636f6e74656e742d74797065223a22222c22707265666572223a22222c2272616e6765223a22222c22782d757073657274223a22227d7d",
+   "rid": "279ff1f0e936fe5c5e9fb31abf32f8b6",
+   "time": 1800000000,
+   "envelopeLength": 283,
+   "envelopeSha256": "915b0167c08cec28ec74957c8b3280b8c051305164b1b431390a75242666196c",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d200279ff1f0e936fe5c5e9fb31abf32f8b618c5fd150552bdfa0baa12be7a69493a05c3cd55ae36a210f9ce4b4cd582048ac4ea1389de744ba90dcab287cb83ca8ab40581c2d0b95061a09f7d9fd7c8dd6436476b4666727b23c4ee1bbb86d6501bc10915e0ab337e84544899fd1950ed55c954fe9eab37470c696263cd7140b009f5dda699251cbff278bbfacaf7329e341c3feecaa68716fb1e191e096ff83215bd51f28d16c12a8f3f8b0f11673b825bf7c1f246045d196e3a82c1ba5a5769116ab72fd30ec215a1d1bca27bbc4306d49eaee74ed51c8b363e58c23db2d1282d0c8b0563f8cff4d7b7d827584551098fc56543fc3ff935537b6b66d237e4"
+  },
+  {
+   "name": "token-of-another-session",
+   "how": "the bearer token names another session",
+   "expect": {
+    "status": 403,
+    "code": "lan_session_mismatch",
+    "sealed": true
+   },
+   "plaintext": "000001677b226d223a22474554222c2274223a222f726573742f76312f6974656d73222c2268223a7b22616363657074223a226170706c69636174696f6e2f6a736f6e222c226163636570742d70726f66696c65223a22222c226170696b6579223a22222c22617574686f72697a6174696f6e223a224265617265722065794a68624763694f694a49557a49314e694973496e523563434936496b705856434a392e65794a7a645749694f694a6c654746746347786c496977696332567a63326c76626c39705a434936496a426d4f5755345a44646a4c545a694e5745744e446b7a4f4330344d6a63784c5459774e5759305a544e6b4d6d4d7859694a392e5a586868625842735a51222c2263616368652d636f6e74726f6c223a22222c22636f6e74656e742d70726f66696c65223a22222c22636f6e74656e742d74797065223a22222c22707265666572223a22222c2272616e6765223a22222c22782d757073657274223a22227d7d",
+   "rid": "dcbcdad93a800fd910547df20b345ded",
+   "time": 1800000000,
+   "envelopeLength": 424,
+   "envelopeSha256": "eebf695b10f62c6e146e6efc36cd96fa1c4d3029cbaa51688eaf4bd09a1b342f",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d200dcbcdad93a800fd910547df20b345dedd5fb4f9135837c3ffa7b4e8dd02382a44e10ef0eb4901f0fa694711dd244248d3c20f0674716a4b2f2ec049336be1947db3267c494e6870bc9cab814d13983954dfd8c5fc9411fddc7f80e876c196268aa9151f8fc256b08e20cd2e5a5dcd6355fa94c805f507247775303ef10a634b66fae0d5753072ba9e171855b2101b9ac3b83440559a68b927f01cf4e0eab13f2e6d4b0a9207804cb164d39d4f69d7ab5ee37a591d99a6fa15b5fc0c2f029d54d800b51da9acd201cb818d7abf5f20345918e3aeecad32ecefcb7a0274d3f90c492d13ec3d937d8f01f203197e8bae796f840d1d3cbfdda24d5b84d2209dfcf54e80606785f05b8bbe1a116e26e7322318479ef8d209ec0d8a7a76a22479c4af31f34849da0d95a8d08b3a6a6345d9f0762e767519122f641eaab1c4c60914813f47c0e426e7236aef35bd1af41d091cf40b65265bd061190afd038bbcf4a98686529589008f7681da0ecc3dbf7a7cd56c6ecd27ce42774e9ab20ff4d307d6ead61807ba24e097276a6f946"
+  },
+  {
+   "name": "sent-twice",
+   "how": "request \"one-chunk\" sent a second time, unchanged",
+   "expect": {
+    "status": 403,
+    "code": "lan_replayed",
+    "sealed": true
+   },
+   "requestName": "one-chunk"
+  }
+ ],
+ "brokenAnswers": [
+  {
+   "name": "answer-tag-changed",
+   "how": "answer-one-chunk with bit 0 of the last byte flipped",
+   "sentRid": "2086be2ff030ccf16d1b5328301a9a81",
+   "expect": "discard",
+   "envelopeLength": 339,
+   "envelopeSha256": "888993f60fec451892ad8cb83810e2daf7dcf3221e0b3850543fd8852ddb437b",
+   "envelope": "57484c32027a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2012086be2ff030ccf16d1b5328301a9a81f42cf850b975fa485b14c66c38fdda258276c01c8a9f1c60fda896d31847a3700b203b0facbcf8a56aaefa7ca0895c7a40b7f9b5dea063baaa703b578abf02ead88dc48de702bd12597787bb9f0f53b34427578a75872b13f0ff850f8405c5e5233509b838023bb62a1d7d24a9f06df14c8d7b54a14ccafa6cffdcdff0edeb72ccec455d7434a841dd979067572bd82a138423df9a6d5491cab38c73deea7d6e3fe7b0b87f25cd0510f1fa04cfdacda38cef908ae4b1feb109f0728b2f6451d790d6909fdf78786f2fee3b77f71b3dba1788b8a0910531cccc01e8ecc7f34cd016c647dd03fd2442e86ea32b0720c911b1c451efd2153af8afa88c4a6f0066ca5b22bd06a00b59acb7c64a5ff4be200e165a7049d05b40b365698bbbb5422121b7418d80a343"
+  },
+  {
+   "name": "answer-typed-as-request",
+   "how": "answer-one-chunk with type 0x01",
+   "sentRid": "2086be2ff030ccf16d1b5328301a9a81",
+   "expect": "discard",
+   "envelopeLength": 339,
+   "envelopeSha256": "3dca2ec37ff48e7f98ccee574c1b46328792c83502b5225f9a3c15a641b894ae",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2012086be2ff030ccf16d1b5328301a9a81f42cf850b975fa485b14c66c38fdda258276c01c8a9f1c60fda896d31847a3700b203b0facbcf8a56aaefa7ca0895c7a40b7f9b5dea063baaa703b578abf02ead88dc48de702bd12597787bb9f0f53b34427578a75872b13f0ff850f8405c5e5233509b838023bb62a1d7d24a9f06df14c8d7b54a14ccafa6cffdcdff0edeb72ccec455d7434a841dd979067572bd82a138423df9a6d5491cab38c73deea7d6e3fe7b0b87f25cd0510f1fa04cfdacda38cef908ae4b1feb109f0728b2f6451d790d6909fdf78786f2fee3b77f71b3dba1788b8a0910531cccc01e8ecc7f34cd016c647dd03fd2442e86ea32b0720c911b1c451efd2153af8afa88c4a6f0066ca5b22bd06a00b59acb7c64a5ff4be200e165a7049d05b40b365698bbbb5422121b7418d80a342"
+  },
+  {
+   "name": "request-sent-back",
+   "how": "the phone's own request sent back as the answer",
+   "sentRid": "2086be2ff030ccf16d1b5328301a9a81",
+   "expect": "discard",
+   "envelopeLength": 545,
+   "envelopeSha256": "68369d639a44e0abd93afde71548956ce5ff0bf46f983d528c236972978b0f44",
+   "envelope": "57484c32017a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2002086be2ff030ccf16d1b5328301a9a81055fae889c70fb9518aa301eb2238e0c736e7d8ac0c42e1e22bb41ec0fcb93520d1865634c91b5028317a7bc9f1624fdd2afed52d60a1badcfb1b4d9db9e9297362ec3c69917aa9c725683e3bfcd7971783b04707122722303f3d115cbb9cf0beb315a7d7d064cc84cc2ab335d1362cd1163df37b2835eb14584914aea0b8cf1481fa519d95ad95c668856956e11471d9439daac6c4f8cb629d6dfa34fdbeb30465e227b9c9df81821865c5acd8bb5b64093979d1b58b649cbb6d5252f0762d0ee796a8460439bc813ff3740750f0681a95e65b1fef4b907fb6b1196048e6b7eed14be4dc5981947bc58e377f0aaf98143288fe56e5419f021a50dbbffcfdfd8d49c7636ae5f4d92666608b638a898ab5f120ea210435905e4444eccfed12f5c249d8a3b460f138c71e4de3bf15aeded48014deaf4956cd8528099de979bc99b279daec8282f14caeb234c24847d449d4ecf796cf6d3b107833372f5289a70794333eb35868aba76e9dc6cf38e58273ce27355d8ac8b4599be0d6007526ded8b82b5ff51b8c2ecb460adfde47a33fc7cd85f2f925c4099361935da2330f0b4f4544e86f194eca43ae895eaf5d7ce430a874412a6c54869793a4c178eb39032d50966f4ae00b210fc2ef65f4d7f17a5db6b9aa5eaee74f76d4842e2224cc52c10c06472dc2a763af54328f7b015801513a41f25b3"
+  },
+  {
+   "name": "answer-to-another-request",
+   "how": "a good answer to another rid",
+   "sentRid": "2086be2ff030ccf16d1b5328301a9a81",
+   "expect": "discard",
+   "envelopeLength": 255,
+   "envelopeSha256": "98c246f164ead0ef5583e00682ba8b6f3146b11e3d7a5dbf1d919a46f34d72e5",
+   "envelope": "57484c32027a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2011b92ae511e3749b0ae6be173350fee9be391989ae1d5033da27c0eb325334c512373271584a60d0dab160d36afc42f2c8fe3f3a18c2ff91871a7543daedd52322b51bea0e3ac6f3b80b608c8e0ad49d65ac3e592b6c0a8f20154abfabc47384ae66b15d7da233b8778d7f441f8b31a57a3ec7eef5a6086e3d59ed10b78a725a1bcd01bbcca021c68ea89d535e60182ebcd13945e8a584ed37690676b98a951f73cddbb67859af781f19873f08a9f4406dc591645d8d094b9e685920b7bc2667e2a09af38cd7113beb94bb0c61b82c5903d6e15befaa6d28c2c7d6ff98e5dda6245a1"
+  },
+  {
+   "name": "answer-cut-after-chunk-0",
+   "how": "answer-two-chunks without its second chunk",
+   "sentRid": "2086be2ff030ccf16d1b5328301a9a81",
+   "expect": "discard",
+   "envelopeLength": 1048653,
+   "envelopeSha256": "72a918243229aa121f10852a5ff660a869222f7c5fece2aab31c35eaf0b643c2",
+   "envelopeFirst64": "57484c32027a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2012086be2ff030ccf16d1b5328301a9a8195f3355c8ece298c640a7a22fd27672d446357",
+   "envelopeLast32": "b43605fe3031b1e13528ce7d7c4c00e96415823075c21c0e84ba29a95be97f49"
+  },
+  {
+   "name": "answer-with-a-byte-more",
+   "how": "answer-one-chunk and one zero byte",
+   "sentRid": "2086be2ff030ccf16d1b5328301a9a81",
+   "expect": "discard",
+   "envelopeLength": 340,
+   "envelopeSha256": "35d8747c75638bc551de21c8c7936dce21683bfb7142f71359c8b70a4b3a6cde",
+   "envelope": "57484c32027a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2012086be2ff030ccf16d1b5328301a9a81f42cf850b975fa485b14c66c38fdda258276c01c8a9f1c60fda896d31847a3700b203b0facbcf8a56aaefa7ca0895c7a40b7f9b5dea063baaa703b578abf02ead88dc48de702bd12597787bb9f0f53b34427578a75872b13f0ff850f8405c5e5233509b838023bb62a1d7d24a9f06df14c8d7b54a14ccafa6cffdcdff0edeb72ccec455d7434a841dd979067572bd82a138423df9a6d5491cab38c73deea7d6e3fe7b0b87f25cd0510f1fa04cfdacda38cef908ae4b1feb109f0728b2f6451d790d6909fdf78786f2fee3b77f71b3dba1788b8a0910531cccc01e8ecc7f34cd016c647dd03fd2442e86ea32b0720c911b1c451efd2153af8afa88c4a6f0066ca5b22bd06a00b59acb7c64a5ff4be200e165a7049d05b40b365698bbbb5422121b7418d80a34200"
+  },
+  {
+   "name": "answer-cut-in-the-header",
+   "how": "the first 60 bytes only",
+   "sentRid": "2086be2ff030ccf16d1b5328301a9a81",
+   "expect": "discard",
+   "envelopeLength": 60,
+   "envelopeSha256": "0223d628106e02834d4e86e30fadef97e10dbd7f0690a3a277307b630d3e6eb9",
+   "envelope": "57484c32027a1c2e905b3d4f689a07c1d2e3f40516000000006b49d2012086be2ff030ccf16d1b5328301a9a81f42cf850b975fa485b14c66c38fdda"
+  }
+ ]
+}
