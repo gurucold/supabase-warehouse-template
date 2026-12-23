@@ -709,14 +709,14 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
     if (proving && (!rule.proof || keyId === null || challenge === null || !UUID.test(keyId) || !HEX64.test(challenge))) {
       return plain(403, 'lan_malformed', 'The identity check is malformed', req.method, client);
     }
-    let key: CryptoKey | null = null;
+    let proof: { live: LiveKey; key: CryptoKey } | null = null;
     if (proving) {
       const live = await liveKey(keyId!);
       if (Array.isArray(live)) return plain(...live, req.method, client);
       // An app that got this proof would send its next request, token and all, readable.
       const refusal = sealedOnly(keyId!, live);
       if (refusal) return plain(...refusal, req.method, client);
-      key = await importKey(live.hex, 'sign');
+      proof = { live, key: await importKey(live.hex, 'sign') };
     }
     // Nobody is known here, so nothing waits for room.
     const upload = new Upload(req);
@@ -758,11 +758,16 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
         if (value !== null && VISIBLE.test(value)) out.set(name, signedValue(value));
       }
       const bytes = emptyBodyStatus(answer.status) ? new Uint8Array(0) : answer.pieces.take(answer.pieces.length);
-      if (key) {
+      if (proof) {
+        const bodyHash = await sha256Hex(bytes);
+        // Asked again, with nothing awaited from here until the proof is signed: a sealed message of this session may have been accepted while
+        // this request was on its way.
+        const refusal = sealedOnly(keyId!, proof.live);
+        if (refusal) return plain(...refusal, req.method, client);
         const serverTime = String(Math.floor(clock() / 1000));
-        const text = canonicalProof({ keyId: keyId!, challenge: challenge!, serverTime, status: answer.status, bodyHash: await sha256Hex(bytes) });
+        const text = canonicalProof({ keyId: keyId!, challenge: challenge!, serverTime, status: answer.status, bodyHash });
         out.set('x-lan-server-time', serverTime);
-        out.set('x-lan-proof', toHex(await crypto.subtle.sign('HMAC', key, encoder.encode(text))));
+        out.set('x-lan-proof', toHex(await crypto.subtle.sign('HMAC', proof.key, encoder.encode(text))));
       }
       return new Response(emptyBodyStatus(answer.status) ? null : bytes, { status: answer.status, headers: out });
     } finally {
