@@ -649,6 +649,7 @@ test_files=(
   "$ROOT/tests/wh750_order_once_and_preview.sql" "$ROOT/tests/wh742_delete_grn_dispatch_speed.sql"
   "$ROOT/tests/wh737_733_751_775_money_stock.sql"
   "$ROOT/tests/wh745_746_accountant_pack.sql" "$ROOT/tests/wh747_sensor_record_goes_on.sql"
+  "$ROOT/tests/wh800_alert_mark_of_its_own_stretch.sql"
   "$ROOT/tests/wh748_audit_missing_entries.sql" "$ROOT/tests/wh741_indexes_and_numbering.sql"
   "$ROOT/tests/wh752_765_766_767_sql.sql" "$ROOT/tests/wh765_l21_item_search.sql"
 )
