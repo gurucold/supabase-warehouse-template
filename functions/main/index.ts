@@ -27,6 +27,8 @@ const allowed = new Set([...publicFunctions, ...serviceFunctions, 'get-config', 
 // The temperature report (WH-157) prints it too.
 const letterheadFunctions = new Set(['generate-grn-pdf', 'generate-dispatch-pdf', 'generate-invoice-pdf', 'generate-customer-stock-pdf',
   'generate-temperature-report-pdf']);
+// The answers that tell a phone whether this server encrypts the warehouse network, and with which key (WH-701).
+const encryptionFunctions = new Set(['get-public-config', 'get-config', 'pairing-redeem']);
 // Routes that need capabilities.sensors in the instance manifest (a facility without sensors answers SENSORS_OFF).
 const sensorFunctions = new Set(['generate-temperature-report-pdf']);
 const readLetterhead = letterheadReader({
@@ -145,6 +147,16 @@ Deno.serve(async (req: Request) => {
       const files: [string, string][] = name === 'get-config' ? [['RELEASE_JSON', 'release.json']] : [['RELEASE_JSON', 'release.json'], ['APP_COMPAT_JSON', 'app-compat.json']];
       for (const [variable, file] of files) {
         try { if (directory) extra[variable] = await Deno.readTextFile(`${directory}/${file}`); } catch { console.error(`${name}: ${file} could not be read`); }
+      }
+    }
+    // network-encryption.json (scripts/lan.sh) is there only while this server encrypts the warehouse network. One that is there and cannot be read
+    // is passed on as an empty text, which the functions refuse: without it a phone would take the encryption as turned off.
+    if (encryptionFunctions.has(name) && Deno.env.get('LAN_ENABLED') === 'true') {
+      try { extra.ENCRYPTION_JSON = await Deno.readTextFile(`${Deno.env.get('PUBLIC_DIR')}/network-encryption.json`); } catch (error) {
+        if (!(error instanceof Deno.errors.NotFound)) {
+          console.error(`${name}: network-encryption.json could not be read`);
+          extra.ENCRYPTION_JSON = '';
+        }
       }
     }
     // Central sign-in with keys from a file of the installation instead of a

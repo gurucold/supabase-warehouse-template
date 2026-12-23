@@ -5,11 +5,14 @@
 //   proof = HMAC-SHA256(secret, "WH-PAIR-PROOF-1\n" + code + "\n" + nonce)                      (hex)
 //   key   = HKDF-SHA256(ikm = secret, salt = the 32 nonce bytes, info = "WH-PAIR-KEY-1", 32 bytes)
 //   ciphertext = AES-256-GCM(key, iv, JSON of the session, additional data = "WH-PAIR-1\n" + code + "\n" + nonce)   (hex, tag at the end)
+// A local-only facility has no https, so a server that encrypts the warehouse network (WH-701) says so here, inside the sealed session: the fields
+// `lan_encryption` (true), `instance_id` and `lan_server_key` (its public key, 64 hexadecimal digits).
 // A code is spent by its first good redeem (public.redeem_pairing_code, migration 170): a second use, an expired or replaced code and an
 // unknown one all answer 409 PAIRING_CODE_INVALID. Only a local-only facility answers at all.
 import { restBaseUrl } from '../_shared/rest-url.ts';
 import { securityHeaders } from '../_shared/security-headers.ts';
 import { clientAddress, clientDeviceName, clientUserAgent } from '../_shared/client-info.ts';
+import { publishedEncryption } from '../_shared/network-encryption.ts';
 
 const headers = { ...securityHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
 const respond = (body: unknown, status = 200, extra: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { ...headers, ...extra } });
@@ -44,8 +47,12 @@ export async function handle(req: Request, env: (name: string) => string | undef
   const url = env('SUPABASE_URL');
   const key = env('SUPABASE_SERVICE_ROLE_KEY');
   if (!url || !key) return respond({ success: false, error: 'Unavailable' }, 503);
-  let result: { ok: boolean; code?: string; secret?: string; session?: unknown };
+  let result: { ok: boolean; code?: string; secret?: string; session?: Record<string, unknown> };
+  let facility: Record<string, unknown> = {};
   try {
+    // Before the code is spent: a phone paired without this would send readable messages to a server that encrypts.
+    const encryption = publishedEncryption(env('ENCRYPTION_JSON'));
+    if (encryption) facility = { lan_encryption: true, instance_id: encryption.instanceId, lan_server_key: encryption.publicKey };
     const response = await doFetch(`${restBaseUrl(url, env('SUPABASE_REST_URL'))}/rpc/redeem_pairing_code`, {
       method: 'POST', headers: { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ p_code: code, p_ip: clientAddress(req), p_user_agent: clientUserAgent(req),
@@ -60,7 +67,7 @@ export async function handle(req: Request, env: (name: string) => string | undef
     return respond({ success: false, code: 'PAIRING_CODE_INVALID', error: 'This code was used or has expired. Ask for a new one.' }, 409);
   }
   try {
-    return respond({ success: true, data: await seal(String(result.secret), code, nonce, result.session) });
+    return respond({ success: true, data: await seal(String(result.secret), code, nonce, { ...result.session, ...facility }) });
   } catch {
     // The code is spent and the session exists but cannot be delivered: the person asks for a new code.
     return respond({ success: false, error: 'Unavailable' }, 503);

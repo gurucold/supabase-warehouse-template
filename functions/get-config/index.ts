@@ -6,6 +6,7 @@ import { lanOrigin } from '../_shared/lan-url.ts';
 import { parseRelease } from '../_shared/release-info.ts';
 import { verifyRequest } from '../_shared/jwt.ts';
 import { lanKeyFor } from '../_shared/lan-key.ts';
+import { publishedEncryption, serverKeyFor } from '../_shared/network-encryption.ts';
 
 Deno.serve(async (req: Request) => {
   if (req.method !== 'GET') return new Response('Method not allowed', { status: 405, headers: securityHeaders });
@@ -41,6 +42,8 @@ Deno.serve(async (req: Request) => {
     // The LAN fallback address (plain http, owner decision of 2026-10-26), only while the operator has it on. The app uses it after a
     // transport failure of the public address and not otherwise. get-public-config never carries it.
     const lan = lanOrigin({ enabled: Deno.env.get('LAN_ENABLED'), address: Deno.env.get('LAN_BIND_IP'), port: Deno.env.get('LAN_HTTP_PORT') });
+    // Encrypted messages on the warehouse network (WH-701), as in get-public-config: the capability while they work, and the server's public key.
+    const encryption = publishedEncryption(Deno.env.get('ENCRYPTION_JSON'));
     return new Response(JSON.stringify({ success: true, data: {
       apiKeys: { supabase: { url: baseUrl, anonKey: Deno.env.get('SUPABASE_ANON_KEY') } },
       features: {
@@ -60,6 +63,7 @@ Deno.serve(async (req: Request) => {
       support: { email: contact(settings.support_email), phone: contact(settings.support_phone), appName: settings.app_name || 'Warehouse Manager' },
       contact: adminContact,
       ...(lanKey ? { lanKey } : {}),
+      ...(encryption ? { capabilities: { lanEncryption: true } } : {}), ...serverKeyFor(req, baseUrl, encryption),
     }, timestamp: new Date().toISOString() }), {
       headers: { ...securityHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
     });
