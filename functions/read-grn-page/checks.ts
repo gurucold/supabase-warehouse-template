@@ -45,8 +45,9 @@ function doubt(field: Field, isCut: boolean, lineStruck = false): Reason | false
   return field.doubt && !(lineStruck && isStruck(field)) && 'hardToRead';
 }
 
-// The box is cut off and nothing else is said about it: a doubt of the reader's, if there is one, is about that alone.
-const WRITTEN = /hard to read|illegible|overwritten/i;
+// The box is cut off and nothing else is said about it: a doubt of the reader's, if there is one, is about that alone. Words about how the
+// writing looks, or how much of it can be read, say that something is written there; "partly cut off" does not.
+const WRITTEN = /(?:hard|difficult) to read|legible|readable|overwritten|ambiguous|faint|faded|unclear|not clear|smudg|smear|blur|scribbl|part(?:ial| of (?:a|the)) (?:name|word|text|letter|writing)/i;
 const isOnlyCut = (field: Field, isCut: boolean): boolean => doubt(field, isCut) === 'cutOff'
   && (!field.doubt || (CUT.test(field.reason) && !STRUCK.test(field.reason) && !WRITTEN.test(field.reason)));
 
