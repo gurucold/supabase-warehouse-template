@@ -390,6 +390,11 @@ case "$1" in
   inspect) echo true; exit 0 ;;
   compose)
     case "$*" in
+      # WH-819: whether a signer runs (FAKE_NO_SIGNER=yes: it does not; FAKE_FAIL_PS_SIGNER=yes: Docker cannot say).
+      *' ps -q lan-signer')
+        if [ "\${FAKE_FAIL_PS_SIGNER:-}" = yes ]; then echo 'fake: docker did not answer' >&2; exit 1; fi
+        if [ "\${FAKE_NO_SIGNER:-}" != yes ]; then echo defdefdefdef; fi
+        exit 0 ;;
       *' ps -q gateway'|*' ps -q functions') if [ "\${FAKE_STOPPED:-}" = yes ]; then exit 0; fi; echo abcabcabcabc; exit 0 ;;
       *'ps --all --format'*gateway-lan|*'ps --all --format'*lan-signer) printf '%s\\n' "\${FAKE_LAN_STATE-running healthy}"; exit 0 ;;
       # WH-701: whether the database has migration 323 (t, f, or nothing: the database did not answer), and the signer's own health answer.
@@ -1377,14 +1382,106 @@ test('setup makes the signer new once on Windows (WSL2) too, where the fallback 
   } finally { clean(f); }
 });
 
-test('setup is not stopped where the host no longer has the address of the fallback, and says so', () => {
+// The ways `lan.sh start` leaves without starting the listener while the fallback is on: what differs from a facility where it was started, and
+// what is said about it.
+const GONE = JSON.stringify([{ name: 'ens33', address: '192.168.77.9', prefix: 24, defaultRoute: true }]);
+const NOT_STARTED = {
+  'the host no longer has the address': { extra: { WAREHOUSE_LAN_INTERFACES: GONE }, warning: /Warning: LAN fallback: this host no longer has 192\.168\.77\.5,.*The public services are not affected\./ },
+  'the address is not a private one': { edit: text => text.replace(/^LAN_BIND_IP=.*$/m, 'LAN_BIND_IP=8.8.8.8'), warning: /Warning: LAN fallback: LAN_BIND_IP is "8\.8\.8\.8", which is not a private IPv4 address,.*The public services are not affected\./ },
+  'compose.env lost the lan profile': { edit: text => text.replace(/^COMPOSE_PROFILES=.*\n/m, ''), warning: null },
+};
+const KEPT = ['config/lan-encryption/settings.json', 'config/lan-encryption/private.key', SAID];
+const kept = f => Object.fromEntries(KEPT.map(path => [path, readFileSync(join(f.state, path), 'utf8')]));
+const SIGNER_ASKED = / ps -q lan-signer$/m;
+
+// A facility whose listener ran encrypted, then changed as `ending` says.
+function notStarted(ending) {
   const f = fixture();
+  assert.equal(f.lan(['on', 'auto'], { ...ENCRYPTED, FAKE_SIGNER_HEALTH: signerHealth(f.state) }).status, 0);
+  if (ending.edit) writeFileSync(f.envPath, ending.edit(f.env()), { mode: 0o600 });
+  return f;
+}
+
+for (const [name, ending] of Object.entries(NOT_STARTED)) {
+  test(`setup makes a running signer new once where ${name}: keys, settings and what phones were told stay, and setup goes on`, () => {
+    const f = notStarted(ending);
+    try {
+      const before = kept(f);
+      const at = join(f.scratch, 'at-new-signer');
+      const run = setupStartStep(f, { extra: { ...ending.extra, FAKE_AT_NEW_SIGNER: at } });
+      assert.equal(run.status, 0, run.stderr);
+      assert.deepEqual(forced(run.calls).map(line => NEW_SIGNER.test(line)), [true], run.calls);
+      assert.doesNotMatch(run.calls, / exec /, 'nothing is asked of a container');
+      assert.equal(run.calls.split('\n').some(line => USUAL_UP.test(line)), false, 'the listener is not started');
+      assert.equal(readFileSync(`${at}.settings.json`, 'utf8'), before['config/lan-encryption/settings.json']);
+      assert.equal(readFileSync(`${at}.network-encryption.json`, 'utf8'), before[SAID]);
+      assert.deepEqual(kept(f), before);
+      if (ending.warning) assert.match(run.stderr, ending.warning);
+      else assert.doesNotMatch(run.stderr, /LAN fallback/);
+      assert.doesNotMatch(run.stderr, /was not started anew/);
+      assert.equal(run.stdout.trimEnd().split('\n').at(-1), 'optional services see: unset', 'setup went on');
+    } finally { clean(f); }
+  });
+
+  test(`where ${name}, no signer that runs means none is made new, and without setup's variable nothing is, nor is Docker asked`, () => {
+    const f = notStarted(ending);
+    try {
+      const none = setupStartStep(f, { extra: { ...ending.extra, FAKE_NO_SIGNER: 'yes' } });
+      assert.equal(none.status, 0, none.stderr);
+      assert.match(none.calls, SIGNER_ASKED);
+      assert.deepEqual(forced(none.calls), []);
+      for (const extra of [{}, { FAKE_FAIL_PS_SIGNER: 'yes' }, { WAREHOUSE_LAN_NEW_SIGNER: 'no' }]) {
+        const from = f.calls().length;
+        const run = f.lan(['start'], { ...ending.extra, ...extra });
+        assert.equal(run.status, 0, run.stderr);
+        assert.deepEqual(forced(f.calls().slice(from)), [], JSON.stringify(extra));
+        assert.doesNotMatch(f.calls().slice(from), SIGNER_ASKED, JSON.stringify(extra));
+      }
+    } finally { clean(f); }
+  });
+
+  test(`where ${name}, a signer Docker cannot speak for is made new all the same, and a failure is a warning with the repair`, () => {
+    const f = notStarted(ending);
+    try {
+      const unknown = setupStartStep(f, { extra: { ...ending.extra, FAKE_FAIL_PS_SIGNER: 'yes' } });
+      assert.equal(unknown.status, 0, unknown.stderr);
+      assert.equal(forced(unknown.calls).length, 1, unknown.calls);
+      const failed = setupStartStep(f, { extra: { ...ending.extra, FAKE_FAIL_NEW_SIGNER: 'yes' } });
+      assert.equal(failed.status, 0, failed.stderr);
+      assert.equal(forced(failed.calls).length, 1, failed.calls);
+      assert.ok(failed.stderr.split('\n').includes(REPAIR), failed.stderr);
+      assert.equal(failed.stdout.trimEnd().split('\n').at(-1), 'optional services see: unset', 'setup went on');
+      const byStart = f.lan(['start'], { ...ending.extra, WAREHOUSE_LAN_NEW_SIGNER: 'yes', FAKE_FAIL_NEW_SIGNER: 'yes' });
+      assert.equal(byStart.status, 0, byStart.stderr);
+    } finally { clean(f); }
+  });
+
+  test(`after a setup where ${name}, the address back, neither start, on nor follow makes the signer new again`, () => {
+    const f = notStarted(ending);
+    try {
+      assert.equal(setupStartStep(f, { extra: ending.extra }).status, 0);
+      const from = f.calls().length;
+      assert.equal(f.lan(['on', 'auto']).status, 0);
+      assert.equal(f.lan(['start']).status, 0);
+      assert.equal(f.lan(['follow'], { FAKE_LAN_STATE: '' }).status, 0);
+      assert.match(f.calls().slice(from), / up -d --no-deps --wait --wait-timeout 60 lan-signer gateway-lan$/m, 'the listener was started');
+      assert.deepEqual(forced(f.calls().slice(from)), []);
+    } finally { clean(f); }
+  });
+}
+
+test('setup\'s variable makes nothing new with LAN_ENABLED=false, even where a signer still runs', () => {
+  const f = notStarted({ edit: text => text.replace(/^LAN_ENABLED=.*$/m, 'LAN_ENABLED=false') });
   try {
-    assert.equal(f.lan(['on', 'auto']).status, 0);
-    const run = setupStartStep(f, { extra: { WAREHOUSE_LAN_INTERFACES: JSON.stringify([{ name: 'ens33', address: '192.168.77.9', prefix: 24, defaultRoute: true }]) } });
-    assert.equal(run.status, 0, run.stderr);
-    assert.match(run.stderr, /Warning: LAN fallback: this host no longer has 192\.168\.77\.5,.*The public services are not affected\./);
-    assert.equal(run.stdout.trimEnd().split('\n').at(-1), 'optional services see: unset', 'setup went on');
+    for (const extra of [{}, { WAREHOUSE_LAN_INTERFACES: GONE }]) {
+      const from = f.calls().length;
+      const run = f.lan(['start'], { ...extra, WAREHOUSE_LAN_NEW_SIGNER: 'yes' });
+      assert.equal(run.status, 0, run.stderr);
+      assert.deepEqual(forced(f.calls().slice(from)), []);
+    }
+    const setup = setupStartStep(f);
+    assert.equal(setup.status, 0, setup.stderr);
+    assert.deepEqual(forced(setup.calls), []);
   } finally { clean(f); }
 });
 
