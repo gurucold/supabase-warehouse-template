@@ -189,6 +189,8 @@ class BodyLimit extends Error {
 type Hold = { bytes: number };
 /** Status, code and message of a refusal. */
 type Refusal = [number, string, string];
+/** The key (hex) of a live session, and whether the session has sent sealed messages before (never asked while version 2 is off). */
+type LiveKey = { hex: string; sealed: boolean };
 
 /** Bytes that came in pieces, taken out in parts of any length; a piece is let go of as soon as it was taken. */
 class Pieces {
@@ -285,7 +287,10 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
   // cannot be sent again after a restart.
   const startedSeconds = Math.floor(startWall / 1000);
   const remembered = new Map<string, number>();
-  const lookups = new Map<string, Promise<string | null>>();
+  const lookups = new Map<string, Promise<LiveKey | null>>();
+  // The sessions whose sealed message this service accepted (one short text each). It holds from the moment of the first one: a lookup that
+  // was on its way then still says "not sealed", and the mark in the database may not be writable.
+  const sealedHere = new Set<string>();
   let held = 0;
 
   const reserve = (hold: Hold, bytes: number): boolean => {
@@ -329,8 +334,8 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
     return pieces.take(pieces.length);
   }
 
-  async function fetchKey(keyId: string): Promise<string | null> {
-    const response = await deps.fetch(`${restUrl}/rpc/lan_signing_key`, {
+  async function askDatabase(name: string, keyId: string): Promise<unknown> {
+    const response = await deps.fetch(`${restUrl}/rpc/${name}`, {
       method: 'POST',
       headers: { apikey: serviceKey!, authorization: `Bearer ${serviceKey}`, 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({ p_key_id: keyId }),
@@ -341,15 +346,21 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
       await response.body?.cancel().catch(() => {});
       throw new Error(`HTTP ${response.status}`);
     }
-    const value = await response.json();
+    return response.json();
+  }
+
+  // With version 2 off the key alone is asked for, as before, so nothing here needs migration 323.
+  async function fetchKey(keyId: string): Promise<LiveKey | null> {
+    const value = await askDatabase(sealed ? 'lan_session_key' : 'lan_signing_key', keyId);
     if (value === null) return null;
-    if (typeof value === 'string' && HEX64.test(value)) return value;
+    const found = (sealed ? value : { key: value, sealed: false }) as { key?: unknown; sealed?: unknown };
+    if (typeof found.key === 'string' && HEX64.test(found.key) && typeof found.sealed === 'boolean') return { hex: found.key, sealed: found.sealed };
     throw new Error('unexpected answer');
   }
 
   // No cache: a key ended by a sign-out or a revocation is refused from the next request on. Requests for the same key that arrive
   // while a lookup runs share it.
-  function lookup(keyId: string): Promise<string | null> {
+  function lookup(keyId: string): Promise<LiveKey | null> {
     let pending = lookups.get(keyId);
     if (!pending) {
       pending = fetchKey(keyId).finally(() => lookups.delete(keyId));
@@ -358,14 +369,30 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
     return pending;
   }
 
-  /** The key (hex) of a live session, or the refusal, which cannot be signed or sealed. */
-  async function liveKey(keyId: string): Promise<string | Refusal> {
-    let hex: string | null;
-    try { hex = await lookup(keyId); } catch (error) {
+  /** The key of a live session, or the refusal, which cannot be signed or sealed. */
+  async function liveKey(keyId: string): Promise<LiveKey | Refusal> {
+    let live: LiveKey | null;
+    try { live = await lookup(keyId); } catch (error) {
       deps.log(`lan-signer: key lookup failed (${error instanceof Error ? error.message : 'error'})`);
       return [503, 'lan_key_lookup', 'The warehouse network key could not be checked'];
     }
-    return hex ?? [403, 'lan_key_unknown', 'This warehouse network key is not known here'];
+    return live ?? [403, 'lan_key_unknown', 'This warehouse network key is not known here'];
+  }
+
+  /** The refusal of version 1 under the key of a session that has sent a sealed message (WH-701). It is never signed. */
+  const sealedOnly = (keyId: string, live: LiveKey): Refusal | null => live.sealed || sealedHere.has(keyId)
+    ? [403, 'lan_sealed_only', 'This session sends encrypted requests only'] : null;
+
+  /** Marks the session at its first accepted sealed message, here at once and in the database, or gives the refusal of that message: with no
+   * mark there, a restart would take readable requests under this key again. Later messages find the mark with the key. */
+  async function markSealed(keyId: string): Promise<Refusal | null> {
+    sealedHere.add(keyId);
+    try {
+      return await askDatabase('lan_mark_sealed', keyId) === true ? null : [403, 'lan_key_unknown', 'This warehouse network key is not known here'];
+    } catch (error) {
+      deps.log(`lan-signer: a session could not be marked (${error instanceof Error ? error.message : 'error'})`);
+      return [503, 'lan_state', 'The warehouse network listener cannot record the request'];
+    }
   }
 
   /** The refusal of a request time outside the window or before this service started. */
@@ -465,9 +492,12 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
     }
     let key: CryptoKey | null = null;
     if (proving) {
-      const hex = await liveKey(keyId!);
-      if (typeof hex !== 'string') return plain(...hex, req.method, client);
-      key = await importKey(hex, 'sign');
+      const live = await liveKey(keyId!);
+      if (Array.isArray(live)) return plain(...live, req.method, client);
+      // An app that got this proof would send its next request, token and all, readable.
+      const refusal = sealedOnly(keyId!, live);
+      if (refusal) return plain(...refusal, req.method, client);
+      key = await importKey(live.hex, 'sign');
     }
     const hold: Hold = { bytes: 0 };
     try {
@@ -552,15 +582,19 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
         if (error instanceof BodyLimit && error.reason === 'busy') return plain(503, 'lan_busy', 'The warehouse network listener is busy', method, client);
         return plain(413, 'lan_body_too_large', 'Request size limit exceeded', method, client);
       }
-      const hex = await liveKey(keyId);
-      if (typeof hex !== 'string') return plain(...hex, method, client);
+      const live = await liveKey(keyId);
+      if (Array.isArray(live)) return plain(...live, method, client);
       const text = canonicalRequest({ method, target, keyId, time, requestId, bodyHash: await sha256Hex(body), header: name => req.headers.get(name) });
       // WebCrypto's verify compares in constant time.
-      const valid = await crypto.subtle.verify('HMAC', await importKey(hex, 'verify'), fromHex(signature), encoder.encode(text));
+      const valid = await crypto.subtle.verify('HMAC', await importKey(live.hex, 'verify'), fromHex(signature), encoder.encode(text));
       if (!valid) return plain(403, 'lan_signature', 'The request signature is not valid', method, client);
 
+      const key = await importKey(live.hex, 'sign');
+      // Asked here because nothing is awaited from here until the request is passed on: a sealed message accepted before that counts.
+      const readable = sealedOnly(keyId, live);
+      if (readable) return plain(...readable, method, client);
+
       // From here the request is the key holder's own: every answer, a refusal included, is signed.
-      const key = await importKey(hex, 'sign');
       const refuse = (status: number, code: string, message: string) => signedRefusal(key, keyId, requestId, status, code, message, method, client);
       const now = clock();
       const seconds = Number(time);
@@ -717,9 +751,9 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
       if (!header || (declared !== null && !isChunkedLength(declared - REQUEST_HEADER_BYTES))) return await malformed();
 
       const keyId = uuidOf(header.keyId);
-      const hex = await liveKey(keyId);
-      if (typeof hex !== 'string') return await refuse(hex);
-      const sessionKey = fromHex(hex);
+      const live = await liveKey(keyId);
+      if (Array.isArray(live)) return await refuse(live);
+      const sessionKey = fromHex(live.hex);
       const key = await requestKey(sessionKey, header.rid);
 
       // The body goes into one buffer, made once when the request says how long it is (it always does behind gateway-lan when the phone
@@ -768,6 +802,11 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
         return await refuse([403, 'lan_request_target', 'The request target is not in canonical form']);
       }
       if (isForeignToken(request.headers.authorization, keyId)) return await refuse([403, 'lan_session_mismatch', 'The token belongs to another session']);
+      if (!live.sealed) {
+        const refusal = await markSealed(keyId);
+        if (refusal?.[1] === 'lan_key_unknown') to = null; // the session ended meanwhile: as if the lookup had said so
+        if (refusal) return await refuse(refusal);
+      }
 
       const headers = innerHeaders(client, name => request.headers[name]);
       const answerHold: Hold = { bytes: 0 };
@@ -797,11 +836,11 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
     const keyId = req.headers.get('x-lan-key-id') ?? '';
     const challenge = req.headers.get('x-lan-challenge') ?? '';
     if (!UUID.test(keyId) || !HEX64.test(challenge)) return plain(403, 'lan_malformed', 'The identity check is malformed', req.method, client);
-    const hex = await liveKey(keyId);
-    if (typeof hex !== 'string') return plain(...hex, req.method, client);
+    const live = await liveKey(keyId);
+    if (Array.isArray(live)) return plain(...live, req.method, client);
     const serverTime = String(Math.floor(clock() / 1000));
     const text = canonicalSealedProof({ keyId, challenge, serverTime, instanceId });
-    const proof = toHex(await crypto.subtle.sign('HMAC', await importKey(hex, 'sign'), encoder.encode(text)));
+    const proof = toHex(await crypto.subtle.sign('HMAC', await importKey(live.hex, 'sign'), encoder.encode(text)));
     return new Response(null, { status: 200, headers: { 'cache-control': 'no-store', 'x-lan-server-time': serverTime, 'x-lan-proof': proof } });
   }
 

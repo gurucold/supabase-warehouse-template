@@ -666,8 +666,8 @@ unchanged. It replaces rule 2 of the hand-off below (the `instanceId` probe) wit
 The signer can also take a request, and give its answer, as one encrypted message ("version 2"). **No installation does this yet:**
 `docker/lan-signer/index.ts` does not turn it on, there is no setting for it, and nothing announces it. Until a later release turns it
 on, `POST /lan/2` and `GET /lan/2/proof` get the 403 `lan_not_signed` of any address the signer does not know, and an app must not use
-them. The signed requests above are unchanged either way. What the code does once it is on (`docker/lan-signer/envelope.ts`,
-`docker/lan-signer/signer.ts`):
+them. Once it is on, the signed requests above stay as they are for every session that sends no encrypted one (item 5). What the code
+does then (`docker/lan-signer/envelope.ts`, `docker/lan-signer/signer.ts`):
 
 1. **Request and answer.** `POST <lan>/lan/2`, the body an envelope. A sealed answer is HTTP 200, `application/octet-stream`; the real
    status and headers are inside.
@@ -690,6 +690,11 @@ them. The signed requests above are unchanged either way. What the code does onc
    chunks, and nothing is passed on before the last chunk has opened. The limits (50 MB, 52 MB) count the HTTP body, not the envelope.
    The codes are those of item 6 above, sealed where item 6 says signed, plus an unsealed 403 `lan_seal` (a chunk does not open).
    `lan_malformed`, `lan_key_unknown`, `lan_key_lookup` and 413 are never sealed; `lan_busy` is sealed once chunk 0 has opened.
+5. **No way back to the readable format.** The session is marked in the database (migration 323) when its first sealed request is
+   accepted, before that request is passed on. From then on a signed request of that session, and the proof of item 3 above for its key,
+   get an unsigned 403 `lan_sealed_only`; nothing clears the mark while the session lives. A signed request that was passed on before
+   that still gets its answer. When the mark cannot be written, the sealed request is refused (sealed 503 `lan_state`) and not passed on.
+   A session that never sends a sealed request is not affected.
 
 ## Writes: refusals, version tokens, request codes and locks
 
