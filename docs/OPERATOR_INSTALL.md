@@ -1796,7 +1796,8 @@ operator lock, requires a healthy database, and then:
    container `gateway-lan` when one exists, which holds the keys too (a failure there is a warning that names the repair: the rotation
    itself stands); and runs `node scripts/doctor.mjs --local`. Before that container it makes a new server key for the encrypted warehouse
    network (`config/lan-encryption/private.key`): phones learn it when they sign in again over the internet; in a local-only facility each phone
-   is paired again.
+   is paired again. Where the two containers do not exist or did not start, phones that were told of the encryption are told the new key all the
+   same (it says so), and the signer takes it at its next start (`bash scripts/lan.sh start`).
 
 Consequences: every signed-in device is logged out and must complete OTP login again; any copied anon key is invalid and
 `get-public-config` advertises the new one; the service key changes. A failure before step 3 leaves the file and database

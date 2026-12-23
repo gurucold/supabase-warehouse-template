@@ -345,7 +345,9 @@ the fallback; `bash scripts/lan.sh encryption off` turns it off and `encryption 
   signer are all there. Phones are told (`public/network-encryption.json`, read by the functions at each answer) only after the running signer
   has said itself that it encrypts under this key. If anything is missing the listener serves signed requests as before, with a warning, and
   phones are told nothing. What phones were told is not taken back because something does not answer, only when the signer says that it
-  does not encrypt: a phone that was told goes back to readable requests only on the server's own word over https.
+  does not encrypt: a phone that was told goes back to readable requests only on the server's own word over https. For the same reason a key that
+  `rotate-keys.sh` made new while no signer could say so replaces the old one in what phones are told at once: saying nothing meanwhile would end the
+  encryption for them, and the old key opens nothing here any more.
 - *A lost or changed key.* Phones keep the public key. With another private key (a restore without `lan-server.key` onto a new host, a deleted file,
   `rotate-keys.sh`) signed-in phones go on as before; a phone that signs in with a code during an outage is refused until it has reached the
   server over the internet, scans the QR code, or in a local-only facility is paired again. Whoever reads the private key, from the host or from a

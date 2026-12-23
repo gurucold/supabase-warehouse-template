@@ -12,6 +12,7 @@
 //   public/network-encryption.json      what phones are told (the functions read it at every answer): the instance id and the public key. It is
 //       written only after the running signer has said itself that it encrypts under this key. A phone that has read it over the internet sends
 //       nothing readable to this server any more, so it goes only when the encryption is off, and never because something did not answer.
+//       A key that rotate-keys.sh made new while no signer could say so is named in it at once (correctStatement).
 //
 // The private key has mode 0640, in a directory that is 0750, inside the state (0700): on the host nobody but the operator reaches it. The one container
 // that mounts the directory runs as a root without rights over other owners' files (docker-compose.yml, lan-signer) and reads it as a member of the
@@ -24,6 +25,7 @@
 //   node scripts/lan-encryption.mjs on|off STATE       the operator's choice (lan.sh encryption on|off)
 //   node scripts/lan-encryption.mjs status STATE       one line (lan.sh status)
 //   node scripts/lan-encryption.mjs renew STATE        (rotate-keys.sh) a new key in place of the old one
+//   node scripts/lan-encryption.mjs correct STATE      (rotate-keys.sh, after the signer's start) phones that were told a key are told the state's own
 //   node scripts/lan-encryption.mjs restore STATE FILE (restore.sh, restore-host.sh) the key of a backup, where the state has none
 import { chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
@@ -166,10 +168,22 @@ export function publishEncryption(state, health) {
     return 'off';
   }
   const path = join(state, STATEMENT_FILE);
-  const text = `${JSON.stringify({ instanceId: settings.instanceId, publicKey: settings.publicKey })}\n`;
+  const text = statementText(settings);
   const before = stat(path)?.isFile() ? readFileSync(path, 'utf8') : null;
   if (before !== text) store(path, text, 0o644);
   return before === null ? 'new' : 'on';
+}
+
+const statementText = ({ instanceId, publicKey }) => `${JSON.stringify({ instanceId, publicKey })}\n`;
+
+/** After a new key that no signer has said it uses (its container is missing or did not start): phones that were told a key are told the state's own, which
+ * the signer takes at its next start; nothing here opens a message for the old one any more. The statement is not removed meanwhile: a phone reads an answer
+ * without it as the end of the encryption, and would send readable requests. Phones that were told nothing are told nothing. True when it was corrected. */
+export function correctStatement(state) {
+  const statement = readJson(join(state, STATEMENT_FILE)), key = readServerKey(state);
+  if (!statement || !key || statement.publicKey === publicKeyOf(key)) return false;
+  store(join(state, STATEMENT_FILE), statementText({ ...statement, publicKey: publicKeyOf(key) }), 0o644);
+  return true;
 }
 
 /** The operator's choice, kept in compose.env and so in every backup. It takes effect when the signer starts next (lan.sh encryption does that at once). */
@@ -194,7 +208,7 @@ export function encryptionStatus(state) {
 }
 
 // ---------------------------------------------------------------- command line
-const USAGE = 'Usage: node scripts/lan-encryption.mjs prepare STATE yes|no|unknown | publish STATE | withdraw STATE | on STATE | off STATE | status STATE | renew STATE | restore STATE FILE';
+const USAGE = 'Usage: node scripts/lan-encryption.mjs prepare STATE yes|no|unknown | publish STATE | withdraw STATE | on STATE | off STATE | status STATE | renew STATE | correct STATE | restore STATE FILE';
 
 if (isMain(import.meta.url)) {
   try {
@@ -215,6 +229,8 @@ if (isMain(import.meta.url)) {
     else if (command === 'renew') {
       renewServerKey(state);
       console.log('Made a new server key for the encrypted warehouse network.');
+    } else if (command === 'correct') {
+      if (correctStatement(state)) console.log('Phones are told the new server key already. The LAN signer does not run with it yet: it takes it at its next start (bash scripts/lan.sh start).');
     } else if (command === 'restore') {
       if (restoreServerKey(state, rest[0])) console.log('Restored the server key of the encrypted warehouse network from the backup.');
     } else throw new Error(USAGE);

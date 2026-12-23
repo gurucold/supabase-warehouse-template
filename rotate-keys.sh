@@ -91,6 +91,8 @@ if [[ -n "$(compose --profile lan ps -a -q gateway-lan 2>/dev/null || true)" || 
     lan_stale=true
   fi
 fi
+# Without a container of the two, or when they did not start, nobody told the phones the new key above, and they must not go on learning the old one.
+node "$ROOT/scripts/lan-encryption.mjs" correct "$state" || echo 'Warning: phones may still be told the old server key of the encrypted warehouse network (message above). Repair: bash scripts/lan.sh start' >&2
 node "$ROOT/scripts/doctor.mjs" --local
 if [[ "$lan_stale" == true ]]; then
   echo 'Warning: the LAN fallback (gateway-lan and lan-signer) was not recreated and still holds the OLD keys: every request over the LAN path is refused until it is. The rotation itself is complete. Repair: bash scripts/lan.sh on auto (or: bash scripts/compose.sh --profile lan up -d --force-recreate --no-deps lan-signer gateway-lan), then node scripts/doctor.mjs --lan.' >&2
