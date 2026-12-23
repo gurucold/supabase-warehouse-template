@@ -88,6 +88,13 @@ function makeDeps({
       }
       if (name === 'search_items_autocomplete') return jsonResp({ items: [{ id: 'i-1', name: 'Potato', packaging: '50 kg Bag', track_weight: true }] });
       if (name === 'get_supervisors') return jsonResp({ success: true, data: [{ id: 's-1', name: 'Arjun Mehta', display_name: 'A. Mehta' }] });
+      // The rack lists as migration 131 starts them (docs/API_CONTRACT.md, "Rack presets"); WH-810 reads them at each reading.
+      if (name === 'get_rack_presets') {
+        return jsonResp({
+          success: true, floor: ['BASE', 'F1', 'F2', 'F3', 'F4'], chamber: ['C4', 'C7', 'C2', 'Anti-Ch'],
+          version: 1, updated_at: '2026-12-01T00:00:00Z', max_label_length: 12, max_per_list: 20,
+        });
+      }
       return jsonResp({ code: '404' }, 404);
     },
     log: line => logs.push(line),
@@ -328,6 +335,8 @@ test('ask sends ANTHROPIC_API_KEY only in header to api.anthropic.com with no cu
     assert.equal(seen[0].body.includes(FAKE_KEY), false);
     assert.equal(seen[0].body.includes('Sample Farms'), false);
     assert.equal(seen[0].body.includes('Alpha Traders'), false);
+    // WH-810 criterion 27: the question carries none of the rack lists' labels.
+    for (const label of ['Anti-Ch', 'BASE']) assert.equal(seen[0].body.includes(label), false, label);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -443,4 +452,89 @@ test('WH-809: the letter never reaches the reader: the question is asked before 
   assert.equal(run.asked[0][1], FAKE_KEY);
   assert.ok(run.asked[0][2] instanceof AbortSignal);
   assert.ok(run.order.indexOf('ask') < run.order.lastIndexOf('rpc:register_photo_check'), run.order.join(','));
+});
+
+// ----- WH-810: the facility's own rack lists (spec grn-register-photo.md 3b, steps 1 and 7, criteria 23 and 27) ------------------------
+
+const placePage = () => makePageJson({ lines: [{ particulars: 'Potato', quantity: '2', rack: 'R12', floor: 'upper', chamber: 'room 2' }] });
+
+test('WH-810: the lines are divided by the lists get_rack_presets answers, read with the caller\'s own token (criterion 23)', async () => {
+  const seen = [];
+  const res = await handle(makeReq(), makeDeps({
+    askFn: async () => placePage(),
+    rpcHandlers: {
+      get_rack_presets: (args, init) => {
+        seen.push({ args, authorization: new Headers(init.headers).get('Authorization') });
+        return jsonResp({ success: true, floor: ['Ground', 'Upper'], chamber: ['Room 1', 'Room 2'], version: 3 });
+      },
+    },
+  }));
+  assert.equal(res.status, 200);
+  const { reading } = await res.json();
+  assert.deepEqual(reading.lines[0].rack, { value: 'R12', read: null, marks: [] });
+  assert.deepEqual(reading.lines[0].floor, { value: 'Upper', read: null, marks: [] });
+  assert.deepEqual(reading.lines[0].chamber, { value: 'Room 2', read: null, marks: [] });
+  assert.deepEqual(seen, [{ args: {}, authorization: 'Bearer fictional-jwt' }], 'read once, with the caller\'s token and no arguments');
+});
+
+// What becomes of words in the floor or chamber box that match no label (rack, mark) is open: High review Medium M1, WH-810 rework 1. These
+// two tests pin only that such words are no floor or chamber.
+test('WH-810: with the starting lists the same line has no floor or chamber of its own', async () => {
+  const res = await handle(makeReq(), makeDeps({ askFn: async () => placePage() }));
+  assert.equal(res.status, 200);
+  const { reading } = await res.json();
+  assert.equal(reading.lines[0].floor.value, null);
+  assert.equal(reading.lines[0].chamber.value, null);
+});
+
+test('WH-810: lists that cannot be read fail the page as the customer list does (step 7)', async () => {
+  const cases = [
+    ['older backend, PGRST202', () => jsonResp({ code: 'PGRST202', message: 'not found' }, 404), 502, 'READ_FAILED'],
+    ['refused', () => jsonResp({ success: false, error: 'Customer access denied' }), 502, 'READ_FAILED'],
+    ['floor not a list', () => jsonResp({ success: true, floor: 'BASE', chamber: [] }), 502, 'READ_FAILED'],
+    ['chamber missing', () => jsonResp({ success: true, floor: ['F1'] }), 502, 'READ_FAILED'],
+    ['not JSON', () => new Response('<html>', { status: 200 }), 502, 'READ_FAILED'],
+    ['permission refused', () => jsonResp({ code: '42501', message: 'Staff access required' }, 403), 403, 'NOT_ALLOWED'],
+  ];
+  for (const [label, reply, status, code] of cases) {
+    // The customer list failing the same way gives the same answer: the lists are one step.
+    for (const failing of ['get_rack_presets', 'search_customers']) {
+      const res = await handle(makeReq(), makeDeps({ askFn: async () => placePage(), rpcHandlers: { [failing]: reply } }));
+      assert.equal(res.status, status, `${failing}: ${label}`);
+      const body = await res.json();
+      assert.equal(body.success, false, `${failing}: ${label}`);
+      assert.equal(body.code, code, `${failing}: ${label}`);
+      assert.equal('reading' in body, false, `${failing}: ${label}`);
+    }
+  }
+});
+
+test('WH-810: empty lists are read, not refused: no floor or chamber is found (both lists emptied)', async () => {
+  const res = await handle(makeReq(), makeDeps({
+    askFn: async () => placePage(),
+    rpcHandlers: { get_rack_presets: () => jsonResp({ success: true, floor: [], chamber: [] }) },
+  }));
+  assert.equal(res.status, 200);
+  const { reading } = await res.json();
+  assert.equal(reading.lines[0].floor.value, null);
+  assert.equal(reading.lines[0].chamber.value, null);
+});
+
+test('WH-810: the lists are never sent to the reader: it is asked with the photo and key only, before they are read (criterion 27)', async () => {
+  const order = [];
+  const asked = [];
+  const res = await handle(makeReq(), makeDeps({
+    order,
+    askFn: async (...args) => { asked.push(args); return placePage(); },
+    rpcHandlers: { get_rack_presets: () => jsonResp({ success: true, floor: ['Upper Deck Zq'], chamber: ['Room Zq 2'] }) },
+  }));
+  assert.equal(res.status, 200);
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].length, 3);
+  assert.ok(asked[0][0] instanceof Uint8Array);
+  assert.equal(asked[0][1], FAKE_KEY);
+  assert.ok(asked[0][2] instanceof AbortSignal);
+  assert.ok(order.indexOf('ask') >= 0 && order.indexOf('ask') < order.indexOf('rpc:get_rack_presets'), order.join(','));
+  const photoText = Buffer.from(asked[0][0]).toString('latin1');
+  assert.equal(photoText.includes('Zq'), false);
 });

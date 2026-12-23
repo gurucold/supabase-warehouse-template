@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { BadPhoto, cleanJpeg, MAX_SEGMENTS, MAX_SIDE } from '../functions/read-grn-page/jpeg.ts';
-import { buildReading, grnNumber, splitPlace, wholeNumber } from '../functions/read-grn-page/checks.ts';
+import { buildReading, grnNumber, wholeNumber } from '../functions/read-grn-page/checks.ts';
+import { placeDivider } from '../functions/read-grn-page/places.ts';
 import { matchName, MAX_CHOICES, plainDigits } from '../functions/read-grn-page/names.ts';
 import { HEADER_FIELDS, LINE_FIELDS, parseAnswer } from '../functions/read-grn-page/prompt.ts';
 
@@ -101,6 +102,8 @@ const SAMPLE_LISTS = {
     { id: 'sup-1', name: 'Arjun Mehta', also: 'A. Mehta' },
     { id: 'sup-2', name: 'Kiran Desai', also: null },
   ],
+  // The starting rack lists of migration 131, plus C3, which this fictional facility has added under "Rack buttons" (WH-810).
+  places: { floor: ['BASE', 'F1', 'F2', 'F3', 'F4'], chamber: ['C4', 'C7', 'C2', 'Anti-Ch', 'C3'] },
 };
 
 // ----- jpeg.ts --------------------------------------------------------------------------------------------------------------------------
@@ -222,8 +225,12 @@ test('buildReading leaves empty boxes empty with no marks or invented values (cr
 test('buildReading converts Gujarati digits and runs every server check (criterion 4)', () => {
   assert.equal(plainDigits('૧૨૩૪૫૬૭૮૯૦'), '1234567890');
   assert.equal(wholeNumber('૧,૨૫૦ kg'), 1250);
-  assert.deepEqual(splitPlace('12', 'BASE', 'C3'), { rack: '12', floor: 'BASE', chamber: 'C3' });
-  assert.equal(splitPlace('BAD/RACK/ZZZ'), null);
+  const divide = placeDivider(SAMPLE_LISTS.places);
+  assert.deepEqual(divide('12', 'BASE', 'C3'), { rack: '12', floor: 'BASE', chamber: 'C3', unsure: false });
+  // WH-810 (spec 3b step 3): no shape of a rack is written in the code any more, so what holds no label is the rack, joined.
+  assert.deepEqual(divide('BAD/RACK/ZZZ', '', ''), { rack: 'BADRACKZZZ', floor: '', chamber: '', unsure: false });
+  // Two floors still cannot be divided (step 5).
+  assert.equal(divide('12', 'BASE', 'F2'), null);
 
   // Today and yesterday pass without date mark; older or impossible date marks `date`.
   const todayPage = makePage({
@@ -275,9 +282,8 @@ test('buildReading converts Gujarati digits and runs every server check (criteri
   assert.equal(ok.lines[1].weight.value, null);
   assert.equal(ok.lines[1].weight.read, '25');
   assert.deepEqual(ok.lines[1].weight.marks, [{ reason: 'noWeight' }]);
-  assert.equal(ok.lines[1].rack.value, null);
-  assert.equal(ok.lines[1].rack.read, 'WEIRD!@#');
-  assert.deepEqual(ok.lines[1].rack.marks, [{ reason: 'rackParts' }]);
+  // WH-810 (spec 3b steps 3 and 8): a rack is free text; one the reader did not doubt is filled as read, without a mark.
+  assert.deepEqual(ok.lines[1].rack, { value: 'WEIRD!@#', read: null, marks: [] });
 
   // Old date, impossible date, bad vehicle, mismatched pageTotal, hardToRead, cutOff, struckOut.
   const badPage = makePage({
@@ -441,15 +447,22 @@ test('parseAnswer rejects malformed JSON and missing fields', () => {
 // ----- d60c03f delta rules --------------------------------------------------------------------------------------------------------------
 
 test('rackParts consolidates unsplittable place and hardToRead doubts on rack while preserving cutOff and fromNotes', () => {
-  // 1. Unsplittable string -> single rackParts mark on rack, none on floor/chamber, no hardToRead.
+  // 1. Unsplittable line -> single rackParts mark on rack, none on floor/chamber, no hardToRead. Since WH-810 (spec 3b steps 3 and 5) an
+  //    odd rack alone divides; two floors on one line are what cannot be divided.
   const unsplittable = buildReading(makePage({
-    lines: [{ particulars: 'Potato', quantity: '1', rack: 'WEIRD!@#', floor: 'F2', chamber: 'C3' }],
+    lines: [{ particulars: 'Potato', quantity: '1', rack: 'WEIRD!@#', floor: 'F2 F1', chamber: 'C3' }],
   }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
   assert.equal(unsplittable.lines[0].rack.value, null);
-  assert.equal(unsplittable.lines[0].rack.read, 'WEIRD!@# / F2 / C3');
+  assert.equal(unsplittable.lines[0].rack.read, 'WEIRD!@# / F2 F1 / C3');
   assert.deepEqual(unsplittable.lines[0].rack.marks, [{ reason: 'rackParts' }]);
-  assert.deepEqual(unsplittable.lines[0].floor.marks, []);
-  assert.deepEqual(unsplittable.lines[0].chamber.marks, []);
+  assert.deepEqual(unsplittable.lines[0].floor, { value: null, read: null, marks: [] });
+  assert.deepEqual(unsplittable.lines[0].chamber, { value: null, read: null, marks: [] });
+  const oddRack = buildReading(makePage({
+    lines: [{ particulars: 'Potato', quantity: '1', rack: 'WEIRD!@#', floor: 'F2', chamber: 'C3' }],
+  }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.deepEqual(oddRack.lines[0].rack, { value: 'WEIRD!@#', read: null, marks: [] });
+  assert.deepEqual(oddRack.lines[0].floor, { value: 'F2', read: null, marks: [] });
+  assert.deepEqual(oddRack.lines[0].chamber, { value: 'C3', read: null, marks: [] });
 
   // 2. Reader doubt on ANY of rack, floor, or chamber -> single rackParts on rack, NO hardToRead anywhere, values stay filled in.
   for (const key of ['rack', 'floor', 'chamber']) {
