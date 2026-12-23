@@ -25,10 +25,12 @@ export function sensorAlertMinutes(env = {}) {
 // reading, its hub's state, and (only for a sensor with a limit) its newest 500 temperatures of the last 2 days, newest first.
 // batch_age_s: how long ago the newest reading was stored, when it came in one go with the reading before it (a bridge that sends what it
 // had to keep), else null. Only what was stored in the last 10 minutes is looked at (moreToCome ends by it): for a sensor silent for weeks the newest
-// two would be searched through all that the others sent since. Ages are computed by the database, so a skewed host clock does not matter.
+// two would be searched through all that the others sent since. Ages are computed by the database, so a skewed host clock does not matter;
+// now_ms is the moment they count from, for the times in the texts.
 export const SENSOR_ALERTS_SQL = "SELECT coalesce(json_agg(json_build_object('id', d.id, 'name', d.device_name, 'location', d.location, "
   + "'lo', CASE WHEN jsonb_typeof(d.alert_config -> 'temperature_min') = 'number' THEN (d.alert_config ->> 'temperature_min')::numeric END, "
   + "'hi', CASE WHEN jsonb_typeof(d.alert_config -> 'temperature_max') = 'number' THEN (d.alert_config ->> 'temperature_max')::numeric END, "
+  + "'now_ms', floor(extract(epoch FROM now()) * 1000)::bigint, "
   + "'reading_age_s', greatest(0, extract(epoch FROM now() - d.last_reading_at))::bigint, "
   + "'hub_online', h.online, 'hub_age_s', greatest(0, extract(epoch FROM now() - h.last_seen_at))::bigint, "
   + "'batch_age_s', (SELECT CASE WHEN count(*) = 2 AND max(b.recorded_at) - min(b.recorded_at) < interval '1 minute' "
@@ -75,7 +77,11 @@ function backInside(readings, lo, hi, outS) {
   return last < 0 || (last > 0 && readings[last - 1].age_s - readings[0].age_s >= outS);
 }
 
-const stamp = (nowMs, ageS) => `${new Date(nowMs - ageS * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+// WH-723: the times a person reads are India time, written as in the temperature report (timeText, functions/_shared/temperature-report-pdf.ts):
+// 23-12-2026 02:40. India is at +05:30 all year, so neither the host's time zone nor its language data is asked.
+const INDIA_OFFSET_MS = 330 * 60 * 1000;
+const indiaClock = ms => new Date(ms + INDIA_OFFSET_MS).toISOString().replace(/^(\d+)-(\d\d)-(\d\d)T(\d\d:\d\d).*$/, '$3-$2-$1 $4');
+const indiaTime = ms => `${indiaClock(ms)} India time`;
 const label = d => `${d.name}${d.location ? ` (${d.location})` : ''}`;
 
 // WH-713: why a sensor's newest reading may be old although the sensor reports, or null. The bridge keeps what it cannot send and sends it,
@@ -112,6 +118,9 @@ export function sensorAlerts({ devices, nowMs, outMinutes, silentMinutes, limitS
   const once = 24 * 365;   // "posts once": a repeat a year later is the practical meaning
   for (const d of devices) {
     const lo = d.lo ?? null, hi = d.hi ?? null;
+    // The time of a reading from its age. The bridge measures at whole seconds and ages are rounded to one, so this is the reading's own time: the minute
+    // is the one the temperature report shows.
+    const timeOf = ageS => indiaTime(Math.round(Number(d.now_ms ?? nowMs) / 1000 - ageS) * 1000);
     const gap = readingsGap(d, { nowMs, feed, limitSeconds });
     if (lo !== null || hi !== null) {
       const range = [d.readings ?? [], lo === null ? null : Number(lo), hi === null ? null : Number(hi), outMinutes * 60];
@@ -125,7 +134,7 @@ export function sensorAlerts({ devices, nowMs, outMinutes, silentMinutes, limitS
           : `back inside its limits (${lo ?? 'none'} to ${hi ?? 'none'} C) for less than ${outMinutes} minutes`;
         out.push({ id: `sensor_range:${d.id}`, repeatHours: once, outSinceAge: s.outSinceAge ?? s.newest.age_s,
           summary: `Temperature alarm: ${label(d)} reads ${t} C, ${where}`,
-          detail: `Outside its limits since ${stamp(nowMs, s.outSinceAge ?? s.newest.age_s)}; newest reading ${t} C at ${stamp(nowMs, s.newest.age_s)}. Limits ${lo ?? 'none'} to ${hi ?? 'none'} C; alerts after ${outMinutes} minutes outside, clears after ${outMinutes} minutes inside.` });
+          detail: `Outside its limits since ${timeOf(s.outSinceAge ?? s.newest.age_s)}; newest reading ${t} C at ${timeOf(s.newest.age_s)}. Limits ${lo ?? 'none'} to ${hi ?? 'none'} C; alerts after ${outMinutes} minutes outside, clears after ${outMinutes} minutes inside.` });
       } else if (s.raised || known || (coming && !backInside(...range))) out.push({ id: `sensor_range:${d.id}`, hold: true });
     }
     const hubUp = d.hub_online === true && Number(d.hub_age_s) <= limitSeconds;
@@ -135,7 +144,7 @@ export function sensorAlerts({ devices, nowMs, outMinutes, silentMinutes, limitS
     else if (hubUp && silent) {
       out.push({ id: `sensor_silent:${d.id}`, repeatHours: once,
         summary: `Sensor silent: ${label(d)} sent no reading for ${Math.round(Number(d.reading_age_s) / 60)} minutes`,
-        detail: `Last reading at ${stamp(nowMs, Number(d.reading_age_s))}; its hub is online. Alerts after ${silentMinutes} minutes; check the sensor's battery and distance from the hub, or set it inactive in the app if it was removed.` });
+        detail: `Last reading at ${timeOf(Number(d.reading_age_s))}; its hub is online. Alerts after ${silentMinutes} minutes; check the sensor's battery and distance from the hub, or set it inactive in the app if it was removed.` });
     }
   }
   return out;
@@ -251,7 +260,6 @@ WHERE f.first_from IS NOT NULL`;
 // earlier excursion, which was over (outMinutes back inside) before the one it names now began, so that one is still to be posted; `ended`: the excursions
 // to post, oldest first, each { id, sensor, from, last, parts, summary, detail } (`parts`: its stretches, `last`: the start of the newest of them; times in ms).
 const told = state => state === 'posted' || state === 'no_channel';
-const utc = ms => stamp(ms, 0);
 export function endedExcursions({ sensors, nowMs, since, through = {}, standing = new Map(), live = new Map(), waiting = new Set(), outMinutes }) {
   const outMs = outMinutes * 60 * 1000;
   const ms = value => (value == null ? null : Date.parse(value));
@@ -275,7 +283,7 @@ export function endedExcursions({ sensors, nowMs, since, through = {}, standing 
         // Posted under the heading of a recovery. "Past": the room may be outside again by now. The reading and the times are two statements: an
         // excursion may hold short returns inside, or a warm and a cold part.
         summary: `Past temperature alarm: ${label(d)} reached ${Number(worst.worst)} C, ${worst.kind === 'too_warm' ? 'above its highest' : 'below its lowest'} limit ${Number(worst.limit)} C`,
-        detail: `Outside its limits from ${utc(run.from)} to ${utc(run.end)}. No alert could be sent at the time.`,
+        detail: `Outside its limits from ${indiaClock(run.from)} to ${indiaTime(run.end)}. No alert could be sent at the time.`,
       });
     };
     for (const s of list) {

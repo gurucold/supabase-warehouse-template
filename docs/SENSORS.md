@@ -70,8 +70,8 @@ recorded separately before anyone is told the screen works.
   temperature (`temperature_at`) is older than the sensor's staleness threshold.
 - **Alerts (Slack).** The 5-minute checker (`scripts/watch.mjs`) posts to the sensor alert channel (the facility's channel when no sensor
   webhook is stored): `sensor_range:<sensor>` when a sensor with limits stays outside them for **15 minutes** (it names the sensor, its
-  location, the reading, the limit and the time; one recovery post when it has been back inside for 15 minutes; an excursion that was over
-  before a check could run is posted once afterwards), and
+  location, the reading, the limit and the time, in India time as in the temperature report; one recovery post when it has been back inside
+  for 15 minutes; an excursion that was over before a check could run is posted once afterwards), and
   `sensor_silent:<sensor>` when a sensor that has reported before sends no reading for **30 minutes** while its hub is online (one
   recovery post when it reports again). A sensor with no limits gets only the silence alert. A hub that is down keeps the existing
   `sensors_stale` alert, not one per sensor; a sensor that was taken away is set inactive in the app so it stops alerting. Both times
