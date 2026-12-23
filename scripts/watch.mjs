@@ -56,8 +56,9 @@ import { isMain } from './is-main.mjs';
 import { RECORD_FILE, interruptedUpgradeWarning, readUpgradeRecord } from './upgrade-record.mjs';
 import { centralKeyFault, gatewayPortText, letterheadProblem, readEnv, root as checkoutRoot } from './doctor-common.mjs';
 import {
-  LAN_DEFAULT_FAILED_FILE, LAN_SERVICE, describeAddresses, hostHasAddress, lanDefaultFailure, lanOrigin, lanSettings, probeLanKeys, probeLanSigner, readHostInterfaces,
+  LAN_DEFAULT_FAILED_FILE, LAN_SERVICE, describeAddresses, hostHasAddress, lanDefaultFailure, lanOrigin, lanSettings, probeLanEncryption, probeLanKeys, probeLanSigner, readHostInterfaces,
 } from './lan-common.mjs';
+import { STATEMENT_FILE } from './lan-encryption.mjs';
 import { redactServiceLog } from './service-diagnostics.mjs';
 import { MIN_VHDX_DRIVE_FREE_BYTES, MIN_VHDX_DRIVE_FREE_PERCENT, driveSpace, isWsl, statfsWithTimeout, vhdxDrive } from './wsl-host.mjs';
 import { usbBackupWarning, usbRotationNote, offsiteStatus } from './usb-backup-status.mjs';
@@ -867,6 +868,11 @@ export async function checkApiLan(ctx) {
     // WH-133: the probes above need no signature; every phone's request does, and the signer must be able to read keys for it.
     const signer = await probeLanSigner(lan, (url, options) => ctx.fetch(url, options));
     if (!signer.ok) return down('The LAN signer cannot check phones\' requests', signer.text);
+    // WH-701: while phones are told that the network is encrypted, the signer has to encrypt.
+    if (ctx.readText(join(ctx.state, STATEMENT_FILE)) !== null) {
+      const sealed = await probeLanEncryption(lan, (url, options) => ctx.fetch(url, options));
+      if (!sealed.ok) return down('The LAN signer does not encrypt', sealed.text);
+    }
     return [result('api_lan', 'lan_ip_changed', true, `The host still has ${lan.ip}`), result('api_lan', 'lan_http_down', true, `LAN fallback answers on ${lanOrigin(lan)}`)];
   } catch (error) { return down(`The LAN fallback does not answer on ${lanOrigin(lan)}`, `${error.cause?.code ?? error.message} (bash scripts/lan.sh status)`); }
 }

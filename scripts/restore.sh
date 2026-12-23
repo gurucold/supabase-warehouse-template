@@ -388,13 +388,13 @@ bash "$ROOT/scripts/db-roles.sh" apply
 phase='start services'
 # The restore brings the stack up: the boot unit and the checker's self-healing may act again (stop.sh wrote this file).
 rm -f -- "$state/config/stopped-by-operator"
-# Without the LAN fallback: its faults never stop a restore (WAREHOUSE_COMPOSE_WITHOUT_LAN, scripts/compose.sh); lan.sh starts it after, as a warning.
-WAREHOUSE_COMPOSE_WITHOUT_LAN=1 compose up -d --wait --wait-timeout 180
 # The server key of the encrypted warehouse network stays as it is in this state, whatever the backup holds: the phones know this server by it. The
 # backup's is used only where the state has none (scripts/lan-encryption.mjs).
 if [[ -f "$backup/lan-server.key" ]]; then
   node "$ROOT/scripts/lan-encryption.mjs" restore "$state" "$backup/lan-server.key" || echo 'Warning: the server key of the encrypted warehouse network could not be restored (message above).' >&2
 fi
+# Without the LAN fallback: its faults never stop a restore (WAREHOUSE_COMPOSE_WITHOUT_LAN, scripts/compose.sh); lan.sh starts it after, as a warning.
+WAREHOUSE_COMPOSE_WITHOUT_LAN=1 compose up -d --wait --wait-timeout 180
 bash "$ROOT/scripts/lan.sh" start || echo 'Warning: the LAN fallback was not started (message above). The public services are up.' >&2
 # Whatever the format, the restored files may carry no content type: a v5 backup holds no extended attributes, and neither
 # does a v6 backup of files that had lost theirs, or a copy of one that went through a USB archive written before archives kept

@@ -4,10 +4,12 @@
 # turn it on (`default` below) unless the operator turned it off with `lan.sh off`, the host is Windows (WSL2), or the host shows itself as
 # a rented cloud or VPS machine (scripts/cloud-host.mjs, read from the machine only); a fault only warns.
 # The fallback needs no certificate, no DNS record and no port forwarding (a DHCP reservation for the host is advised). Read
-# docs/OPERATOR_INSTALL.md, "LAN fallback", first: while the fallback is in use, tokens cross the Wi-Fi unencrypted (still true: every
-# request and answer is signed with the session's warehouse network key, so nothing can be changed on the way, but everything can be
-# read). The listener passes every request through its signer, the lan-signer service, which this script starts, recreates and removes
-# with gateway-lan.
+# docs/OPERATOR_INSTALL.md, "LAN fallback", first. The listener passes every request through its signer, the lan-signer service, which this
+# script starts, recreates and removes with gateway-lan. What an app that supports it sends and gets there is encrypted (WH-701); an older
+# app's requests and answers are signed with the session's warehouse network key, so nothing can be changed on the way, but everything can be
+# read, tokens included. Every start of the listener turns the encryption on when the server key, the database's migration and the signer
+# are there, tells phones only after the signer has said that it encrypts, and leaves everything signed as before, with a warning, when
+# anything is missing (scripts/lan-encryption.mjs).
 #
 #   bash scripts/lan.sh on [<address>|auto] [--cidr <range>] [--port <n>]
 #                                   Turns the fallback on. <address> is the host's own private address (10.x.x.x, 172.16-31.x.x,
@@ -25,8 +27,12 @@
 #   bash scripts/lan.sh off         Turns it off: removes the service and the variables, and records LAN_OPERATOR_OFF=true in
 #                                   compose.env so that setup and upgrade keep it off (only `on` clears it). Phones that saved the
 #                                   address stop using it (they keep working over the internet).
-#   bash scripts/lan.sh status      Prints the address for the app, whether the host still has it, and the container state; while it
-#                                   is off, whether the operator turned it off and why setup could not turn it on by default.
+#   bash scripts/lan.sh status      Prints the address for the app, whether the host still has it, the container state and whether the
+#                                   network is encrypted; while it is off, whether the operator turned it off and why setup could not
+#                                   turn it on by default.
+#   bash scripts/lan.sh encryption off|on
+#                                   Turns the encryption off, or on again. The choice is recorded (LAN_ENCRYPTION_OFF=true in compose.env), so
+#                                   setup and upgrade keep it off. It prints what phones do then; a local-only facility pairs them again.
 #   bash scripts/lan.sh start       For start.sh, setup.sh and restore.sh, which start everything else without gateway-lan (the
 #                                   fallback must never stop them): starts the service when compose.env turns the fallback on and the
 #                                   host has the address. It always exits 0; a fault is a warning.
@@ -49,13 +55,14 @@
 set -euo pipefail
 umask 077
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-usage() { echo 'Usage: bash scripts/lan.sh on [<address>|auto] [--cidr <range>] [--port <n>] | off | status | start | default | follow' >&2; exit 1; }
+usage() { echo 'Usage: bash scripts/lan.sh on [<address>|auto] [--cidr <range>] [--port <n>] | off | status | encryption on|off | start | default | follow' >&2; exit 1; }
 (($# >= 1)) || usage
 command="$1"
 shift
 case "$command" in
   on) ;;
   off|status|start|default|follow) (($# == 0)) || usage ;;
+  encryption) [[ $# -eq 1 && ( "$1" == on || "$1" == off ) ]] || usage ;;
   *) usage ;;
 esac
 # shellcheck source=scripts/operator-lock.sh
@@ -84,13 +91,72 @@ service_running() {
   id="$(compose ps -q "$1" 2>/dev/null || true)"
   [[ -n "$id" && "$(docker inspect --format '{{.State.Running}}' "$id" 2>/dev/null || true)" == true ]]
 }
+# The encryption (WH-701). What phones are told, there while the network is encrypted.
+encryption_said="$state/public/network-encryption.json"
+encryption() { node "$ROOT/scripts/lan-encryption.mjs" "$@"; }
+# yes, no or unknown: whether the database has the two functions of migration 323.
+encryption_migrated() {
+  local answer
+  answer="$(compose exec -T db psql -X -qAt -U supabase_admin -d postgres -c "SELECT to_regprocedure('public.lan_session_key(uuid)') IS NOT NULL AND to_regprocedure('public.lan_mark_sealed(uuid)') IS NOT NULL" </dev/null 2>/dev/null || true)"
+  case "$answer" in t) echo yes ;; f) echo no ;; *) echo unknown ;; esac
+}
+# The signer's own health answer, asked inside its container like its health check (docker-compose.yml).
+signer_answer() {
+  compose --profile lan exec -T lan-signer bash -c 'exec 3<>/dev/tcp/127.0.0.1/9000 && printf "GET /__health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3 && timeout 20 cat <&3' </dev/null 2>/dev/null || true
+}
+# Starts the listener, encrypted when it can be: lan_up <seconds to wait> <services>. Phones that were told of the encryption send nothing
+# readable here any more, so what they were told is only taken back when the signer itself says that it does not encrypt.
+lan_up() {
+  local wait="$1" signer_state
+  shift
+  encryption prepare "$state" "$(encryption_migrated)" || true
+  if compose --profile lan up -d --no-deps --wait --wait-timeout "$wait" "$@"; then
+    signer_answer | encryption publish "$state" || true
+    return 0
+  fi
+  # A signer that does not come up with an encryption no phone knows of yet starts again without it: the network goes on as before.
+  if [[ ! -e "$encryption_said" && -e "$state/config/lan-encryption/settings.json" ]]; then
+    signer_state="$(compose --profile lan ps --all --format '{{.State}} {{.Health}}' lan-signer 2>/dev/null | head -n 1 || true)"
+    if [[ "$signer_state" != 'running healthy' ]]; then
+      echo 'Warning: the LAN signer did not start with the encryption (message above), so the warehouse network is started without it: signed, readable, as before.' >&2
+      node "$ROOT/scripts/service-diagnostics.mjs" lan-signer || true
+      encryption withdraw "$state" || true
+      compose --profile lan up -d --no-deps --wait --wait-timeout "$wait" "$@"
+      return
+    fi
+  fi
+  return 1
+}
 
 case "$command" in
   status)
     node "$ROOT/scripts/lan.mjs" status "$live" "$(container_state)"
     # The signer (WH-133) runs beside gateway-lan; its health is whether it can read the warehouse network keys.
     signer_state="$(compose --profile lan ps --all --format '{{.State}} {{.Health}}' lan-signer 2>/dev/null | head -n 1 || true)"
-    if grep -qx 'LAN_ENABLED=true' "$live"; then echo "Container lan-signer: ${signer_state:-not found (is the stack started?)}"; fi
+    if grep -qx 'LAN_ENABLED=true' "$live"; then
+      echo "Container lan-signer: ${signer_state:-not found (is the stack started?)}"
+      encryption status "$state"
+    fi
+    ;;
+  encryption)
+    encryption "$1" "$state"
+    # Not started if the stack is stopped: the next start takes the choice up.
+    started=''
+    if grep -qx 'LAN_ENABLED=true' "$live" && service_running gateway; then
+      started=yes
+      bash "$ROOT/scripts/lan.sh" start
+    else
+      echo 'The choice is recorded. The LAN fallback is not running now; its next start takes it up.'
+    fi
+    if [[ "$1" == off ]]; then
+      echo 'The encryption of the warehouse network is off, and stays off at the next setup or upgrade. A phone that used it stays away from the warehouse network address until it has reached this server over the internet once; then it uses that address signed and readable, like an older app.'
+      if grep -qx 'INGRESS=local-only' "$live"; then
+        echo 'This facility has no internet address, so a phone that used the encryption cannot learn this: pair each phone again (bash scripts/pairing-code.sh), or turn the encryption on again.' >&2
+      fi
+    elif [[ -n "$started" && ! -e "$encryption_said" ]]; then
+      echo 'The encryption of the warehouse network was not turned on (message above).' >&2
+      exit 1
+    fi
     ;;
   on)
     service_running gateway || { echo 'The gateway service is not running; start the instance first (bash start.sh).' >&2; exit 1; }
@@ -99,7 +165,7 @@ case "$command" in
     cp -p "$live" "$previous"
     mv -f "$staged" "$live"
     # gateway-lan, and the function runtime, whose environment now carries the address that get-config offers to signed-in phones.
-    if ! compose --profile lan up -d --no-deps --wait --wait-timeout 180 lan-signer gateway-lan functions; then
+    if ! lan_up 180 lan-signer gateway-lan functions; then
       node "$ROOT/scripts/service-diagnostics.mjs" gateway-lan || true
       node "$ROOT/scripts/service-diagnostics.mjs" lan-signer || true
       mv -f "$previous" "$live"
@@ -139,7 +205,7 @@ case "$command" in
       echo "Warning: ${reason} The public services are not affected." >&2
       exit 0
     fi
-    if ! compose --profile lan up -d --no-deps --wait --wait-timeout 60 lan-signer gateway-lan; then
+    if ! lan_up 60 lan-signer gateway-lan; then
       node "$ROOT/scripts/service-diagnostics.mjs" gateway-lan || true
       node "$ROOT/scripts/service-diagnostics.mjs" lan-signer || true
       echo 'Warning: the LAN fallback (the gateway-lan service) did not start or did not become healthy (message above). The public services are not affected. Check: bash scripts/lan.sh status, then node scripts/doctor.mjs --lan' >&2
@@ -156,7 +222,9 @@ case "$command" in
         if bash "$ROOT/scripts/lan.sh" on auto 2>"$errors"; then
           cat "$errors" >&2
           origin="$(node "$ROOT/scripts/lan.mjs" status "$live" | sed -n 's/^LAN address for the app: //p' | head -n 1)"
-          echo "The LAN fallback was turned on by default: phones use ${origin:-the address above} on the warehouse Wi-Fi when the internet fails; while they do, what they send can be read on the Wi-Fi (signed, not encrypted). To turn it off: bash scripts/lan.sh off"
+          readable='what they send can be read on the Wi-Fi (signed, not encrypted)'
+          if [[ -e "$encryption_said" ]]; then readable='what they send is encrypted, except by an older app, whose requests are signed and can be read on the Wi-Fi'; fi
+          echo "The LAN fallback was turned on by default: phones use ${origin:-the address above} on the warehouse Wi-Fi when the internet fails; while they do, ${readable}. To turn it off: bash scripts/lan.sh off"
         else
           cat "$errors" >&2
           echo 'Warning: the LAN fallback could not be turned on by default, or a check after it failed (message above). The public services are not affected; setup tries again at the next upgrade. To try now: bash scripts/lan.sh on auto' >&2
@@ -181,6 +249,7 @@ case "$command" in
     node "$ROOT/scripts/lan.mjs" stage "$live" "$staged" off
     mv -f "$staged" "$live"
     rm -f "$default_failed" "$lan_interface"
+    encryption withdraw "$state"
     compose --profile lan rm -sf gateway-lan lan-signer >/dev/null
     # The function runtime stops offering the address. Not started if the stack is stopped: it picks the change up at the next start.
     if service_running functions; then compose up -d --no-deps --wait --wait-timeout 180 functions; fi
@@ -199,7 +268,7 @@ case "$command" in
         current="$(container_state)"
         if [[ "$current" == running* ]]; then echo "LAN follow: none: gateway-lan is ${current}."; exit 0; fi
         # The address is back, or came late after a power cut (compose.sh then left the lan profile out of the boot's `up`).
-        if ! compose --profile lan up -d --no-deps --wait --wait-timeout 60 lan-signer gateway-lan; then
+        if ! lan_up 60 lan-signer gateway-lan; then
           node "$ROOT/scripts/service-diagnostics.mjs" gateway-lan || true
           node "$ROOT/scripts/service-diagnostics.mjs" lan-signer || true
           echo 'The gateway-lan service did not start or did not become healthy (message above). The public services are not affected.' >&2

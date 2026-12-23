@@ -955,7 +955,7 @@ administrator is in, they can approve or fix everything else from the app. Sessi
 **Who runs it, who signs in.** The operator (whoever can open a terminal on the facility's server) runs the script and gives the code to the
 worker in person or by a call they trust. The worker opens the app; on the **Sign in** screen they tap **Sign in with a code from your
 facility**, choose the facility, enter their mobile number and the code. That works over the internet and, during an outage, over the
-[LAN fallback](#lan-fallback-plain-http-on-the-warehouse-network) (plain HTTP on the facility network). The session it opens lasts **24 hours**
+[LAN fallback](#lan-fallback-plain-http-on-the-warehouse-network) (encrypted when the app supports it, else plain HTTP on the facility network). The session it opens lasts **24 hours**
 from that sign-in, whatever the use; then the worker signs in again through the association, or with a new code. The app's wording and the
 endpoint: [API_CONTRACT.md](API_CONTRACT.md), "Break-glass sign-in".
 
@@ -988,9 +988,14 @@ follows also ends after 24 hours.)
 **A worker can sign in over the LAN fallback with a break-glass code.** An internet outage is exactly when the association's sign-in and SMS
 fail, so `operator-otp/break-glass` (and `request` and `verify` for the older build) may be used over the
 [LAN fallback](#lan-fallback-plain-http-on-the-warehouse-network) as well. The association's sign-in (`central-exchange`) needs the
-internet and a phone with no open session and no code cannot sign in until the line is back. The cost is the one of the fallback: the code
-crosses the Wi-Fi in clear (owner decision: no extra transport restriction). It is valid for 10 minutes and works once, so give it only to
-the worker who is standing there, and make it just before it is typed.
+internet and a phone with no open session and no code cannot sign in until the line is back. An app that supports it sends the code
+[encrypted](#encryption-of-the-warehouse-network); an older app sends it across the Wi-Fi in clear (owner decision: no extra transport
+restriction). It is valid for 10 minutes and works once, so give it only to the worker who is standing there, and make it just before it is typed.
+
+**The QR code.** While the warehouse network is encrypted, the script also shows the code as a QR code (it needs `qrencode` and a window at least 61
+columns wide and 33 rows high; it says so when it cannot). In an outage it works on any phone, also one that has never used this facility: the worker taps
+**Scan facility code** and types nothing. It holds the code and the worker's number, so whoever scans or photographs it before it is used signs in as
+that worker, over the internet too. Do not photograph it or send it.
 
 Making the code also clears that number's own per-phone request counters (the same two statements as `reset_otp_limits`, [above](#authentication-and-otp-limits)),
 because they fill during an SMS outage: a request the provider refused is not given back, so an administrator who tried five times before
@@ -1382,7 +1387,9 @@ condition clears; a muted alert is not listed. `node scripts/watch.mjs status` s
 (chrony or systemd-timesyncd pointed at your router or a host that has internet time) or a battery-backed hardware clock you set by hand and check. `doctor` and the checker (`clock_unsynced`) warn
 when `NTPSynchronized` is `no`. Signing is not affected (the server's time is used), but documents would carry the wrong dates.
 
-**What it exposes, plainly.** Everyone on the Wi-Fi can **read** the traffic (plain http); nobody can **change** a request or an answer, because each is signed with the key of a signed-in session. A stranger who
+**What it exposes, plainly.** What a phone sends and gets is encrypted when its app supports it ([Encryption](#encryption-of-the-warehouse-network)). With an older app everyone on the Wi-Fi can **read** the traffic (plain http);
+nobody can **change** a request or an answer, because each is signed with the key of a signed-in session. A phone learns that this server encrypts when it is paired, so **pair a phone that was paired before this release again** once its app is
+updated; and after going back to an older release, or after `bash scripts/lan.sh encryption off`, **pair every phone again**, because there is no internet address that could tell it. A stranger who
 joins the Wi-Fi cannot sign in without a code. Use WPA2 or WPA3, and, if you can, a separate network for the server and the staff phones. The pairing exchange and the download page are the only unsigned calls.
 
 ## LAN fallback (plain http on the warehouse network)
@@ -1394,8 +1401,8 @@ public one has failed, and to return to the public address by itself when the in
 certificate, no DNS record and no port forwarding are involved; this is the one case in which the app uses cleartext.
 
 **It is on by default on a Linux server.** Setup, and every upgrade, turn it on (`bash scripts/lan.sh default`) and say so; while it is
-in use, what phones send and receive can be read on the Wi-Fi (signed, **not encrypted**: see "The exposure you accept" below). They
-leave it off, and print why:
+in use, what a phone sends and receives is [encrypted](#encryption-of-the-warehouse-network) when its app supports that, and can be read on
+the Wi-Fi when it does not (signed, **not encrypted**: see "The exposure you accept" below). They leave it off, and print why:
 
 - where the operator turned it off with `bash scripts/lan.sh off`. This is remembered (`LAN_OPERATOR_OFF=true` in `config/compose.env`)
   through restarts, upgrades and address changes until `bash scripts/lan.sh on`. An upgrade from an older version also leaves it off
@@ -1443,7 +1450,8 @@ turning the fallback on only opens the listener: nothing uses it, and the exposu
   is not signed in cannot sign in during an outage, with one exception: **an administrator can sign in over the LAN fallback with a
   break-glass code** ([Break-glass administrator sign-in](#break-glass-administrator-sign-in)). It does not publish anything to the
   internet, and the tunnel and the public gateway are unchanged (the public gateway has no LAN listener at all).
-- **The exposure you accept.** The fallback is plain http **with signatures, not encryption**.
+- **The exposure you accept** for phones whose app does not encrypt yet (and for all while the encryption is off): plain http **with
+  signatures, not encryption**.
   - **What signing closes:** a request or an answer changed on the way (an amount, a quantity, stock figures, an invoice PDF) is refused
     or thrown away; a device that copies the server's answers cannot make a phone send it its tokens; a request recorded on the Wi-Fi
     cannot be sent again.
@@ -1453,8 +1461,8 @@ turning the fallback on only opens the listener: nothing uses it, and the exposu
     attacker's own mobile data during your outage, until it ends (one hour). **A read refresh token can still be raced**: a thief who
     refreshes first keeps the session going until the real phone presents the token it had; reuse detection then ends the session for
     both (which also lets such a person sign phones out during an outage). **Administrator tokens carry administrator rights.**
-  - **A break-glass sign-in over the LAN is not protected by signing**: the code, and that session's tokens and key, cross the Wi-Fi in
-    clear, so for that session (24 hours at most) the exposure is as above without the protection of signing.
+  - **An older app's break-glass sign-in over the LAN is not protected by signing**: the code, and that session's tokens and key, cross the
+    Wi-Fi in clear, so for that session (24 hours at most) the exposure is as above without the protection of signing.
   - Photos shown on a phone's screen are not checked; photos and documents that are shared, printed or saved are.
   - What stays in force as well: a refresh token is replaced at every use and a stolen one used beside the real phone ends that session
     (reuse detection), sessions and their keys are deleted when a person is deactivated or signed out, the LAN path is used only while
@@ -1543,6 +1551,38 @@ Reserve this address for the host in the router (DHCP reservation). ...
 9. **Docker.** The fallback assumes a rootful Docker Engine with its iptables rules (the default), where a phone's packets keep their
    source address. Rootless Docker, `"iptables": false` and Docker Desktop do not, and `doctor --lan` warns about them and about a
    `LAN_CIDR` that overlaps one of Docker's own networks ([CONTAINER_SECURITY.md](CONTAINER_SECURITY.md#lan-fallback-gateway-lan)).
+
+### Encryption of the warehouse network
+
+An app that supports it encrypts everything it sends to the server over the warehouse Wi-Fi, a sign-in with a code included, and the server's
+answers come back encrypted. **You do nothing for it:** setup and every upgrade turn it on with the fallback. The first time, setup prints
+`The warehouse network is encrypted now, for every phone whose app supports it`; `bash scripts/lan.sh status` says how it is now. An older app goes on
+as before, signed and readable. If something is missing, setup warns, phones are told nothing and everything goes on as before;
+`doctor` says what is wrong.
+
+```bash
+bash scripts/lan.sh status            # last line: whether the network is encrypted
+bash scripts/lan.sh encryption off    # turn it off, for example when phones have trouble with it
+bash scripts/lan.sh encryption on     # and on again
+```
+
+- **What phones do when you turn it off**, or go back to a release without it. A phone that has used it sends nothing readable over the Wi-Fi until it
+  has reached this server over the internet once and learned that it no longer encrypts; until then it does not use the warehouse network
+  address, so do it while the internet works. After that it uses the address signed and readable, like an older app. In a
+  [local-only facility](#local-only-facility-no-domain-no-internet) there is no internet address to learn it from: **pair every phone again**. `off` is
+  remembered (`LAN_ENCRYPTION_OFF=true` in `config/compose.env`) through upgrades, restarts and `lan.sh off` and `on`.
+- **Upgrade the server first, then the app.** An app that supports it works with an older server too, but unencrypted.
+- **The server key.** The server has a key of its own, `config/lan-encryption/private.key`, by which a phone without a session knows it when somebody
+  signs in with a code during an outage. It is a secret, made once and in every backup (`lan-server.key`). If it is lost, or replaced
+  by `rotate-keys.sh`, signed-in phones go on working; a phone can then sign in with a code during an outage only by scanning the QR code or after it has
+  reached the server over the internet once, and in a local-only facility only after it is paired again. Whoever has the key and has recorded the Wi-Fi can read the
+  sign-ins with a code made with it.
+- **Install `qrencode`** (`sudo apt install qrencode`) while the internet works. `scripts/break-glass-admin.sh` then shows its code as a QR code
+  too, which works on any phone in an outage; without it only a phone that has used this facility over the internet since the server's last upgrade can type the
+  code. `doctor` and setup warn while it is missing.
+- **What is not hidden:** that a phone talks to the server, when and how much. And somebody on the Wi-Fi can still disturb: whoever has read the id
+  of a phone's session, which every message shows, can keep the server busy with large messages, and every phone is then told that it is
+  busy while that lasts. Nothing is read or changed by it. Keep the Wi-Fi password to the people who work there.
 
 `node scripts/doctor.mjs --lan` runs only the LAN checks: the address is on this host, the container is published on that address and
 nothing else, `http://<address>:<port>/functions/v1/get-public-config` answers from this host with this installation's `instanceId` and

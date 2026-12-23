@@ -13,9 +13,9 @@
 // What is never written anywhere: the key, a signature, a token, a body, a query string. A log line names the refusal code, the method
 // and the client address only.
 //
-// Encrypted messages ("version 2", WH-701; envelope.ts, docs/API_CONTRACT.md, "Encryption on the LAN path") are here as well, but only for
-// a service that is made with `sealed` (SignerDeps). index.ts does not give it yet, so an installation answers their two addresses as any
-// address it does not know. Both versions use the same keys, the same memory of request ids, the same replay mark and the same clock.
+// Encrypted messages ("version 2", WH-701; envelope.ts, server-key.ts, docs/API_CONTRACT.md, "Encryption on the LAN path") are here as well, for a
+// service that is made with `sealed` (SignerDeps): index.ts gives it while the encryption is on. Without it their addresses are answered as any
+// address the service does not know. Both versions use the same keys, the same memory of request ids, the same replay mark and the same clock.
 //
 // Plain TypeScript with no Deno API, so the module also loads in Node (type stripping); index.ts is the Deno entry of the edge runtime.
 import { createHash } from 'node:crypto';
@@ -93,7 +93,7 @@ export const STREAM_TIMEOUT_MS = 15 * 60 * 1000;
 /** How long a key lookup may take. */
 export const LOOKUP_TIMEOUT_MS = 5000;
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const HEX32 = /^[0-9a-f]{32}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const SECONDS = /^[1-9][0-9]{0,11}$/;
@@ -168,7 +168,7 @@ export function toHex(bytes: ArrayBuffer | Uint8Array): string {
   return out;
 }
 
-function fromHex(hex: string): Bytes {
+export function fromHex(hex: string): Bytes {
   const out = new Uint8Array(hex.length / 2);
   for (let i = 0; i < out.length; i += 1) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
   return out;
@@ -1134,7 +1134,9 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
               return new Response('replay mark not stored\n', { status: 503, headers: { 'content-type': 'text/plain' } });
             }
           }
-          return new Response('ok\n', { status: 200, headers: { 'content-type': 'text/plain' } });
+          // scripts/lan.sh tells phones that the network is encrypted only after this answer said so, and with which key.
+          const encrypts = sealed?.code ? ` encrypted ${toHex(sealed.code.key.publicKey)}` : '';
+          return new Response(`ok${encrypts}\n`, { status: 200, headers: { 'content-type': 'text/plain' } });
         } catch (error) {
           deps.log(`lan-signer: health check: key lookup failed (${error instanceof Error ? error.message : 'error'})`);
           return new Response('key lookup failed\n', { status: 503, headers: { 'content-type': 'text/plain' } });

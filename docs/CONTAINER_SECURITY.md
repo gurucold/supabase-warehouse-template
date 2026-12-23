@@ -289,7 +289,7 @@ the LAN path". Three parts:
   `public.lan_signing_key`. The phone receives it in the sign-in answer and in `get-config`, which hands it out only over https through the
   public gateway (the gateway, not the client, tells the functions which way a request came: `X-Warehouse-Path` set by
   `api-locations.conf`); a refresh answer never carries it. The one exception is a break-glass sign-in over this path (below).
-- *`gateway-lan` is now two servers.* The **outer server** (published, :8080) keeps the Host pin, the allow list and a 50 MB body limit,
+- *`gateway-lan` is now two servers.* The **outer server** (published, :8080) keeps the Host pin, the allow list and a 50 MB body limit (51 MB on `/lan/2`, whose messages are longer than the body in them),
   and passes every request to the signer with the phone's address and the request target exactly as written, overwriting any header of
   those names the phone sent. The **inner server** (:8081) holds the routes of `api-locations.conf` as before; it listens only on the
   container's address on the internal `lan-hop` network (the name `gateway-lan-back`), which only the signer shares, and only there is
@@ -327,6 +327,34 @@ the LAN path". Three parts:
   Its health check (`/__health`, from inside the container only) fails when it cannot read keys, for example with the old service key
   after a rotation; `rotate-keys.sh` and `lan.sh` recreate it with `gateway-lan`. Nothing it logs holds a key, a signature, a token, a
   body or a query string.
+
+**Encryption (WH-701).** An app that supports it sends its requests on this path as encrypted messages and gets encrypted answers; the
+format is [API_CONTRACT.md](API_CONTRACT.md), "Encryption on the LAN path". Signed requests of older apps go on beside them. On by default, with
+the fallback; `bash scripts/lan.sh encryption off` turns it off and `encryption on` on again.
+
+- *For a signed-in phone* the keys of each message come from the warehouse network key its session has anyway. The session is marked in the
+  database at its first encrypted request, and the signer then refuses a readable one under that key, so nobody can push that phone back.
+- *For a sign-in with a code* there is no session yet, so the server has a key pair of its own (X25519). The **private key** is
+  `config/lan-encryption/private.key` in the state (0640 in a directory of 0750, inside the state's 0700), made once by setup or an upgrade
+  through Node's own crypto. Only `lan-signer` mounts it, read-only; that service runs with every capability dropped and reads it as a member of the
+  operator's group (`group_add`). It is in every backup (`lan-server.key`, a secret like `compose.env`; the off-site copy is encrypted with
+  the others), never in the database, a log, an answer, an environment or a command line. The **public key** goes to phones over https
+  (`lanServerKey` in `get-public-config` and `get-config`), in the encrypted answer to a pairing code, or in the QR code of
+  `scripts/break-glass-admin.sh`; never over the Wi-Fi in clear.
+- *When it is on.* Every start of the listener (`scripts/lan.sh`, `scripts/lan-encryption.mjs`) asks whether the key, migration 323 and the
+  signer are all there. Phones are told (`public/network-encryption.json`, read by the functions at each answer) only after the running signer
+  has said itself that it encrypts under this key. If anything is missing the listener serves signed requests as before, with a warning, and
+  phones are told nothing. What phones were told is not taken back because something does not answer, only when the signer says that it
+  does not encrypt: a phone that was told goes back to readable requests only on the server's own word over https.
+- *A lost or changed key.* Phones keep the public key. With another private key (a restore without `lan-server.key` onto a new host, a deleted file,
+  `rotate-keys.sh`) signed-in phones go on as before; a phone that signs in with a code during an outage is refused until it has reached the
+  server over the internet, scans the QR code, or in a local-only facility is paired again. Whoever reads the private key, from the host or from a
+  backup, can read the code sign-ins recorded on the Wi-Fi with it (code, and the tokens and key of that session, 24 hours at most) and pose as this
+  server to a phone that signs in with a code; not the messages of other sessions, whose keys are in the database (and so in the same backup).
+- *A known limit: the listener can be kept busy.* Somebody on the Wi-Fi who has read one live key id (the id is not secret: it stands in clear in
+  front of every message) can send large bodies under it. They are refused once they have arrived, but until then they take the 120 MB for arriving
+  bodies, and every phone is answered 503 `lan_busy` while it lasts. Nothing is read or changed by it, and the internet path is not touched. It was so
+  with signed requests too. The answer is the Wi-Fi: who may join it, and the address in the signer's log lines.
 
 **Trust boundary.**
 
@@ -389,9 +417,13 @@ names the repair), and `doctor` and the checker (`lan_http_down`) send the anon 
 and fail on the gateway's 401. **The app must not end its session on a 401 that arrives over the LAN path**: that is what makes this
 fault dangerous (see the note under "Gateway limits and routes").
 
-**The exposure the owner accepted** (decisions of 2026-10-26 and 2026-11-07; stated in full here). The fallback is plain http with
-signatures, not encryption. Because it is on by default, a facility carries this exposure without having asked for it;
+**The exposure the owner accepted** (decisions of 2026-10-26 and 2026-11-07; stated in full here). It is that of a phone whose app does not
+support the encryption above, and of every phone while the encryption is off: plain http with signatures. Because the fallback is on by
+default, a facility carries this exposure without having asked for it, until its phones have an app that encrypts;
 `bash scripts/lan.sh off` ends it, and setup and upgrades then leave it off.
+
+*What anybody on the Wi-Fi still sees of an encrypted phone:* the addresses, `/lan/2` or `/lan/2/code`, the sizes and times of its messages and
+the id of its session, which is the same for the session's life, so its messages can be linked.
 
 *Closed by signing (WH-133):*
 
@@ -403,10 +435,10 @@ signatures, not encryption. Because it is on by default, a facility carries this
   session's key; a device that copies the public `instanceId` cannot give it.
 - **Replay.** A request sent again within 10 minutes is refused by its request id, after that by its time (5-minute window).
 
-*What stays:*
+*What stays, for a phone that does not encrypt:*
 
-- **Everything can be read.** While a phone is on this path, its access token (one hour), any refresh token it exchanges, and every
-  photo, document and answer are readable by anyone who can see the warehouse Wi-Fi traffic. There is no encryption.
+- **Everything can be read.** While such a phone is on this path, its access token (one hour), any refresh token it exchanges, and every
+  photo, document and answer are readable by anyone who can see the warehouse Wi-Fi traffic.
 - **A token that is read works from anywhere, not only on the LAN.** Access tokens and the session check are not bound to an origin or
   to the key, so a token sniffed on the Wi-Fi works through the public address, including from the attacker's own mobile data during the
   facility's outage, until it ends (one hour). The signature protects the LAN path only.

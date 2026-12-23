@@ -82,7 +82,10 @@ fi
 node "$ROOT/scripts/lan-encryption.mjs" renew "$state" || echo 'Warning: the server key of the encrypted warehouse network was not replaced (message above). The signing keys are rotated.' >&2
 lan_stale=false
 if [[ -n "$(compose --profile lan ps -a -q gateway-lan 2>/dev/null || true)" || -n "$(compose --profile lan ps -a -q lan-signer 2>/dev/null || true)" ]]; then
-  if ! compose --profile lan up -d --force-recreate --no-deps --wait --wait-timeout 180 lan-signer gateway-lan; then
+  if compose --profile lan up -d --force-recreate --no-deps --wait --wait-timeout 180 lan-signer gateway-lan; then
+    # Phones are told the new server key once the signer runs with it.
+    bash "$ROOT/scripts/lan.sh" start
+  else
     node "$ROOT/scripts/service-diagnostics.mjs" gateway-lan || true
     node "$ROOT/scripts/service-diagnostics.mjs" lan-signer || true
     lan_stale=true

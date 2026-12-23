@@ -212,6 +212,11 @@ services:
       # The replay mark (WH-700): the latest request time accepted, kept across restarts so a request captured before one is refused
       # whatever the host's clock says after it. Not in the backups: a restored or new volume starts with none.
       - lan-signer-state:/var/lib/lan-signer
+      # The server's private key for the encrypted messages, and what the signer says of the facility (WH-701, scripts/lan-encryption.mjs). This
+      # service alone mounts the directory.
+      - ${WAREHOUSE_LAN_KEY_PATH:?Run through scripts/compose.sh}:/etc/warehouse/lan-encryption:ro,Z
+    # The key file belongs to the operator (0640): with every capability dropped, root in here reads it only as a member of its group.
+    group_add: ["${WAREHOUSE_LAN_KEY_GID:?Run through scripts/compose.sh}"]
     depends_on:
       db:
         condition: service_healthy
@@ -219,6 +224,8 @@ services:
       LAN_SIGNER_REST_URL: http://rest:3000
       LAN_SIGNER_UPSTREAM: http://gateway-lan-back:8081
       LAN_SIGNER_STATE_DIR: /var/lib/lan-signer
+      # The server's public key while the encrypted messages are on, else empty (scripts/compose.sh reads it from the directory above).
+      LAN_SIGNER_SERVER_KEY: ${WAREHOUSE_LAN_SERVER_KEY:-}
       SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY:?Set the service-role key}
       # glibc: a piece of 64 KB or more is given back to the system when it is freed. Without it, what large bodies leave behind stays with
       # the process, and many of them at once can take it over the 512 MB (WH-701).

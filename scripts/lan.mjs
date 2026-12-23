@@ -14,7 +14,7 @@
 //
 // The fallback is a second nginx listener on plain http on the host's own private address (docs/OPERATOR_INSTALL.md, "LAN
 // fallback"). Everything it needs to know about the host's interfaces comes from lan-common.mjs.
-import { lstatSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { isMain } from './is-main.mjs';
@@ -22,8 +22,9 @@ import { probe, projectPublishesPort, readEnv } from './doctor-common.mjs';
 import {
   LAN_DEFAULT_FAILED_FILE, LAN_DEFAULT_PORT, LAN_INTERFACE_FILE, autoInterface, cidrSize, cidrsOverlap, describeAddresses, firewallNote, hostHasAddress, inCidr, isPrivateIPv4,
   lanAddressLine, lanAddressValue, lanChoice, lanCidrValue, lanDefaultFailure, lanOnText, lanOperatorOffText, lanOrigin, lanPortValue, lanSettings,
-  lanInterfaceName, probeLanKeys, probeLanSigner, profileList, readHostInterfaces,
+  lanInterfaceName, probeLanEncryption, probeLanKeys, probeLanSigner, profileList, readHostInterfaces,
 } from './lan-common.mjs';
+import { STATEMENT_FILE, encryptionStatus } from './lan-encryption.mjs';
 import { isWslHost } from './wsl-host.mjs';
 import { cloudHost } from './cloud-host.mjs';
 
@@ -107,13 +108,16 @@ export function statusLines(env, { interfaces = readHostInterfaces(), container 
 // A range with fewer than 4 addresses (a /31 or /32: the interface of the host is a point-to-point link, or --cidr named one address) holds the
 // host and at most one other device: no phone on a Wi-Fi network can be inside it.
 export const smallRangeWarning = cidr => `The allowed range ${cidr} holds fewer than 4 addresses, so no phone on the warehouse Wi-Fi can be inside it and every phone would be refused (HTTP 403). Give the range of the warehouse network: bash scripts/lan.sh on <address> --cidr <range>`;
-export const announceLines = env => {
+export const announceLines = (env, { encrypted = false } = {}) => {
   const lan = lanSettings(env);
+  const readable = encrypted
+    ? 'What an app that supports it sends there is encrypted; an older app sends its tokens across the Wi-Fi unencrypted while it uses the address'
+    : 'Plain http: tokens cross the Wi-Fi unencrypted while it is in use';
   const small = cidrSize(lan.cidr) !== null && cidrSize(lan.cidr) < 4;
   return [
     lanAddressLine(lan),
     'The app that uses this address ships separately and is not released yet: until a version that has the fallback is installed on the phones, turning it on only opens the listener.',
-    `Allowed clients: ${lan.cidr}. Once the app has it, phones use this address only when the public address fails; sign-in still needs the internet, except that an administrator can sign in over it with a break-glass code (docs/OPERATOR_INSTALL.md, "Break-glass administrator sign-in"). Plain http: tokens cross the Wi-Fi unencrypted while it is in use (docs/CONTAINER_SECURITY.md, "LAN fallback").`,
+    `Allowed clients: ${lan.cidr}. Once the app has it, phones use this address only when the public address fails; sign-in still needs the internet, except that an administrator can sign in over it with a break-glass code (docs/OPERATOR_INSTALL.md, "Break-glass administrator sign-in"). ${readable} (docs/CONTAINER_SECURITY.md, "LAN fallback").`,
     ...(small ? [`WARNING: ${smallRangeWarning(lan.cidr)}`] : []),
     `Check one phone: on the warehouse Wi-Fi its address (Wi-Fi settings, the network's details) must be inside ${lan.cidr}. A phone outside it is answered 403 and does not reach the server; doctor cannot see that, it connects from this host. Do not forward port ${lan.port} on the router.`,
     ...firewallNote(lan),
@@ -246,9 +250,12 @@ export function dockerSourceWarnings(env, { run = probe, readText = path => { tr
   return warnings;
 }
 
+// WH-701: the administrator sign-in code of an outage (scripts/break-glass-admin.sh) is a QR code for a phone that has not this server's key yet.
+export const QRENCODE_MISSING = 'qrencode is not installed (sudo apt install qrencode), so scripts/break-glass-admin.sh cannot show its QR code. It cannot be installed in an outage: only a phone that has used this facility over the internet since the server\'s last upgrade can then type an administrator sign-in code while the internet is down.';
+
 // The checks of `doctor` while the fallback is on. Returns [{ level: 'fail' | 'warn' | 'info', text }]. `fetch`, `run`, `readText` and
-// `interfaces` are replaceable for tests; `instanceId` is the manifest's.
-export async function lanChecks(env, { instanceId, interfaces = readHostInterfaces(), run = probe, fetchImpl = fetch, readText } = {}) {
+// `interfaces` are replaceable for tests; `instanceId` is the manifest's; `state` is the state directory, for the checks of the encryption.
+export async function lanChecks(env, { instanceId, state, interfaces = readHostInterfaces(), run = probe, fetchImpl = fetch, readText } = {}) {
   const lan = lanSettings(env);
   if (!lan.enabled) return [];
   const out = [];
@@ -305,6 +312,16 @@ export async function lanChecks(env, { instanceId, interfaces = readHostInterfac
     // WH-133: the two probes above need no signature; this one shows that the signer can read keys, which every phone's request needs.
     const signer = await probeLanSigner(lan, fetchImpl);
     if (!signer.ok) fail(signer.text);
+    else if (state) {
+      // WH-701. Not encrypted is a warning: phones are not told that it is, and the listener serves them signed, as before.
+      const encryption = encryptionStatus(state);
+      if (encryption.state === 'fault') warn(encryption.text);
+      if (encryption.state === 'on') {
+        const sealed = await probeLanEncryption(lan, fetchImpl);
+        if (!sealed.ok) fail(sealed.text);
+        if (!run('bash', ['-c', 'command -v qrencode']).ok) warn(QRENCODE_MISSING);
+      }
+    }
   }
   return out;
 }
@@ -345,7 +362,8 @@ if (isMain(import.meta.url)) {
       if (plan.reason) console.error(plan.reason);
       console.log(plan.action === 'move' ? `move ${plan.ip} ${plan.cidr} ${plan.from}` : plan.action);
     } else if (command === 'announce' && rest.length === 1) {
-      console.log(announceLines(readEnv(envFile(rest[0]))).join('\n'));
+      const path = envFile(rest[0]);
+      console.log(announceLines(readEnv(path), { encrypted: existsSync(resolve(dirname(path), '..', STATEMENT_FILE)) }).join('\n'));
     } else if (command === 'guard' && rest.length === 1) {
       const env = readEnv(envFile(rest[0]));
       const decision = guardProfiles(env, readHostInterfaces());

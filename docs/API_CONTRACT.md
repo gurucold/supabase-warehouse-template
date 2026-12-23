@@ -87,6 +87,7 @@ caught only by the live comparison of the release checklist, which runs against 
 | `backendRelease` | `public/release.json`: the tag (or `git describe --tags --always`) of the checkout `setup.sh` ran from, `unknown` for a source archive without `.git`. `null` when the file is absent. |
 | `schemaHead` | `public/release.json`: the name of the newest applied migration. `null` when the file is absent. |
 | `version` | `api_configurations.app_version`, seeded `0.2.0` and not updated by releases. Do not use it as the backend's version. |
+| `capabilities.lanEncryption`, `lanServerKey` | Only while the warehouse network is encrypted: `true`, and the server's public key ([Encryption on the LAN path](#encryption-on-the-lan-path-wh-701-migration-323), item 7). |
 | `maintenanceMode` | Always `false` (WH-28). The "upgrading" 503 from the gateway is the only upgrade signal; the key stays only because apps before WH-28 reject a configuration without it. `get-config` carries the same fixed `features.maintenanceMode`. The `api_configurations.maintenance_mode` column and the `maintenance_mode` key of `get_public_config` are no longer read by any function. |
 
 `get-config` (signed in) reports the same `backendRelease` as `data.environment.backendRelease`. `release.json` holds, besides those two,
@@ -444,7 +445,7 @@ For a worker whose session has ended while neither the association's sign-in nor
 facility's server (`scripts/break-glass-admin.sh <number>`: administrator, supervisor or staff, never a customer); the app's Sign in screen
 has the link "Sign in with a code from your facility", which asks for the facility, the mobile number and the code.
 
-- **Request.** `POST {facility}/functions/v1/operator-otp/break-glass`, no session needed (public like `verify`), JSON `{"phone_number": "9XXXXXXXXX" (10 digits, `91` or `+91` allowed), "code": "NNNNNN" (six digits)}`. It may go over the LAN path (plain HTTP): the code is single use and valid 10 minutes, and nothing else restricts the transport.
+- **Request.** `POST {facility}/functions/v1/operator-otp/break-glass`, no session needed (public like `verify`), JSON `{"phone_number": "9XXXXXXXXX" (10 digits, `91` or `+91` allowed), "code": "NNNNNN" (six digits)}`. It may go over the LAN path (plain HTTP): the code is single use and valid 10 minutes, and nothing else restricts the transport. To a server that says it encrypts, an app sends it there only sealed ([Encryption on the LAN path](#encryption-on-the-lan-path-wh-701-migration-323), item 6).
 - **Success, 200.** The shape of `verify`: `{"success": true, "data": {"action": "login", "user": {...the user_profiles row...}, "session": {"access_token", "expires_at", "expires_in", "token_type", "refresh_token", "session_ends_at"}}}`. The app stores it as after any facility sign-in.
 - **Session length the app must respect.** The session ends **24 hours** after this sign-in (`session.session_ends_at`, an ISO timestamp), whatever the use. `refresh_jwt_token` keeps working until then and never extends the end; afterwards a refresh is refused (the data answer `{success:false, message:'Invalid refresh token'}` or the raised `Session expired`, both already "sign in again"), and signed-in calls answer 42501 "Session expired or revoked". The app signs the worker out at `session_ends_at` (or on that refusal) and shows the Sign in screen.
 - **Refusals.** `{"success": false, "error": "<text>", "code": "<code>"}`: `invalid_code` 400 (wrong code, no code open, an unknown number, or the number of a customer or other non-worker, all answered alike so that a probe learns nothing; "Invalid facility code"), `code_used` 400, `code_expired` 400, `code_locked` 400 (five wrong tries ended it; all three: ask the operator for a new code; these three are answered only to someone who presents the code that was issued, a wrong code always gets `invalid_code`). There is no `customer_not_allowed`: a customer can never sign in with a code, and gets `invalid_code`. `rate_limited` 429 (the per-address failed-verification limit, as `verify`: "Too many OTP requests. Try again later."), `invalid_request` 400 (the number or code is malformed), 503 when the facility is not in operator mode or the database does not answer. Every refusal except `rate_limited` and `invalid_request` counts as a failed verification of the caller's address.
@@ -659,15 +660,16 @@ unchanged. It replaces rule 2 of the hand-off below (the `instanceId` probe) wit
    `POST /functions/v1/operator-otp/break-glass` (at most 4 KB; no key exists yet), `POST /functions/v1/pairing-redeem` (at most 1 KB;
    local-only facilities, WH-146: its answer has its own proof and encryption), and `GET /app` and `GET /app/warehouse.apk` (the download
    page; no credential is passed on; the package is checked against `X-Apk-Sha256`). Their answers are not signed, except the proof.
-   The break-glass answer carries the new session's key in clear over the Wi-Fi (accepted; that session lasts 24 hours at most).
+   This break-glass answer carries the new session's key in clear over the Wi-Fi (accepted for older apps; that session lasts 24 hours at
+   most). An app that knows the server encrypts uses the sealed sign-in instead (item 6 of the next section).
 
-### Encryption on the LAN path (WH-701; present in the code, off)
+### Encryption on the LAN path (WH-701, migration 323)
 
-The signer can also take a request, and give its answer, as one encrypted message ("version 2"). **No installation does this yet:**
-`docker/lan-signer/index.ts` does not turn it on, there is no setting for it, and nothing announces it. Until a later release turns it
-on, `POST /lan/2` and `GET /lan/2/proof` get the 403 `lan_not_signed` of any address the signer does not know, and an app must not use
-them. Once it is on, the signed requests above stay as they are for every session that sends no encrypted one (item 5). What the code
-does then (`docker/lan-signer/envelope.ts`, `docker/lan-signer/signer.ts`):
+The signer also takes a request, and gives its answer, as one encrypted message ("version 2"). It is on by default and said by the server
+(item 7); an app must not use these addresses with a server that does not say so. Where it is off, or on an older server, `POST /lan/2`,
+`POST /lan/2/code` and `GET /lan/2/proof` get the 403 `lan_not_signed` of any address the signer does not know. The signed requests above
+stay as they are for every session that sends no encrypted one (item 5). The code is `docker/lan-signer/envelope.ts`, `server-key.ts` and
+`signer.ts`:
 
 1. **Request and answer.** `POST <lan>/lan/2`, the body an envelope. A sealed answer is HTTP 200, `application/octet-stream`; the real
    status and headers are inside.
@@ -697,6 +699,36 @@ does then (`docker/lan-signer/envelope.ts`, `docker/lan-signer/signer.ts`):
    get an unsigned 403 `lan_sealed_only`; nothing clears the mark while the session lives. A signed request that was passed on before
    that still gets its answer. When the mark cannot be written, the sealed request is refused (sealed 503 `lan_state`) and not passed on.
    A session that never sends a sealed request is not affected.
+6. **Sign-in with a code, sealed.** `POST <lan>/lan/2/code`, for a phone that has no session. It is sealed to the server's X25519 public
+   key `P`, which the phone has from item 7 or from a QR code (item 8). For each attempt the phone makes a new key pair, with the public
+   half `E`:
+   ```
+   header = "WHL2" | type (17 request, 18 answer) | name (16: the start of sha256(P)) | time (8) | rid (16)  [| sid (16), answers only]
+   body   = request: header | E (32) | one chunk        answer: header | one chunk
+   S      = HKDF(X25519(own private key, the other public key), salt E | P, info "WH-LAN-2 code")
+   key    = request: HKDF(S, salt rid, info "WH-LAN-2 code req")   answer: HKDF(S, salt rid | sid, info "WH-LAN-2 code ans")
+   ```
+   The chunk is that of items 1 and 2 (it is the only and last one); its additional data is `header | E` for a request and the header for
+   an answer. A shared secret of only zeros is refused, on both sides. Inside, the meta is `POST /functions/v1/operator-otp/break-glass`
+   and the body the JSON of [Break-glass sign-in](#break-glass-sign-in-operator-otpbreak-glass-migration-132); any other address is a sealed 403
+   `lan_request_target`. At most 4,096 bytes of plaintext in a request and 65,536 in an answer. The answer is that function's own, a refusal
+   included, and a successful one has the facility beside the session: `data.facility: { "origin": "https://...", "name": "...",
+   "instance_id": "<uuid>" }`. Unsealed refusals: 403 `lan_malformed`, `lan_key_unknown` (sealed to another key than this server's),
+   `lan_seal` (it does not open), 413, 503 `lan_busy`, and gateway-lan's 429 (4 at once from one address, then one every 10 seconds).
+   A refusal of the signer or the gateway leaves the code unused. The readable way of "Requests without a signature" stays for older apps.
+7. **What the server says.** Only while the signer encrypts:
+   - `capabilities.lanEncryption: true` in `get-public-config` and in `get-config` (there the only entry of `data.capabilities`). It is
+     absent, not false, otherwise.
+   - `lanServerKey`: `P`, 64 lowercase hex characters, in the `data` of both, only when the answer goes over https through the public
+     address, never over the LAN path or a plain-http address. A phone takes the key from nowhere else than https, a pairing answer or a QR code.
+   - In a local-only facility, in the encrypted session of a [pairing answer](#local-only-facility-pairing-and-server-alerts-wh-146):
+     `lan_encryption: true`, `instance_id` and `lan_server_key`.
+
+   An app that was told so sends this server no signed (readable) request and no readable sign-in code any more. It goes back only after an
+   https answer without `lanEncryption`; nothing it receives on the LAN path changes that. `rotate-keys.sh` makes a new `P`.
+8. **The QR code of a sign-in code.** `scripts/break-glass-admin.sh` shows it while the encryption is on. JSON, exactly these fields:
+   `{"v":1,"kind":"signin","addr":"http://<lan address>:<port>","instance_id":"<uuid>","code":"<six digits>","phone":"<ten digits>","key":"<P>"}`.
+   A phone refuses an answer whose `data.facility.instance_id` is not the `instance_id` of the QR code.
 
 ## Writes: refusals, version tokens, request codes and locks
 
@@ -2223,7 +2255,8 @@ the app builds it from its own server address, `instanceId`, and this answer (`s
 - 200 `{ success: true, data: { proof, iv, ciphertext } }`, all hex. Check `proof` **first**, in constant time:
   `proof = HMAC-SHA256(secret, "WH-PAIR-PROOF-1\n" + code + "\n" + nonce)`. A wrong proof means another device answered: stop, send nothing else.
   Then `key = HKDF-SHA256(ikm = secret, salt = the 32 nonce bytes, info = "WH-PAIR-KEY-1")` (32 bytes) and decrypt `ciphertext` (AES-256-GCM, 12-byte `iv`, the 16-byte tag at the end,
-  additional data = `"WH-PAIR-1\n" + code + "\n" + nonce`). The plaintext is the JSON of a sign-in answer's session: `access_token`, `refresh_token`, `lan_key_id`, `lan_key` and the rest of `issue_session`.
+  additional data = `"WH-PAIR-1\n" + code + "\n" + nonce`). The plaintext is the JSON of a sign-in answer's session: `access_token`, `refresh_token`, `lan_key_id`, `lan_key` and the rest of `issue_session`;
+  while the server encrypts the warehouse network also `lan_encryption: true`, `instance_id` and `lan_server_key` ([Encryption on the LAN path](#encryption-on-the-lan-path-wh-701-migration-323), item 7).
   Keep the key with that facility's tokens and sign every later request with it (WH-133).
 - 409 `{ success: false, code: "PAIRING_CODE_INVALID" }`: unknown, used, replaced or expired. The app says "This code was used or has expired. Ask for a new one."
 - 429 `rate_limited` (more than 10 tries from one address in 10 minutes), 400 for a malformed body, 404 when the facility is not local-only, 503 when the database cannot be reached.

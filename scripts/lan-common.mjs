@@ -254,6 +254,19 @@ export async function probeLanSigner(lan, fetchImpl = fetch) {
   return { ok: false, text: `${origin} answered HTTP ${response.status}${code ? ` (${String(code)})` : ''} to the identity check instead of the signer's 403 lan_key_unknown: the listener does not check signatures as this release does. ${repair}` };
 }
 
+// WH-701: a phone that was told the network is encrypted sends nothing readable here any more, so while phones are told so the signer has to
+// encrypt. Its key proof, asked without the two headers, is a 403 `lan_malformed`; a signer without the encryption does not know the address
+// (`lan_not_signed`). Returns { ok: true } or { ok: false, text }.
+export async function probeLanEncryption(lan, fetchImpl = fetch) {
+  let code;
+  try {
+    const response = await fetchImpl(`${lanOrigin(lan)}/lan/2/proof`, { signal: AbortSignal.timeout(15000), redirect: 'error' });
+    code = (await response.json().catch(() => null))?.code;
+  } catch (error) { code = error.cause?.code ?? error.message; }
+  if (code === 'lan_malformed') return { ok: true };
+  return { ok: false, text: `phones are told that the warehouse network is encrypted, but the LAN signer does not encrypt (${lanOrigin(lan)}/lan/2/proof answered ${String(code ?? 'without a code')}): a phone that uses the encryption cannot work here while the internet is down. Run: bash scripts/lan.sh start` };
+}
+
 // ---------------------------------------------------------------- the probe of the key check
 // The LAN listener must hold the same API keys as the rest of the installation. They are written into its configuration when it starts
 // (docker/nginx/templates/http.conf.template, the map of the `apikey` header), so a container that was not recreated after rotate-keys.sh

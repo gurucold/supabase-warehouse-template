@@ -5,9 +5,10 @@
 # this container and there is no second build to keep in step with the gateway.
 #
 # Owner decision of 2026-10-26: plain http, no certificate. The container publishes only on the host's own private address
-# (LAN_BIND_IP) and this server answers only the warehouse network. Access tokens cross the Wi-Fi unencrypted while this path is in
-# use, but since WH-133 nothing on it can be changed unnoticed: every request is signed by the phone and every answer by the server
-# (docs/CONTAINER_SECURITY.md, "LAN fallback (gateway-lan)"; docs/API_CONTRACT.md, "Signing on the LAN path").
+# (LAN_BIND_IP) and this server answers only the warehouse network. An app that supports it encrypts what it sends here (WH-701, the
+# address /lan/2). An older app's access tokens cross the Wi-Fi unencrypted, but since WH-133 nothing can be changed unnoticed: every
+# request is signed by the phone and every answer by the server (docs/CONTAINER_SECURITY.md, "LAN fallback (gateway-lan)";
+# docs/API_CONTRACT.md, "Signing on the LAN path" and "Encryption on the LAN path").
 #
 # Two servers (WH-133):
 #  - the OUTER server (:8080, published): the Host pin, the allow list and the body limit, and nothing else. It passes every request
