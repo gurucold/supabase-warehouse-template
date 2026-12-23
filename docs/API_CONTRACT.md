@@ -2474,7 +2474,7 @@ Mark  = { reason, readings?: [{ label: "From" | "Name", text }] }
 ```
 
 - A box that is empty on the paper: `value` and `read` null, no mark. `read` is what stands on the page, given when it differs from what is
-  filled in or when nothing could be filled in.
+  filled in or when nothing could be filled in. For a name found exactly (only case, spaces and punctuation differ) it is null.
 - `reason`: `hardToRead`, `cutOff`, `fromNotes` (stands only in the remarks), `struckOut` (a line that may be struck out; one that clearly
   is, is left out), `date` (not a date, or not today or yesterday), `vehicle` (not an Indian registration), `numberUsed`, `noWeight` (a weight on an
   item without one), `wholeKg` (a weight with decimals, such as 52.5: not filled in, `read` has it), `rackParts` (check rack, floor and
@@ -2482,11 +2482,13 @@ Mark  = { reason, readings?: [{ label: "From" | "Name", text }] }
   `twoNames` ("From" and "Name" name different customers; `readings` has both).
 - A name is filled in only when one entry of the list clearly leads: at least 0.80 alike and 0.10 ahead of the next
   (`NAME_MATCH_MIN` and `NAME_MATCH_LEAD`, `functions/read-grn-page/names.ts`). Otherwise `value` is null and `choices` has the nearest.
-  An item is compared with its packing. Deactivated customers are left out.
+  An item is compared with its packing. Deactivated customers are left out. `notExact` stands only on a name that is filled in, never beside
+  `severalMatches` or `notInList`.
 - `headingItem` is the item of the first line when lines under it leave their own box blank. It reaches down to the first line that names a
   different item. Its lines have the item filled in; its marks and choices stand on `headingItem` only. A line in between that writes another
-  packing has the item with that packing, and so have the lines right under it that write no packing: these are marked `notExact`. None
-  of them is in `headingItem.lines`.
+  packing has the item with that packing, and so have the lines right under it that write no packing: these are marked `notExact` when the
+  item is found (with `read` null when it is found exactly), else `severalMatches` or `notInList`. None of them is in `headingItem.lines`.
+  They take that packing also when `headingItem` is null because no blank line has the packing of the first line.
 
 **The count.** Two functions, for administrators, supervisors and staff; both count for the caller only, by the facility's day.
 - `register_photo_check(p_gr_no text DEFAULT NULL)`: `{success:true, data:{limit, used, reached, number_used}}`. Changes nothing.

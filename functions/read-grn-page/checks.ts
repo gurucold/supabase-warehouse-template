@@ -149,7 +149,8 @@ function customerValue({ header, page }: Page, customers: Entry[]): Named {
 }
 
 // ----- the lines ------------------------------------------------------------------------------------------------------------------------
-type Row = { line: Line; cut: (key: string) => boolean; struck: boolean };
+// `cutHere`: the box is named as cut off for this row by itself, not with its whole column.
+type Row = { line: Line; cut: (key: string) => boolean; cutHere: (key: string) => boolean; struck: boolean };
 
 /** The three parts of "Rank/Room No." as rack, floor and chamber, by the one fixed rule; null when they cannot be divided. */
 export function splitPlace(...parts: string[]): { rack: string; floor: string; chamber: string } | null {
@@ -221,9 +222,9 @@ function linesAndHeading(all: Row[], items: Entry[]): Pick<Reading, 'lines' | 'h
   const other = all.findIndex(row => nameOf(row) !== '' && !sameText(nameOf(row), name));
   const group = name === '' ? [] : all.slice(0, other === -1 ? all.length : other);
   const under = group.some(row => nameOf(row) === '') ? group.length : 0;
-  // The item alone in its row. A box that could not be read, or is cut off in this row and not in the next, may have something in it.
+  // The item alone in its row. A box that could not be read, or is cut off in this row by itself, may have something in it.
   const alone = under > 0 && !all[0].struck && PLACE_AND_AMOUNT.every(key => (
-    isBlank(all[0].line[key]) && !all[0].line[key].doubt && (!all[0].cut(key) || all[1].cut(key))));
+    isBlank(all[0].line[key]) && !all[0].line[key].doubt && !all[0].cutHere(key)));
   // The heading's packing is the first one written, before a further line names the item with its own.
   const again = group.findIndex((row, index) => index > (alone ? 1 : 0) && nameOf(row) !== '');
   const packing = firstText(group.slice(0, again === -1 ? under : again).map(packingOf));
@@ -269,9 +270,14 @@ export function buildReading(answer: Page, lists: Lists, facts: Facts): Reading 
   const { header, page } = answer;
   const cut = cutBoxes(page.cut_off_fields);
   const number = grnNumber(answer);
+  // A column named row by row is cut off as a whole only when every row of the page is named, those left out below too. Two rows are not
+  // enough: a corner that is cut off looks the same.
+  const named = (key: string, index: number) => cut(`lines[${index}].${key}`);
+  const wholeColumn = (key: string) => answer.lines.length > 2 && answer.lines.every((_, index) => named(key, index));
   // Struck-out rows and rows with nothing in them are left out. A row's place on the page is kept for the boxes named as cut off.
-  const rows: Row[] = answer.lines.map((line, index) => ({ line, cut: (key: string) => cut(key, index), struck: mayBeStruck(line) }))
-    .filter(({ line }) => !line.struck_out && FILLING.some(key => !isBlank(line[key]) || line[key].doubt));
+  const rows: Row[] = answer.lines.map((line, index) => ({
+    line, cut: (key: string) => cut(key, index), cutHere: (key: string) => named(key, index) && !wholeColumn(key), struck: mayBeStruck(line),
+  })).filter(({ line }) => !line.struck_out && FILLING.some(key => !isBlank(line[key]) || line[key].doubt));
   const { lines, headingItem } = linesAndHeading(rows, lists.items);
   const total = wholeNumber(textOf(header.page_total));
   const sender = person(header.through, cut('through'), lists.customers);
