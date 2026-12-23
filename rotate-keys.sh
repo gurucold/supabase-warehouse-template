@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Rotate this instance's JWT secret and the anon/service keys derived from it.
-# Database signing configuration, every session and pending challenge and each
+# Rotate this instance's JWT secret and the anon/service keys derived from it, and
+# the server key of the encrypted warehouse network. Database signing configuration, every session and pending challenge and each
 # key consumer are updated together; devices sign in again.
 set -euo pipefail
 umask 077
@@ -77,6 +77,9 @@ fi
 # request (the app must not end a session on a 401 from the LAN path), and doctor now sees that (scripts/lan.mjs, probeLanKeys).
 # Its signer (lan-signer, WH-133) holds the service key, which it uses to read the warehouse network keys; it is recreated with it, and
 # whenever gateway-lan is (the two always run together). The keys themselves went with the sessions above.
+# The server key of the encrypted warehouse network (scripts/lan-encryption.mjs) is made new as well: whoever could read the old secrets could
+# read this one beside them. Every phone signs in again anyway, over the internet or by pairing, and learns the new key there.
+node "$ROOT/scripts/lan-encryption.mjs" renew "$state" || echo 'Warning: the server key of the encrypted warehouse network was not replaced (message above). The signing keys are rotated.' >&2
 lan_stale=false
 if [[ -n "$(compose --profile lan ps -a -q gateway-lan 2>/dev/null || true)" || -n "$(compose --profile lan ps -a -q lan-signer 2>/dev/null || true)" ]]; then
   if ! compose --profile lan up -d --force-recreate --no-deps --wait --wait-timeout 180 lan-signer gateway-lan; then

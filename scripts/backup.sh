@@ -450,6 +450,14 @@ for letterhead in letterhead.jpg letterhead.png; do
     optional_files+=("$letterhead")
   fi
 done
+# The server key of the encrypted warehouse network (scripts/lan-encryption.mjs), so that a restored host is still the server the phones
+# know. A secret like compose.env, and kept as compose.env is. Absent in an installation from before it (WH-701).
+server_key="$state/config/lan-encryption/private.key"
+if [[ -e "$server_key" || -L "$server_key" ]]; then
+  [[ -f "$server_key" && ! -L "$server_key" ]] || { echo "Refusing: $server_key is not a regular file." >&2; exit 1; }
+  install -m 0600 -- "$server_key" "$stage/lan-server.key"
+  optional_files+=(lan-server.key)
+fi
 # The tunnel credential kept by scripts/tunnel.sh, so db:restore-host can bring the
 # public address back on a new host. Only its known regular files are copied.
 tunnel_files=()

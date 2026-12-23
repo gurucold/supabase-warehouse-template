@@ -145,6 +145,12 @@ for letterhead in letterhead.jpg letterhead.png; do
     grep -Fqx "$(cd "$backup" && sha256sum "$letterhead")" "$backup/SHA256SUMS" || { echo "Backup checksum missing for $letterhead" >&2; exit 1; }
   fi
 done
+# Optional server key of the encrypted warehouse network (scripts/backup.sh copies config/lan-encryption/private.key), the same way. A backup
+# written before there was one has none, which is fine: the state keeps its key, or gets a new one.
+if [[ -e "$backup/lan-server.key" || -L "$backup/lan-server.key" ]]; then
+  [[ -f "$backup/lan-server.key" && ! -L "$backup/lan-server.key" ]] || { echo 'Backup entry lan-server.key is not a regular file.' >&2; exit 1; }
+  grep -Fqx "$(cd "$backup" && sha256sum lan-server.key)" "$backup/SHA256SUMS" || { echo 'Backup checksum missing for lan-server.key' >&2; exit 1; }
+fi
 # Same catalog projection as scripts/backup.sh: <bucket>/<name>/<version> in byte order.
 catalog_query="SELECT p FROM (SELECT bucket_id||'/'||name||COALESCE('/'||version,'') AS p FROM storage.objects) s ORDER BY p COLLATE \"C\""
 

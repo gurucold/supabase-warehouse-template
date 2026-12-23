@@ -1752,7 +1752,9 @@ operator lock, requires a healthy database, and then:
 4. recreates the running key consumers (`db gateway rest storage functions`, plus `supavisor` when the pooler is on (`POOLER_ENABLED=true` and
    running) with `--force-recreate --wait`; then, apart from them, the [LAN fallback](#lan-fallback-plain-http-on-the-warehouse-network)
    container `gateway-lan` when one exists, which holds the keys too (a failure there is a warning that names the repair: the rotation
-   itself stands); and runs `node scripts/doctor.mjs --local`.
+   itself stands); and runs `node scripts/doctor.mjs --local`. Before that container it makes a new server key for the encrypted warehouse
+   network (`config/lan-encryption/private.key`): phones learn it when they sign in again over the internet; in a local-only facility each phone
+   is paired again.
 
 Consequences: every signed-in device is logged out and must complete OTP login again; any copied anon key is invalid and
 `get-public-config` advertises the new one; the service key changes. A failure before step 3 leaves the file and database
@@ -1869,6 +1871,7 @@ The directory contains:
 | `compose.env`, `instance.json` | Private configuration and public manifest at backup time. |
 | `central-jwks.json` | Only when the installation reads the central sign-in keys from a file (`--central-jwks-file`): a copy of `public/central-jwks.json`, public keys only. `db:restore-host` puts it back. |
 | `letterhead.jpg` or `letterhead.png` | Only when the installation has a letterhead image (`--letterhead-file`): a copy of `public/letterhead.jpg` or `.png`. `db:restore-host` puts it back; a backup without it restores to plain PDFs. |
+| `lan-server.key` | The server key of the encrypted warehouse network: a copy of `config/lan-encryption/private.key`, a **secret** like `compose.env`. `db:restore-host` puts it back, so the phones know the restored server; `db:restore` uses it only where the state has lost its own. A backup from before this key has none and restores as before. |
 | `metadata.txt`, `SHA256SUMS` | Format, timestamp, source commit, `database_image=` (the database image the dump was taken on; restores refuse an earlier one), the sizes and times named above, and checksums of every file above except those inside `storage/` (the manifest covers them). |
 | `SHA256SUMS.hmac` | The signature: HMAC-SHA256 of `SHA256SUMS` under the [backup key](#backup-key). |
 
@@ -2567,7 +2570,8 @@ one rerun with both sets of options does.
    that never left your custody; leave `--backup-key` out only when the key is
    really lost. The command then creates the state from the backup's `compose.env`
    and `instance.json`, changing only the three state-path lines (and installs
-   `public/central-jwks.json` when the backup carries one), keeps a copy of the
+   `public/central-jwks.json` and the server key of the encrypted warehouse
+   network when the backup carries them), keeps a copy of the
    backup under `backups/`, and runs the in-place restore: a new database from
    the pinned image, replay of both databases and the stored files, integrity
    comparison, newer migrations, all services started and `doctor --local`. It

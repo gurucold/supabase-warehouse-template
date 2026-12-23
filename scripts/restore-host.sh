@@ -336,6 +336,12 @@ for letterhead in letterhead.jpg letterhead.png; do
   fi
 done
 if [[ -z "$letterhead_restored" && -n "$(sed -n 's/^LETTERHEAD_FILE=//p' "$staged_env" | head -n 1)" ]]; then letterhead_missing=true; fi
+# The server key of the encrypted warehouse network, when the backup carries one: the phones know this server by it (scripts/lan-encryption.mjs).
+server_key=missing
+if [[ -e "$stage/backups/$name/lan-server.key" || -L "$stage/backups/$name/lan-server.key" ]]; then
+  node "$ROOT/scripts/lan-encryption.mjs" restore "$stage" "$stage/backups/$name/lan-server.key" || die 'The server key of the backup could not be restored (message above).'
+  server_key=restored
+fi
 # The tunnel credential, when the backup carries one (scripts/tunnel.sh adopt).
 tunnel=false
 if [[ -d "$stage/backups/$name/tunnel" ]]; then
@@ -362,6 +368,9 @@ trap - HUP INT TERM
 echo "Created $state from $name (instance $(sed -n 's/.*"instanceId": *"\([^"]*\)".*/\1/p' "$state/public/instance.json"), originally at $original)."
 if [[ "$central_key" == true ]]; then echo 'Restored the central sign-in key file public/central-jwks.json from the backup.'; fi
 if [[ -n "$letterhead_restored" ]]; then echo "Restored the letterhead image public/$letterhead_restored from the backup."; fi
+if [[ "$server_key" == missing ]]; then
+  echo 'Note: this backup holds no server key of the encrypted warehouse network, so this host gets a new one. A phone that knew the lost server signs in with a code during an outage only by scanning the QR code, until it has reached this server over the internet once; in a local-only facility, until it is paired again.'
+fi
 # Built images saved by build-images.sh on the lost host: loaded now, and their build record adopted, so the restore below
 # (which builds a missing db image, and compose up the others) does not go to the internet for them.
 # Checked again now that the new state exists: the folder is on a drive that could have been changed since the first check.
