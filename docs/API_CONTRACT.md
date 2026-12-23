@@ -2453,7 +2453,7 @@ are read with the caller's own token after the answer has come, and are not sent
 | `PHOTO_REFUSED` | 400, 413 | Not a JPEG, damaged, or too large; or the Claude API refuses the picture | only when the Claude API refused it |
 | `NOT_A_PAGE`, `UNREADABLE`, `SEVERAL_GRNS` | 422 | Not a register page; not readable; more than one GRN on the photo | yes |
 | `LIMIT_FACILITY` | 503 | The credit or a spend limit of the facility's Anthropic account is used up | yes |
-| `SERVER_NO_INTERNET` | 503 | The Claude API cannot be reached | yes |
+| `SERVER_NO_INTERNET` | 503 | The Claude API cannot be reached, or its address answers with a redirect, which is not followed | yes |
 | `TOOK_TOO_LONG` | 504 | Not finished in 55 seconds | once the photo was sent |
 | `READ_FAILED` | 502 | Anything else: an answer that is malformed or cut short, a refused key, a rate limit | once the photo was sent |
 

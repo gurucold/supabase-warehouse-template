@@ -2,6 +2,7 @@ import { validatePrintAccess, createAuthErrorResponse, errorName, requestId } fr
 import { printerStatusFromReply } from '../_shared/ipp-validate.ts'
 import { printerStatusFailure } from '../_shared/printer-name.ts'
 import { ippPrinter } from '../_shared/ipp-client.ts'
+import { outsideFetch } from '../_shared/outside-fetch.ts'
 import { submitWithTimeout } from '../_shared/print-monitor-rule.ts'
 import { bridgeBaseUrl, cupsQueueUrl, printTransportName, printerName } from '../_shared/print-config.ts'
 
@@ -32,7 +33,7 @@ async function bridgeStatus(printer_name: string): Promise<Response> {
   let body: { success?: unknown; printer_found?: unknown; status?: unknown } | null = null;
   let httpStatus = 0;
   try {
-    const response = await fetch(`${base}/health`, {
+    const response = await outsideFetch()(`${base}/health`, {
       headers: { 'X-Print-Token': token, 'X-Printer': printer_name },
       signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
       redirect: 'error',

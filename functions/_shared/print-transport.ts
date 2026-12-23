@@ -18,6 +18,7 @@
 import { Buffer } from 'node:buffer';
 import { ippPrinter } from './ipp-client.ts';
 import { submittedJob } from './ipp-validate.ts';
+import { outsideFetch } from './outside-fetch.ts';
 import { SUBMIT_TIMEOUT_MS, submitWithTimeout } from './print-monitor-rule.ts';
 import {
   DEFAULT_PRINTER_NAME, bridgeBaseUrl, cupsJobUser, cupsQueueUrl, printTransportName, printerName, safeDocName,
@@ -156,7 +157,7 @@ async function submitToBridge(request: RawJobRequest, docName: string, deps: Tra
   }
   let response: Response;
   try {
-    response = await deps.fetch(`${base}/print/raw`, {
+    response = await outsideFetch(deps.fetch)(`${base}/print/raw`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/octet-stream',

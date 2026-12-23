@@ -1,3 +1,4 @@
+import { outsideFetch } from '../_shared/outside-fetch.ts';
 import { isProviderPlaceholder } from './provider-placeholder.mjs';
 
 // MSG91 Flow submission accepts a request; handset delivery requires a separate
@@ -87,7 +88,7 @@ export async function deliverOtp(
     let response: Response;
     attempts++;
     try {
-      response = await send(endpoint, {
+      response = await outsideFetch(send)(endpoint, {
         method: 'POST',
         headers: { authkey: authKey!, accept: 'application/json', 'Content-Type': 'application/json' },
         body,

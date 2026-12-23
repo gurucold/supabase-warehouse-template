@@ -819,6 +819,12 @@ The functions load nothing from the network when a worker starts.
 - **The Anthropic SDK.** `functions/vendor/anthropic.mjs` (`@anthropic-ai/sdk` 1.22.0) is built the same way and loaded only by
   `read-grn-page`. It holds the SDK's base client, its Messages resource and its error classes, and imports nothing. The words
   `import('node:buffer')` in it are part of an error message.
+- **Calls to the outside use HTTP/1.1.** Over https the edge runtime offers HTTP/2, and its HTTP/2 part (h2 before 0.4.16) keeps empty
+  frames without a limit (GHSA-q83h-524g-xf6h; no edge runtime up to v1.83.0 repairs it), so a server a function calls could fill the
+  memory of the container. `functions/_shared/outside-fetch.ts` makes one client for each worker, `Deno.createHttpClient({ http2: false })`,
+  for MSG91, the Claude API, the association's key address and a print bridge with an `https:` address. It checks certificates like the
+  runtime's own client, keeps no idle connection and refuses a redirect. A worker that cannot make the client logs it and calls with the
+  runtime's own, so that sign-in codes still go out. After a change of the edge runtime, check that such a call still arrives as HTTP/1.1.
 - **How it is built.** `scripts/vendor-edge-modules.sh` installs the exact packages of
   `scripts/edge-vendor/package-lock.json` (integrity-hashed, without install scripts) into a temporary directory and
   bundles them with esbuild. Two runs give byte-identical files. `functions/vendor/SHA256SUMS` records them, and

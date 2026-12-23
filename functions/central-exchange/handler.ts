@@ -2,6 +2,7 @@ import { restBaseUrl } from '../_shared/rest-url.ts';
 import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from '../vendor/jose.mjs';
 import { securityHeaders } from '../_shared/security-headers.ts';
 import { httpsAddress } from '../_shared/https-address.ts';
+import { outsideFetch } from '../_shared/outside-fetch.ts';
 import { publicBaseUrl } from '../_shared/public-url.ts';
 import { clientAddress, clientDeviceName, clientUserAgent } from '../_shared/client-info.ts';
 import { readBoundedJson } from '../operator-otp/body.ts';
@@ -158,7 +159,7 @@ async function fetchKeys(deps: HandlerDeps, address: string): Promise<void> {
 async function fetchKeyText(deps: HandlerDeps, address: string): Promise<{ text: string; freshFor: number }> {
   try {
     // Never from a cache on the way: a withdrawn key must not come back from one.
-    const response = await deps.fetch(address, {
+    const response = await outsideFetch(deps.fetch)(address, {
       headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
       cache: 'no-store',
       signal: AbortSignal.timeout(KEYS_TIMEOUT_MS),

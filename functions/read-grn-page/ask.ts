@@ -1,8 +1,10 @@
+import { outsideFetch } from '../_shared/outside-fetch.ts';
 import { Anthropic } from '../vendor/anthropic.mjs';
 import { apiFailure, ReadFailure } from './errors.ts';
 import { ANSWER_SCHEMA, EFFORT, MAX_TOKENS, MODEL, PROMPT } from './prompt.ts';
 
-// The one call to the Claude API. The address is fixed here, so no setting can send a photo or the key elsewhere.
+// The one call to the Claude API. The address is fixed here, so no setting can send a photo or the key elsewhere, and outsideFetch refuses
+// a redirect, so no answer can either.
 const API = 'https://api.anthropic.com';
 
 function base64(bytes: Uint8Array): string {
@@ -16,7 +18,7 @@ export async function ask(photo: Uint8Array, apiKey: string, signal: AbortSignal
   let message;
   try {
     // logLevel off: the client would otherwise write requests or errors to the log when its environment asks for it.
-    const client = new Anthropic({ apiKey, baseURL: API, maxRetries: 0, logLevel: 'off', openTelemetry: false });
+    const client = new Anthropic({ apiKey, baseURL: API, fetch: outsideFetch(), maxRetries: 0, logLevel: 'off', openTelemetry: false });
     message = await client.messages.stream({
       model: MODEL,
       max_tokens: MAX_TOKENS,

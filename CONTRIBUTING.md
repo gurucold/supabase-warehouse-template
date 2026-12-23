@@ -24,6 +24,7 @@ new migrations instead of editing applied files; migrations 000 to 110 are one b
 - **Test your changes** - Run the operator installer in a fresh isolated VM before accepting installation changes.
 - **Document breaking changes** - Update `.env.example` if you add new env vars.
 - **Follow existing patterns** - Look at how existing edge functions and SQL are structured.
+- **Calls to the outside** - An edge function calls a server outside the installation only through `outsideFetch` (`functions/_shared/outside-fetch.ts`), never with a plain `fetch`: that keeps the call on HTTP/1.1 and refuses a redirect ([why](docs/CONTAINER_SECURITY.md#edge-function-modules-and-image)). Calls to our own services (PostgREST, Storage, the PDF renderer) use `fetch`.
 
 ## Texts and languages
 
