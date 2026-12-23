@@ -909,6 +909,16 @@ every change is kept in `document_numbering_history`). A rule is `{scheme, prefi
 | `sequence` | `I0001`, or `1001` with no prefix. For an invoice: a whole number that keeps counting across years | `prefix`, `width`, `start` |
 | `free` | any text of up to 20 characters, typed by hand (GRN and dispatch) | nothing |
 
+**The extra letter on the paper (WH-809, migration 324 `register_number_letter`).** The GRN rule also has `paper_letter`: the letter the facility's paper register
+prints before the app's own number (`A`: AA283 on the paper is A0283). It changes one thing, the GRN number of a [register page read from its photo](#a-grn-register-page-read-from-its-photo-wh-706-migration-288-register_photo_count),
+and only while the scheme is `letters`. Every facility starts without one. An app knows that a server has it by `schemaHead` (324 or later) in `get-public-config`.
+- Read: the rule has the key `paper_letter` (one capital letter) only while a letter is stored, whatever the scheme is; without the key there is none. So in `get_document_numbering`, in `rule` and
+  `previous_rule`, in the history and in the phones' copy (`settings`, `numbering`, for staff too).
+- Set: `set_document_numbering('grn', {scheme:'letters', ..., paper_letter})` with one capital letter `A` to `Z`, or `null` or `''` for none. Anything else is refused with `22023` and
+  `The extra letter on the paper must be one capital letter, or empty.`; so is the key in a rule of another scheme, or for dispatch or invoice (`paper_letter does not belong to a <scheme> rule for <type>.`).
+- Unlike the other fields it has no default: left out, the stored letter stays, also when the scheme changes. An app or a `setup.sh --grn-numbering` that does not know it never empties it.
+- A change of it alone is a change (`changed` true, a row in the history, the new rule on the phones). No number changes, and `next_number` stays.
+
 Defaults, all with `check` true except where the migration found a number of the type that does not follow the rule it starts with (then that type starts with `check` false and the migration prints how many): GRN `letters` (from `W` where the facility held both W and X numbers when the migration ran, from `X` where it held X, Y or Z numbers), dispatch `sequence` with prefix `I`,
 invoice `year`. Numbers have at most 20 characters (`gr_no` and `disp_no` are `varchar(20)`), and at most 7 digits after the prefix; a sequence ends at 9999999.
 
@@ -2499,7 +2509,8 @@ A missing or expired token answers 401, and an ended session or a deactivated ac
 **Answer.** `{success:true, reading}`:
 
 ```
-reading = { grnNumber, date, vehicle, remarks : Value,          // date "YYYY-MM-DD"
+reading = { grnNumber                         : Value & { onPage?: string },
+            date, vehicle, remarks            : Value,           // date "YYYY-MM-DD"
             customer, sender, supervisor      : Named,
             hasThrough  : boolean,                               // false: nothing is written on "Through", so sender is empty
             headingItem : null | Named & { lines: number[] },    // an item written once for several lines, and those lines (from 0)
@@ -2517,6 +2528,20 @@ Mark  = { reason, readings?: [{ label: "From" | "Name", text }] }
   item without one), `wholeKg` (a weight with decimals, such as 52.5: not filled in, `read` has it), `rackParts` (check rack, floor and
   chamber: they cannot be divided, or one of them is hard to read; once, on `rack`, in place of `hardToRead` on the three), `notExact`, `severalMatches`, `notInList`,
   `twoNames` ("From" and "Name" name different customers; `readings` has both).
+- `grnNumber` is the printed prefix and the written number joined, in capitals and without spaces, as read. Where the facility's rule has an
+  [extra letter on the paper](#document-numbering-migration-127-2026-10-27) (`paper_letter`, scheme `letters`), `value` is the app's own number for it. With a
+  mark on it, whichever it is, `read` has what the page says, also when that is the same as `value`. Without a mark `read` is null and the optional key `onPage`
+  has it ("On the page: AA283"); `onPage` is there in this case only, never beside a mark, and an app that does not know it passes over it.
+  `numberUsed` is about `value`. No `reason` is new: a number that does not fit has `hardToRead`. For the letter A, 4 digits and 1000 numbers per letter
+  (a hyphen is left out for the rule and stays in what the page says; at most 7 digits):
+
+  | On the page | `value` | Mark |
+  |---|---|---|
+  | `A`, the letter in use (or, when that one is full, the next), 1 to 1000: AA283, AA-283, AA1000; AB1 when A is full | A0283, A0283, A1000; B0001 | none, `onPage` |
+  | the same with another second letter: AB283 while A is not full | B0283 | `hardToRead` |
+  | the same with 0 or a number above 1000: AA0, AA4283 | A0000, A4283 | `hardToRead` |
+  | one letter and digits, the extra letter is missing: A283, B283 | A0283, B0283 | `hardToRead` |
+  | anything else: 283, BA283, AAB283 | as read | `hardToRead` |
 - A name is filled in only when one entry of the list clearly leads: at least 0.80 alike and 0.10 ahead of the next
   (`NAME_MATCH_MIN` and `NAME_MATCH_LEAD`, `functions/read-grn-page/names.ts`). Otherwise `value` is null and `choices` has the nearest.
   An item is compared with its packing. Deactivated customers are left out. `notExact` stands only on a name that is filled in, never beside
@@ -2534,6 +2559,10 @@ Mark  = { reason, readings?: [{ label: "From" | "Name", text }] }
 **The count.** Two functions, for administrators, supervisors and staff; both count for the caller only, by the facility's day.
 - `register_photo_check(p_gr_no text DEFAULT NULL)`: `{success:true, data:{limit, used, reached, number_used}}`. Changes nothing.
   `number_used` answers whether `save_grn` would refuse the number, so the number of a deleted GRN counts as used; null without `p_gr_no`.
+  From migration 324, with a `p_gr_no` and a letter in effect, `data` also has `fill: {number, mark, number_used}`: the number to fill in for what was read,
+  whether it gets `hardToRead`, and whether a GRN has **that** number (the outer `number_used` stays about `p_gr_no`). Which letter is in use and
+  when it is full is what `suggest_document_number` goes by. A `read-grn-page` from before migration 324 passes over `fill`, and the new one fills
+  in the number as read while a database does not answer it, so an upgrade may restart the functions before or after the migration.
 - `register_photo_take()`: counts one reading in one step, `{success:true, data:{taken, limit, used}}`; `taken` is false, and nothing is
   counted, when the limit is reached. `read-grn-page` calls it before the photo is sent; the app does not call it.
 

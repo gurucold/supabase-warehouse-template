@@ -3,7 +3,7 @@ import { restBaseUrl } from '../_shared/rest-url.ts';
 import { securityHeaders } from '../_shared/security-headers.ts';
 import { ReadFailure } from './errors.ts';
 import { BadPhoto, cleanJpeg } from './jpeg.ts';
-import { buildReading, grnNumber, type Lists } from './checks.ts';
+import { buildReading, type Facts, grnNumber, type Lists } from './checks.ts';
 import type { Entry } from './names.ts';
 import { type Page, parseAnswer } from './prompt.ts';
 
@@ -126,6 +126,15 @@ async function facilityLists(rpc: Rpc): Promise<Lists> {
   };
 }
 
+// What the database says about the number read: `fill` is the facility's own number for it, where its paper prints an extra letter (WH-809). A
+// database from before that rule answers without `fill`, as one without such a letter does: the number is then filled in as read.
+function numberFacts(data: unknown): Omit<Facts, 'today'> {
+  if (!isObject(data)) return { numberUsed: false };
+  const { fill } = data;
+  if (!isObject(fill) || typeof fill.number !== 'string') return { numberUsed: data.number_used === true };
+  return { numberUsed: fill.number_used === true, fill: { number: fill.number, mark: fill.mark === true } };
+}
+
 function readablePage(reply: string): Page {
   const page = parseAnswer(reply);
   if (!page) throw new ReadFailure('READ_FAILED', 'answer_malformed');
@@ -158,11 +167,11 @@ async function readPage(req: Request, deps: HandlerDeps, signal: AbortSignal): P
 
   const page = readablePage(await deps.ask(photo, apiKey, signal));
   const number = grnNumber(page).value;
-  const [lists, used] = await Promise.all([
+  const [lists, checked] = await Promise.all([
     facilityLists(rpc),
     number === null ? null : dataOf(rpc('register_photo_check', { p_gr_no: number }), 'register_photo_check'),
   ]);
-  const reading = buildReading(page, lists, { today: today(deps.now()), numberUsed: isObject(used) && used.number_used === true });
+  const reading = buildReading(page, lists, { today: today(deps.now()), ...numberFacts(checked) });
   return answer({ success: true, reading }, 200);
 }
 

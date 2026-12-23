@@ -15,8 +15,10 @@ export type Named = Value & { name: string | null; choices: Choice[] };
 export type ReadLine = {
   item: Named; quantity: Value<number>; weight: Value<number>; rack: Value; floor: Value; chamber: Value; mark: Value; marks: Mark[];
 };
+/** `onPage`: what the page says, for a number that was changed on purpose and has no mark (see filledNumber). Not there otherwise. */
+export type GrnNumber = Value & { onPage?: string };
 export type Reading = {
-  grnNumber: Value; date: Value; vehicle: Value; remarks: Value;
+  grnNumber: GrnNumber; date: Value; vehicle: Value; remarks: Value;
   customer: Named; sender: Named; supervisor: Named;
   hasThrough: boolean;
   headingItem: null | (Named & { lines: number[] });
@@ -24,7 +26,8 @@ export type Reading = {
   pageTotal: null | { total: number; sum: number; matches: boolean };
 };
 export type Lists = { customers: Entry[]; items: Entry[]; supervisors: Entry[] };
-export type Facts = { today: string; numberUsed: boolean };
+/** `fill`: the facility's own number for the one read, where its paper prints an extra letter (WH-809). `numberUsed` is about the number filled in. */
+export type Facts = { today: string; numberUsed: boolean; fill?: { number: string; mark: boolean } | null };
 
 const textOf = (field: Field): string => field.value.replace(/\s+/g, ' ').trim();
 const isBlank = (field: Field): boolean => textOf(field) === '';
@@ -68,7 +71,7 @@ function numberValue(field: Field, isCut: boolean, lineStruck: boolean, decimals
 }
 
 // ----- the header -----------------------------------------------------------------------------------------------------------------------
-/** The number as it is saved: the printed prefix and the written number, in capitals, without spaces. */
+/** The number as it stands on the page: the printed prefix and the written number, in capitals, without spaces. */
 export function grnNumber({ header, page }: Page): Value {
   const cut = cutBoxes(page.cut_off_fields);
   const plain = (field: Field) => plainDigits(field.value).toUpperCase().replace(/\s+/g, '');
@@ -80,6 +83,15 @@ export function grnNumber({ header, page }: Page): Value {
   const value = /[^0-9]/.test(prefix) && number.startsWith(prefix) ? number : prefix + number;
   if (/^[A-Z0-9/-]{1,20}$/.test(value)) return { value, read: null, marks: marksOf(...marks) };
   return { value: null, read: `${textOf(header.grn_prefix)} ${textOf(header.grn_number)}`.trim(), marks: marksOf(...marks, 'hardToRead') };
+}
+
+// The number as it is filled in. Where the paper prints an extra letter before the facility's numbers the database has worked out the number
+// (warehouse_security.grn_number_from_paper), and what the page says goes with it: as `read` with any mark, as `onPage` without one.
+function filledNumber(asRead: Value, { numberUsed, fill }: Facts): GrnNumber {
+  const marks = marksOf(numberUsed && 'numberUsed', ...asRead.marks.map(mark => mark.reason), fill?.mark === true && 'hardToRead');
+  if (!fill || asRead.value === null) return { ...asRead, marks };
+  if (marks.length > 0) return { value: fill.number, read: asRead.value, marks };
+  return { value: fill.number, read: null, marks, onPage: asRead.value };
 }
 
 const dayBefore = (day: string): string => new Date(Date.parse(`${day}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
@@ -279,7 +291,6 @@ function linesAndHeading(page: Row[], items: Entry[]): Pick<Reading, 'lines' | '
 export function buildReading(answer: Page, lists: Lists, facts: Facts): Reading {
   const { header, page } = answer;
   const cut = cutBoxes(page.cut_off_fields);
-  const number = grnNumber(answer);
   // A column named row by row is cut off as a whole only when every row of the page is named, those left out below too. Two rows are not
   // enough: a corner that is cut off looks the same.
   const named = (key: string, index: number) => cut(`lines[${index}].${key}`);
@@ -295,7 +306,7 @@ export function buildReading(answer: Page, lists: Lists, facts: Facts): Reading 
   const sender = person(header.through, cut('through'), lists.customers);
   const sum = lines.reduce((all, line) => all + (line.quantity.value ?? 0), 0);
   return {
-    grnNumber: facts.numberUsed ? { ...number, marks: [...marksOf('numberUsed'), ...number.marks] } : number,
+    grnNumber: filledNumber(grnNumber(answer), facts),
     date: dateValue(answer, facts.today),
     vehicle: vehicleValue(header.truck_no, cut('truck_no')),
     remarks: asWritten(header.remarks, cut('remarks')),
