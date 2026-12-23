@@ -788,3 +788,294 @@ test('pure heading row stays as a line when covered is empty, may be struck out,
   assert.equal(cutColumn.lines[2].item.value, 'item-potato-50');
   assert.equal(cutColumn.lines[3].item.value, 'item-potato-50');
 });
+
+// ----- WH-710 points 6, 6b & 8 ----------------------------------------------------------------------------------------------------------
+
+test('WH-710 #6: individually cut-off boxes keep first line unless whole column is cut off', () => {
+  // 1a. Amount box (quantity) named for rows 0 and 1 of 3 -> 3 lines, cutOff on first, headingItem.lines [0, 1, 2].
+  const twoOfThreeQty = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[0].quantity', 'lines[1].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      { quantity: '10' },
+      { quantity: '20' },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(twoOfThreeQty.lines.length, 3);
+  assert.deepEqual(twoOfThreeQty.lines[0].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(twoOfThreeQty.lines[1].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(twoOfThreeQty.lines[2].quantity.marks, []);
+  assert.deepEqual(twoOfThreeQty.headingItem?.lines, [0, 1, 2]);
+
+  // 1b. Place box (rack) named for rows 0 and 1 of 3 -> 3 lines, cutOff on first rack, headingItem.lines [0, 1, 2].
+  const twoOfThreeRack = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[0].rack', 'lines[1].rack'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      { quantity: '10', rack: '1' },
+      { quantity: '20', rack: '2' },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(twoOfThreeRack.lines.length, 3);
+  assert.deepEqual(twoOfThreeRack.lines[0].rack.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(twoOfThreeRack.lines[1].rack.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(twoOfThreeRack.lines[2].rack.marks, []);
+  assert.deepEqual(twoOfThreeRack.headingItem?.lines, [0, 1, 2]);
+
+  // 2. Every row of 3 individually named -> treated as whole column -> 2 lines (row 0 stays heading).
+  const allThreeQty = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[0].quantity', 'lines[1].quantity', 'lines[2].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      { quantity: '10' },
+      { quantity: '20' },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(allThreeQty.lines.length, 2);
+  assert.deepEqual(allThreeQty.lines[0].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(allThreeQty.lines[1].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(allThreeQty.headingItem?.lines, [0, 1]);
+
+  // 3a. With a struck-out row NOT named -> not all listed rows named -> row 0 stays a line.
+  const struckNotNamed = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[0].quantity', 'lines[1].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      { quantity: '10' },
+      { quantity: '20', struck_out: true },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(struckNotNamed.lines.length, 2);
+  assert.deepEqual(struckNotNamed.lines[0].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(struckNotNamed.headingItem?.lines, [0, 1]);
+
+  // 3b. With the struck-out row named too -> all 3 listed rows named -> row 0 goes (heading).
+  const struckNamedToo = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[0].quantity', 'lines[1].quantity', 'lines[2].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      { quantity: '10' },
+      { quantity: '20', struck_out: true },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(struckNamedToo.lines.length, 1);
+  assert.deepEqual(struckNamedToo.lines[0].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(struckNamedToo.headingItem?.lines, [0]);
+
+  // 4. Two listed rows, both individually named -> does NOT count as whole column -> 2 lines (cut corner).
+  const twoListedBothNamed = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[0].quantity', 'lines[1].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      { quantity: '10' },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(twoListedBothNamed.lines.length, 2);
+  assert.deepEqual(twoListedBothNamed.lines[0].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(twoListedBothNamed.lines[1].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(twoListedBothNamed.headingItem?.lines, [0, 1]);
+
+  // 5. Whole-column name AND lines[0].quantity together -> row 0 stays a line.
+  const wholePlusFirst = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['quantity', 'lines[0].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      { quantity: '10' },
+      { quantity: '20' },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(wholePlusFirst.lines.length, 3);
+  assert.deepEqual(wholePlusFirst.lines[0].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(wholePlusFirst.headingItem?.lines, [0, 1, 2]);
+});
+
+test('WH-710 #6b: unread rows with individual cut-off box stay with marks; whole-column and struck-out stay dropped', () => {
+  // 6. Last of 3 rows empty with its quantity individually named -> 3 lines, cutOff on the last.
+  const lastUnreadQty = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[2].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { quantity: '20' },
+      {},
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(lastUnreadQty.lines.length, 3);
+  assert.equal(lastUnreadQty.lines[2].item.value, 'item-potato-50');
+  assert.deepEqual(lastUnreadQty.lines[2].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(lastUnreadQty.headingItem?.lines, [0, 1, 2]);
+
+  // 7a. Last of 3 rows empty and column named once ('quantity') -> 2 lines (dropped).
+  const lastUnreadWholeCol = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { quantity: '20' },
+      {},
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(lastUnreadWholeCol.lines.length, 2);
+
+  // 7b. Last of 3 rows empty and column named for every row of 3 -> 2 lines (dropped).
+  const lastUnreadAllRows = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[0].quantity', 'lines[1].quantity', 'lines[2].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { quantity: '20' },
+      {},
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(lastUnreadAllRows.lines.length, 2);
+
+  // 8. Empty struck-out row, individually named -> stays out (dropped).
+  const emptyStruckCut = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[2].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { quantity: '20' },
+      { struck_out: true },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(emptyStruckCut.lines.length, 2);
+
+  // 9. Empty row FIRST (with individual cut-off box) -> stays as line, item empty, heading still kept, headingItem.lines [1, 2].
+  const emptyFirst = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[0].quantity'] },
+    lines: [
+      {},
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { quantity: '20' },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(emptyFirst.lines.length, 3);
+  assert.equal(emptyFirst.lines[0].item.value, null);
+  assert.deepEqual(emptyFirst.lines[0].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.equal(emptyFirst.headingItem?.value, 'item-potato-50');
+  assert.deepEqual(emptyFirst.headingItem?.lines, [1, 2]);
+});
+
+test('WH-710 #6b: unread row item/packing cut-off, carried packing, after different item, alone+unread, and packing mark on content line', () => {
+  // 10. Empty row with its item box (particulars) individually cut off -> cutOff on item, NOT in headingItem.lines.
+  const unreadItemCut = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[2].particulars'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { quantity: '20' },
+      {},
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(unreadItemCut.lines.length, 3);
+  assert.equal(unreadItemCut.lines[2].item.value, null);
+  assert.deepEqual(unreadItemCut.lines[2].item.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(unreadItemCut.headingItem?.lines, [0, 1]);
+
+  // 11. Empty row with its packing box individually cut off -> cutOff on item, item empty, NOT in headingItem.lines.
+  const unreadPackingCut = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[2].packing'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { quantity: '20' },
+      {},
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(unreadPackingCut.lines.length, 3);
+  assert.equal(unreadPackingCut.lines[2].item.value, null);
+  assert.deepEqual(unreadPackingCut.lines[2].item.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(unreadPackingCut.headingItem?.lines, [0, 1]);
+
+  // 12. Empty row after a line with another packing -> carried packing gives notExact AND cutOff.
+  const unreadAfterOtherPacking = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[3].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      { quantity: '10' },
+      { packing: '25 kg Crate', quantity: '20' },
+      {},
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(unreadAfterOtherPacking.lines.length, 3);
+  assert.equal(unreadAfterOtherPacking.lines[2].item.value, 'item-potato-25');
+  assert.equal(unreadAfterOtherPacking.lines[2].item.read, null);
+  assert.deepEqual(unreadAfterOtherPacking.lines[2].item.marks, [{ reason: 'notExact' }]);
+  assert.deepEqual(unreadAfterOtherPacking.lines[2].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(unreadAfterOtherPacking.headingItem?.lines, [0]);
+
+  // 13. Empty row after a different item -> item empty, cutOff preserved.
+  const unreadAfterOtherItem = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[3].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { quantity: '20' },
+      { particulars: 'Onion', packing: '25 kg Crate', quantity: '5' },
+      {},
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(unreadAfterOtherItem.lines.length, 4);
+  assert.equal(unreadAfterOtherItem.lines[3].item.value, null);
+  assert.deepEqual(unreadAfterOtherItem.lines[3].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(unreadAfterOtherItem.headingItem?.lines, [0, 1]);
+
+  // 14. An item alone in its row, then an empty cut-off row (2 rows) -> 2 lines, item empty on the second.
+  const aloneThenUnread = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[1].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      {},
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(aloneThenUnread.lines.length, 2);
+  assert.equal(aloneThenUnread.headingItem, null);
+  assert.equal(aloneThenUnread.lines[0].item.value, 'item-potato-50');
+  assert.equal(aloneThenUnread.lines[1].item.value, null);
+  assert.deepEqual(aloneThenUnread.lines[1].quantity.marks, [{ reason: 'cutOff' }]);
+
+  // 15. A line with content but no item whose packing box is individually cut off -> packing cutOff mark stands on item.
+  const contentNoItemPackingCut = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[1].packing'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { quantity: '20' },
+      { particulars: 'Onion', packing: '25 kg Crate', quantity: '5' },
+      { quantity: '8' },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(contentNoItemPackingCut.lines.length, 4);
+  assert.equal(contentNoItemPackingCut.headingItem?.value, 'item-potato-50');
+  assert.deepEqual(contentNoItemPackingCut.headingItem?.marks, [{ reason: 'cutOff' }]);
+
+  const afterOtherNoItemPackingCut = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[2].packing'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { particulars: 'Onion', packing: '25 kg Crate', quantity: '5' },
+      { quantity: '8' },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(afterOtherNoItemPackingCut.lines.length, 3);
+  assert.equal(afterOtherNoItemPackingCut.headingItem, null);
+  assert.equal(afterOtherNoItemPackingCut.lines[2].item.value, null);
+  assert.deepEqual(afterOtherNoItemPackingCut.lines[2].item.marks, [{ reason: 'cutOff' }]);
+});
+
+test('WH-710 #8: exact match sets read to null and API_CONTRACT wording matches checks.ts rules', () => {
+  // Exact match on customer (only case/spaces/punctuation differ) -> read is null, no notExact mark.
+  const exactCustomer = buildReading(makePage({
+    header: { from: '  sample-farms!  ' },
+  }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(exactCustomer.customer.value, 'cust-1');
+  assert.equal(exactCustomer.customer.name, 'Sample Farms');
+  assert.equal(exactCustomer.customer.read, null);
+  assert.deepEqual(exactCustomer.customer.marks, []);
+
+  // Exact match on carried packing line -> read is null, notExact mark stands.
+  const exactCarried = buildReading(makePage({
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      { packing: '25 kg Crate', quantity: '10' },
+      { quantity: '20' },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(exactCarried.headingItem, null);
+  assert.equal(exactCarried.lines[2].item.value, 'item-potato-25');
+  assert.equal(exactCarried.lines[2].item.read, null);
+  assert.deepEqual(exactCarried.lines[2].item.marks, [{ reason: 'notExact' }]);
+});
