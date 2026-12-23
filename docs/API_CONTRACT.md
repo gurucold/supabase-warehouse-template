@@ -661,6 +661,36 @@ unchanged. It replaces rule 2 of the hand-off below (the `instanceId` probe) wit
    page; no credential is passed on; the package is checked against `X-Apk-Sha256`). Their answers are not signed, except the proof.
    The break-glass answer carries the new session's key in clear over the Wi-Fi (accepted; that session lasts 24 hours at most).
 
+### Encryption on the LAN path (WH-701; present in the code, off)
+
+The signer can also take a request, and give its answer, as one encrypted message ("version 2"). **No installation does this yet:**
+`docker/lan-signer/index.ts` does not turn it on, there is no setting for it, and nothing announces it. Until a later release turns it
+on, `POST /lan/2` and `GET /lan/2/proof` get the 403 `lan_not_signed` of any address the signer does not know, and an app must not use
+them. The signed requests above are unchanged either way. What the code does once it is on (`docker/lan-signer/envelope.ts`,
+`docker/lan-signer/signer.ts`):
+
+1. **Request and answer.** `POST <lan>/lan/2`, the body an envelope. A sealed answer is HTTP 200, `application/octet-stream`; the real
+   status and headers are inside.
+   ```
+   header = "WHL2" | type (1 byte: 1 request, 2 answer) | key id (16) | time (8, Unix seconds) | rid (16)  [| sid (16), answers only]
+   plain  = length of meta (4) | meta (JSON, at most 16,384 bytes) | the HTTP body
+   body   = plain in chunks of 1,048,576 bytes (only the last may be shorter), each AES-256-GCM ciphertext | tag (16)
+   ```
+   Numbers are big-endian. `rid` is 16 fresh random bytes per request and takes the place of the request id, `sid` 16 per answer.
+   Request meta is `{"m": method, "t": target, "h": {...}}` with all ten headers of item 4 above, answer meta `{"s": status, "h": {...}}`
+   with all eight of item 5; an absent header is an empty string, and any other or missing name is refused.
+2. **Keys.** From the session's warehouse network key `K`, one key per message: HKDF-SHA256 with salt `rid` and info `WH-LAN-2 req` for
+   a request, salt `rid | sid` and info `WH-LAN-2 ans` for an answer. The nonce of chunk i is 7 zero bytes, i (4 bytes), and 1 for the
+   last chunk or 0; the additional data of every chunk is the header.
+3. **Key proof.** `GET <lan>/lan/2/proof` with `X-Lan-Key-Id` and `X-Lan-Challenge` as in item 3 above; the answer is 200 with no body,
+   `X-Lan-Server-Time` and `X-Lan-Proof` =
+   `HMAC(K, "WH-LAN-PROOF-2\n<key id>\n<challenge>\n<X-Lan-Server-Time>\n<instance id>")`.
+4. **Checks and refusals.** The time window, the memory of request ids, the replay mark and the rules for the target and the token are
+   those of the signed requests, with one memory for both. Time and replay are checked once chunk 0 has opened, before the other
+   chunks, and nothing is passed on before the last chunk has opened. The limits (50 MB, 52 MB) count the HTTP body, not the envelope.
+   The codes are those of item 6 above, sealed where item 6 says signed, plus an unsealed 403 `lan_seal` (a chunk does not open).
+   `lan_malformed`, `lan_key_unknown`, `lan_key_lookup` and 413 are never sealed; `lan_busy` is sealed once chunk 0 has opened.
+
 ## Writes: refusals, version tokens, request codes and locks
 
 Rules shared by the dispatch, GRN, invoice and order writes. History: migrations 120, 121 and 124 (2026-10-20 and 21).

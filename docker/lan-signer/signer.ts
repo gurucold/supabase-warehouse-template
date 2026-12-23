@@ -13,12 +13,26 @@
 // What is never written anywhere: the key, a signature, a token, a body, a query string. A log line names the refusal code, the method
 // and the client address only.
 //
+// Encrypted messages ("version 2", WH-701; envelope.ts, docs/API_CONTRACT.md, "Encryption on the LAN path") are here as well, but only for
+// a service that is made with `sealed` (SignerDeps). index.ts does not give it yet, so an installation answers their two addresses as any
+// address it does not know. Both versions use the same keys, the same memory of request ids, the same replay mark and the same clock.
+//
 // Plain TypeScript with no Deno API, so the module also loads in Node (type stripping); index.ts is the Deno entry of the edge runtime.
+import {
+  ANSWER_HEADER_BYTES, CHUNK_BYTES, MAX_META_BYTES, META_LENGTH_BYTES, REQUEST_HEADER_BYTES, SEALED_CHUNK_BYTES, TAG_BYTES,
+  answerKey, bodyBytesIn, envelopeBytes, isChunkedLength, openChunk, readRequestHeader, readRequestMeta, requestKey, sealChunk, splitMeta,
+  writeAnswerHeader, writeAnswerMeta,
+} from './envelope.ts';
+import type { Bytes } from './envelope.ts';
 
 // ---------------------------------------------------------------- the contract
 export const REQUEST_LABEL = 'WH-LAN-REQ-1';
 export const ANSWER_LABEL = 'WH-LAN-ANS-1';
 export const PROOF_LABEL = 'WH-LAN-PROOF-1';
+/** Version 2 (WH-701): the address of every sealed request, the address of its key proof, and the label of that proof. */
+export const SEALED_TARGET = '/lan/2';
+export const SEALED_PROOF_TARGET = '/lan/2/proof';
+export const SEALED_PROOF_LABEL = 'WH-LAN-PROOF-2';
 /** Signed request headers, in this order, lower-case; an absent one is signed as an empty value. Only these reach the inner server. */
 export const SIGNED_REQUEST_HEADERS = ['accept', 'accept-profile', 'apikey', 'authorization', 'cache-control', 'content-profile',
   'content-type', 'prefer', 'range', 'x-upsert'];
@@ -38,9 +52,11 @@ export const MAX_REQUEST_BYTES = 50 * 1024 * 1024;
 export const MAX_ANSWER_BYTES = 52 * 1024 * 1024;
 /** All bodies held in memory at once, requests and answers together; over this, 503. The container has 512 MB. */
 export const MAX_HELD_BYTES = 192 * 1024 * 1024;
+/** The longest sealed request: the largest meta and the largest body. */
+const MAX_SEALED_REQUEST_BYTES = envelopeBytes(REQUEST_HEADER_BYTES, META_LENGTH_BYTES + MAX_META_BYTES + MAX_REQUEST_BYTES);
 /** How long the inner server may take to answer (a PDF takes up to 60 s in the functions). */
 export const UPSTREAM_TIMEOUT_MS = 180_000;
-/** How long a streamed answer (the app package) may take in all. */
+/** How long a streamed answer (the app package, a sealed answer of more than one chunk) may take in all. */
 export const STREAM_TIMEOUT_MS = 15 * 60 * 1000;
 /** How long a key lookup may take. */
 export const LOOKUP_TIMEOUT_MS = 5000;
@@ -51,6 +67,8 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const SECONDS = /^[1-9][0-9]{0,11}$/;
 const VISIBLE = /^[\x20-\x7e]*$/;
 const TARGET = /^\/[\x21-\x7e]*$/;
+const MAX_TARGET_LENGTH = 8192;
+const METHOD = /^[A-Z]{1,10}$/;
 const NIL_UUID = '00000000-0000-0000-0000-000000000000';
 
 // Requests that need no signature: they carry no credential and get nothing a stranger on the internet could not get from the public
@@ -94,6 +112,10 @@ export type SignerDeps = {
   /** Where the replay mark is kept across restarts (WH-700, spec step 2c): `read` gives the text written last, or null when there is
    * none yet; `write` replaces it durably before it returns, and throws when it cannot. Without it, a restart starts with no mark. */
   store?: { read: () => string | null; write: (text: string) => void };
+  /** The switch of version 2 (WH-701): given, the service takes sealed requests and gives their key proof; left out, both addresses are
+   * answered as any address the service does not know, and nothing of version 2 runs. `instanceId` is the facility's, exactly as
+   * get-public-config gives it: the proof covers it. */
+  sealed?: { instanceId: string };
   log: (line: string) => void;
 };
 
@@ -101,8 +123,6 @@ export type SignerDeps = {
 const MARK = /^(0|[1-9][0-9]{0,11})\n?$/;
 
 // ---------------------------------------------------------------- helpers
-/** Bytes held in an ordinary ArrayBuffer (what WebCrypto and Response take). */
-type Bytes = Uint8Array<ArrayBuffer>;
 const encoder = new TextEncoder();
 
 export function toHex(bytes: ArrayBuffer | Uint8Array): string {
@@ -154,9 +174,54 @@ export function canonicalProof(parts: { keyId: string; challenge: string; server
   return [PROOF_LABEL, parts.keyId, parts.challenge, parts.serverTime, String(parts.status), parts.bodyHash].join('\n');
 }
 
+/** The string the key proof of version 2 covers. */
+export function canonicalSealedProof(parts: { keyId: string; challenge: string; serverTime: string; instanceId: string }): string {
+  return [SEALED_PROOF_LABEL, parts.keyId, parts.challenge, parts.serverTime, parts.instanceId].join('\n');
+}
+
+type LimitReason = 'too_large' | 'busy' | 'broken';
 class BodyLimit extends Error {
-  reason: 'too_large' | 'busy';
-  constructor(reason: 'too_large' | 'busy') { super(reason); this.reason = reason; }
+  reason: LimitReason;
+  constructor(reason: LimitReason) { super(reason); this.reason = reason; }
+}
+
+/** The bytes one message holds of the total (MAX_HELD_BYTES). */
+type Hold = { bytes: number };
+/** Status, code and message of a refusal. */
+type Refusal = [number, string, string];
+
+/** Bytes that came in pieces, taken out in parts of any length; a piece is let go of as soon as it was taken. */
+class Pieces {
+  length = 0;
+  list: Uint8Array[] = [];
+  // The runtime hands out 16 KB pieces that each lie in a buffer of 64 KB. Kept as they are, a body would take four times the memory that
+  // is counted for it, so such a piece is copied to its own size.
+  push(piece: Uint8Array): void {
+    this.list.push(piece.byteLength < piece.buffer.byteLength ? piece.slice() : piece);
+    this.length += piece.length;
+  }
+  pushFront(piece: Uint8Array): void { this.list.unshift(piece); this.length += piece.length; }
+  clear(): void { this.list = []; this.length = 0; }
+  /** The next `count` bytes; there must be as many. */
+  take(count: number): Bytes {
+    const out = new Uint8Array(count);
+    let filled = 0;
+    while (filled < count) {
+      const part = this.list[0].subarray(0, count - filled);
+      out.set(part, filled);
+      filled += part.length;
+      if (part.length === this.list[0].length) this.list.shift();
+      else this.list[0] = this.list[0].subarray(part.length);
+    }
+    this.length -= count;
+    return out;
+  }
+}
+
+/** Whether the inner server gets exactly this target: one the URL parser would rewrite is not in canonical form. */
+function isCanonicalTarget(target: string): boolean {
+  const parsed = new URL(target, 'http://lan.invalid');
+  return parsed.pathname + parsed.search === target;
 }
 
 /** The session id a bearer token names, or null when there is none or it cannot be read (the inner server checks the token itself). */
@@ -172,12 +237,22 @@ function tokenSession(authorization: string): string | null {
   }
 }
 
+/** Whether the request carries a token of another session: it must not ride on this session's key. */
+function isForeignToken(authorization: string | null, keyId: string): boolean {
+  const session = authorization ? tokenSession(signedValue(authorization)) : null;
+  return session !== null && session !== keyId;
+}
+
+const uuidOf = (bytes: Bytes): string => toHex(bytes).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+
 // ---------------------------------------------------------------- the service
 export function createSigner(deps: SignerDeps): (req: Request) => Promise<Response> {
   const restUrl = deps.env('LAN_SIGNER_REST_URL');
   const serviceKey = deps.env('SUPABASE_SERVICE_ROLE_KEY');
   const upstream = deps.env('LAN_SIGNER_UPSTREAM');
   if (!restUrl || !serviceKey || !upstream) throw new Error('lan-signer: LAN_SIGNER_REST_URL, SUPABASE_SERVICE_ROLE_KEY and LAN_SIGNER_UPSTREAM are required');
+  const sealed = deps.sealed;
+  if (sealed && !UUID.test(sealed.instanceId.toLowerCase())) throw new Error('lan-signer: the instance id for the sealed messages is not a UUID');
   // The replay mark (WH-700, spec step 2c): the latest request time this service, or an earlier run of it, accepted, kept in the store.
   // A request is accepted only once its time is in the store, so after a restart, whatever the wall clock says then, every request
   // accepted before it is refused (its time is at most the mark, below the start). The mark only grows. A stored mark that cannot be
@@ -213,30 +288,32 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
   const lookups = new Map<string, Promise<string | null>>();
   let held = 0;
 
-  const reserve = (bytes: number): boolean => {
+  const reserve = (hold: Hold, bytes: number): boolean => {
     if (held + bytes > MAX_HELD_BYTES) return false;
     held += bytes;
+    hold.bytes += bytes;
     return true;
   };
+  const release = (hold: Hold, bytes = hold.bytes) => {
+    held -= bytes;
+    hold.bytes -= bytes;
+  };
 
-  async function readBody(stream: ReadableStream<Uint8Array> | null, declared: string | null, max: number, hold: { bytes: number }): Promise<Bytes> {
+  async function readPieces(stream: ReadableStream<Uint8Array> | null, declared: string | null, max: number, hold: Hold): Promise<Pieces> {
     if (declared !== null && /^[0-9]+$/.test(declared) && Number(declared) > max) {
       await stream?.cancel().catch(() => {});
       throw new BodyLimit('too_large');
     }
-    if (!stream) return new Uint8Array(0);
-    const chunks: Uint8Array[] = [];
-    let size = 0;
+    const pieces = new Pieces();
+    if (!stream) return pieces;
     const reader = stream.getReader();
     try {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
-        size += value.byteLength;
-        if (size > max) throw new BodyLimit('too_large');
-        if (!reserve(value.byteLength)) throw new BodyLimit('busy');
-        hold.bytes += value.byteLength;
-        chunks.push(value);
+        if (pieces.length + value.byteLength > max) throw new BodyLimit('too_large');
+        if (!reserve(hold, value.byteLength)) throw new BodyLimit('busy');
+        pieces.push(value);
       }
     } catch (error) {
       await reader.cancel().catch(() => {});
@@ -244,10 +321,12 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
     } finally {
       reader.releaseLock();
     }
-    const bytes = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-    return bytes;
+    return pieces;
+  }
+
+  async function readBody(stream: ReadableStream<Uint8Array> | null, declared: string | null, max: number, hold: Hold): Promise<Bytes> {
+    const pieces = await readPieces(stream, declared, max, hold);
+    return pieces.take(pieces.length);
   }
 
   async function fetchKey(keyId: string): Promise<string | null> {
@@ -277,6 +356,42 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
       lookups.set(keyId, pending);
     }
     return pending;
+  }
+
+  /** The key (hex) of a live session, or the refusal, which cannot be signed or sealed. */
+  async function liveKey(keyId: string): Promise<string | Refusal> {
+    let hex: string | null;
+    try { hex = await lookup(keyId); } catch (error) {
+      deps.log(`lan-signer: key lookup failed (${error instanceof Error ? error.message : 'error'})`);
+      return [503, 'lan_key_lookup', 'The warehouse network key could not be checked'];
+    }
+    return hex ?? [403, 'lan_key_unknown', 'This warehouse network key is not known here'];
+  }
+
+  /** The refusal of a request time outside the window or before this service started. */
+  const timeRefusal = (seconds: number, now: number): Refusal | null =>
+    Math.abs(now - seconds * 1000) > TIME_WINDOW_MS || seconds < startedSeconds
+      ? [403, 'lan_time', 'The request time is outside the accepted window'] : null;
+
+  /** Remembers the request, one memory for both versions, or refuses it: received before, no room left, or its time could not be stored.
+   * Nothing is awaited here, so of two copies that arrive together only one passes. */
+  function remember(keyId: string, requestId: string, seconds: number, now: number): Refusal | null {
+    for (const [id, expires] of remembered) {
+      if (expires > now) break;
+      remembered.delete(id);
+    }
+    const seen = `${keyId}:${requestId}`;
+    if (remembered.has(seen)) return [403, 'lan_replayed', 'This request was already received'];
+    if (remembered.size >= MAX_REMEMBERED) return [503, 'lan_busy', 'The warehouse network listener is busy'];
+    // The time goes into the store before the request is passed on (at most one write a second: times are whole seconds).
+    if (store && seconds > mark) {
+      try { keep(seconds); } catch (error) {
+        deps.log(`lan-signer: the replay mark could not be stored (${error instanceof Error ? error.name : 'error'})`);
+        return [503, 'lan_state', 'The warehouse network listener cannot record the request'];
+      }
+    }
+    remembered.set(seen, now + REMEMBER_MS);
+    return null;
   }
 
   const json = (status: number, code: string, message: string) =>
@@ -319,13 +434,25 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
     return signedAnswer(key, keyId, requestId, status, headers, answer.body);
   }
 
-  async function forward(method: string, target: string, headers: Headers, body: Bytes | null, hold: { bytes: number }) {
-    const response = await deps.fetch(`${upstream}${target}`, {
+  /** The headers the inner server gets: the phone's address and the ten of the contract that were sent. */
+  function innerHeaders(client: string, header: (name: string) => string | null): Headers {
+    const headers = new Headers({ 'x-lan-client-addr': client, 'accept-encoding': 'identity' });
+    for (const name of SIGNED_REQUEST_HEADERS) {
+      const value = signedValue(header(name));
+      if (value !== '') headers.set(name, value);
+    }
+    return headers;
+  }
+
+  async function forward(method: string, target: string, headers: Headers, body: Bytes | null, hold: Hold) {
+    const sending = deps.fetch(`${upstream}${target}`, {
       method, headers, body: body && body.byteLength ? body : (method === 'GET' || method === 'HEAD' ? undefined : new Uint8Array(0)),
       redirect: 'manual', signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
-    const answer = await readBody(response.body, response.headers.get('content-length'), MAX_ANSWER_BYTES, hold);
-    return { status: response.status, headers: response.headers, body: answer };
+    body = null; // fetch has made its own copy; a caller that lets go of the body as well keeps no second one until the answer is here
+    const response = await sending;
+    const pieces = await readPieces(response.body, response.headers.get('content-length'), MAX_ANSWER_BYTES, hold);
+    return { status: response.status, headers: response.headers, pieces };
   }
 
   // ------------------------------------------------------------ exempt requests
@@ -338,15 +465,11 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
     }
     let key: CryptoKey | null = null;
     if (proving) {
-      let hex: string | null;
-      try { hex = await lookup(keyId!); } catch (error) {
-        deps.log(`lan-signer: key lookup failed (${error instanceof Error ? error.message : 'error'})`);
-        return plain(503, 'lan_key_lookup', 'The warehouse network key could not be checked', req.method, client);
-      }
-      if (hex === null) return plain(403, 'lan_key_unknown', 'This warehouse network key is not known here', req.method, client);
+      const hex = await liveKey(keyId!);
+      if (typeof hex !== 'string') return plain(...hex, req.method, client);
       key = await importKey(hex, 'sign');
     }
-    const hold = { bytes: 0 };
+    const hold: Hold = { bytes: 0 };
     try {
       let body: Bytes;
       try { body = await readBody(req.body, req.headers.get('content-length'), rule.body, hold); } catch (error) {
@@ -381,7 +504,7 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
         const value = answer.headers.get(name);
         if (value !== null && VISIBLE.test(value)) out.set(name, signedValue(value));
       }
-      const bytes = emptyBodyStatus(answer.status) ? new Uint8Array(0) : answer.body;
+      const bytes = emptyBodyStatus(answer.status) ? new Uint8Array(0) : answer.pieces.take(answer.pieces.length);
       if (key) {
         const serverTime = String(Math.floor(clock() / 1000));
         const text = canonicalProof({ keyId: keyId!, challenge: challenge!, serverTime, status: answer.status, bodyHash: await sha256Hex(bytes) });
@@ -390,21 +513,25 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
       }
       return new Response(emptyBodyStatus(answer.status) ? null : bytes, { status: answer.status, headers: out });
     } finally {
-      held -= hold.bytes;
+      release(hold);
     }
+  }
+
+  function upstreamRefusal(error: unknown): Refusal {
+    const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+    const tooLarge = error instanceof BodyLimit && error.reason === 'too_large';
+    const busy = error instanceof BodyLimit && error.reason === 'busy';
+    return busy ? [503, 'lan_busy', 'The warehouse network listener is busy']
+      : tooLarge ? [502, 'lan_answer_too_large', 'The answer is too large for the warehouse network']
+        : timedOut ? [504, 'lan_timeout', 'The upstream server is timing out']
+          : [502, 'lan_upstream', 'An invalid response was received from the upstream server'];
   }
 
   async function upstreamFailure(error: unknown, method: string, client: string,
     signer: { key: CryptoKey; keyId: string; requestId: string } | null): Promise<Response> {
-    const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
-    const tooLarge = error instanceof BodyLimit && error.reason === 'too_large';
-    const busy = error instanceof BodyLimit && error.reason === 'busy';
-    const [status, code, message] = busy ? [503, 'lan_busy', 'The warehouse network listener is busy']
-      : tooLarge ? [502, 'lan_answer_too_large', 'The answer is too large for the warehouse network']
-        : timedOut ? [504, 'lan_timeout', 'The upstream server is timing out']
-          : [502, 'lan_upstream', 'An invalid response was received from the upstream server'];
-    if (!signer) return plain(status as number, code as string, message as string, method, client);
-    return signedRefusal(signer.key, signer.keyId, signer.requestId, status as number, code as string, message as string, method, client);
+    const refusal = upstreamRefusal(error);
+    if (!signer) return plain(...refusal, method, client);
+    return signedRefusal(signer.key, signer.keyId, signer.requestId, ...refusal, method, client);
   }
 
   // ------------------------------------------------------------ signed requests
@@ -414,23 +541,19 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
     const time = req.headers.get('x-lan-time') ?? '';
     const requestId = req.headers.get('x-lan-request-id') ?? '';
     const signature = req.headers.get('x-lan-signature') ?? '';
-    if (!UUID.test(keyId) || !SECONDS.test(time) || !HEX32.test(requestId) || !HEX64.test(signature) || !/^[A-Z]{1,10}$/.test(method)
+    if (!UUID.test(keyId) || !SECONDS.test(time) || !HEX32.test(requestId) || !HEX64.test(signature) || !METHOD.test(method)
       || SIGNED_REQUEST_HEADERS.some(name => !VISIBLE.test(req.headers.get(name) ?? ''))) {
       return plain(403, 'lan_malformed', 'The request signature headers are malformed', method, client);
     }
-    const hold = { bytes: 0 };
+    const hold: Hold = { bytes: 0 };
     try {
       let body: Bytes;
       try { body = await readBody(req.body, req.headers.get('content-length'), MAX_REQUEST_BYTES, hold); } catch (error) {
         if (error instanceof BodyLimit && error.reason === 'busy') return plain(503, 'lan_busy', 'The warehouse network listener is busy', method, client);
         return plain(413, 'lan_body_too_large', 'Request size limit exceeded', method, client);
       }
-      let hex: string | null;
-      try { hex = await lookup(keyId); } catch (error) {
-        deps.log(`lan-signer: key lookup failed (${error instanceof Error ? error.message : 'error'})`);
-        return plain(503, 'lan_key_lookup', 'The warehouse network key could not be checked', method, client);
-      }
-      if (hex === null) return plain(403, 'lan_key_unknown', 'This warehouse network key is not known here', method, client);
+      const hex = await liveKey(keyId);
+      if (typeof hex !== 'string') return plain(...hex, method, client);
       const text = canonicalRequest({ method, target, keyId, time, requestId, bodyHash: await sha256Hex(body), header: name => req.headers.get(name) });
       // WebCrypto's verify compares in constant time.
       const valid = await crypto.subtle.verify('HMAC', await importKey(hex, 'verify'), fromHex(signature), encoder.encode(text));
@@ -441,45 +564,245 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
       const refuse = (status: number, code: string, message: string) => signedRefusal(key, keyId, requestId, status, code, message, method, client);
       const now = clock();
       const seconds = Number(time);
-      if (Math.abs(now - seconds * 1000) > TIME_WINDOW_MS || seconds < startedSeconds) {
-        return refuse(403, 'lan_time', 'The request time is outside the accepted window');
-      }
-      // The inner server must get exactly the target that was signed: one the URL parser would rewrite is refused.
-      const parsed = new URL(target, 'http://lan.invalid');
-      if (parsed.pathname + parsed.search !== target) return refuse(403, 'lan_request_target', 'The request target is not in canonical form');
-      for (const [id, expires] of remembered) {
-        if (expires > now) break;
-        remembered.delete(id);
-      }
-      const seen = `${keyId}:${requestId}`;
-      if (remembered.has(seen)) return refuse(403, 'lan_replayed', 'This request was already received');
-      if (remembered.size >= MAX_REMEMBERED) return refuse(503, 'lan_busy', 'The warehouse network listener is busy');
-      // The time goes into the store before the request is passed on (at most one write a second: times are whole seconds).
-      if (store && seconds > mark) {
-        try { keep(seconds); } catch (error) {
-          deps.log(`lan-signer: the replay mark could not be stored (${error instanceof Error ? error.name : 'error'})`);
-          return refuse(503, 'lan_state', 'The warehouse network listener cannot record the request');
-        }
-      }
-      remembered.set(seen, now + REMEMBER_MS);
-      // A token of another session must not ride on this session's signature.
-      const authorization = req.headers.get('authorization');
-      const session = authorization ? tokenSession(signedValue(authorization)) : null;
-      if (session !== null && session !== keyId) return refuse(403, 'lan_session_mismatch', 'The token belongs to another session');
+      const late = timeRefusal(seconds, now);
+      if (late) return refuse(...late);
+      // The inner server must get exactly the target that was signed.
+      if (!isCanonicalTarget(target)) return refuse(403, 'lan_request_target', 'The request target is not in canonical form');
+      const refusal = remember(keyId, requestId, seconds, now);
+      if (refusal) return refuse(...refusal);
+      if (isForeignToken(req.headers.get('authorization'), keyId)) return refuse(403, 'lan_session_mismatch', 'The token belongs to another session');
 
-      const headers = new Headers({ 'x-lan-client-addr': client, 'accept-encoding': 'identity' });
-      for (const name of SIGNED_REQUEST_HEADERS) {
-        const value = signedValue(req.headers.get(name));
-        if (value !== '') headers.set(name, value);
-      }
+      const headers = innerHeaders(client, name => req.headers.get(name));
       let answer;
       try { answer = await forward(method, target, headers, body, hold); } catch (error) {
         return upstreamFailure(error, method, client, { key, keyId, requestId });
       }
-      return signedAnswer(key, keyId, requestId, answer.status, passedHeaders(answer.headers), answer.body);
+      return signedAnswer(key, keyId, requestId, answer.status, passedHeaders(answer.headers), answer.pieces.take(answer.pieces.length));
     } finally {
-      held -= hold.bytes;
+      release(hold);
     }
+  }
+
+  // ------------------------------------------------------------ sealed requests (version 2, WH-701)
+  /** Who a sealed answer is for: the session's key, its id and the request's `rid`. */
+  type Recipient = { key: Bytes; keyId: Bytes; rid: Bytes };
+
+  // The answer is all here before its first byte is sent, so an inner server that breaks off is a sealed refusal and never half an answer.
+  // From here `body` and `hold` belong to the answer: what was sealed is let go of, and the rest goes when the phone has left or takes
+  // too long.
+  async function sealedAnswer(to: Recipient, status: number, headers: Headers, body: Pieces, hold: Hold): Promise<Response> {
+    const meta = writeAnswerMeta(status, SIGNED_ANSWER_HEADERS, name => headers.get(name) ?? '');
+    if (!meta) throw new BodyLimit('too_large');
+    if (emptyBodyStatus(status)) body.clear();
+    body.pushFront(meta);
+    // Fresh for every answer, a refusal included: a repeated request must not get two answers under one key.
+    const sid = crypto.getRandomValues(new Uint8Array(16));
+    const header = writeAnswerHeader(to.keyId, Math.floor(clock() / 1000), to.rid, sid);
+    const key = await answerKey(to.key, to.rid, sid);
+    const seal = async (index: number): Promise<Bytes> => {
+      const plain = body.take(Math.min(CHUNK_BYTES, body.length));
+      const chunk = await sealChunk(key, header, index, body.length === 0, plain);
+      release(hold, Math.min(hold.bytes, plain.length));
+      return chunk;
+    };
+    const out = { 'content-type': 'application/octet-stream', 'cache-control': 'no-store',
+      'content-length': String(envelopeBytes(ANSWER_HEADER_BYTES, body.length)) };
+
+    if (body.length <= CHUNK_BYTES) {
+      const chunk = await seal(0);
+      release(hold);
+      const bytes = new Uint8Array(header.length + chunk.length);
+      bytes.set(header);
+      bytes.set(chunk, header.length);
+      return new Response(bytes, { headers: out });
+    }
+    const limit = AbortSignal.timeout(STREAM_TIMEOUT_MS);
+    let expire = () => {};
+    let open = true;
+    const finish = () => {
+      open = false;
+      limit.removeEventListener('abort', expire);
+      body.clear();
+      release(hold);
+    };
+    let index = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        expire = () => { finish(); controller.error(new Error('the sealed answer was not taken in time')); };
+        limit.addEventListener('abort', expire);
+        controller.enqueue(header);
+      },
+      async pull(controller) {
+        try {
+          const chunk = await seal(index);
+          if (!open) return;
+          index += 1;
+          controller.enqueue(chunk);
+          if (body.length === 0) { finish(); controller.close(); }
+        } catch (error) {
+          finish();
+          throw error;
+        }
+      },
+      cancel: finish,
+    }, { highWaterMark: 0 });
+    return new Response(stream, { headers: out });
+  }
+
+  // The log line names the address of the request (always POST), never the method inside.
+  function sealedRefusal(to: Recipient, [status, code, message]: Refusal, client: string): Promise<Response> {
+    deps.log(`lan-signer: refused ${status} ${code} (POST from ${client}, sealed)`);
+    const answer = json(status, code, message);
+    const body = new Pieces();
+    body.push(answer.body);
+    return sealedAnswer(to, status, new Headers({ 'content-type': answer.contentType }), body, { bytes: 0 });
+  }
+
+  // The order of the checks is the contract's: form, key, chunk 0 (which proves the sender), time and replay, the other chunks, what is
+  // inside. Nothing reaches the inner server before the last tag was good.
+  async function sealedRequest(req: Request, client: string): Promise<Response> {
+    const hold: Hold = { bytes: 0 };
+    const reader = req.body?.getReader();
+    const input = new Pieces();
+    let received = 0;
+    let ended = !reader;
+    let body: Bytes = new Uint8Array(0);
+    let to: Recipient | null = null;
+
+    // Reads on until `count` bytes wait or the request ends.
+    const fill = async (count: number) => {
+      while (!ended && input.length < count) {
+        let part;
+        try { part = await reader!.read(); } catch { ended = true; throw new BodyLimit('broken'); }
+        if (part.done) { ended = true; return; }
+        received += part.value.length;
+        if (received > MAX_SEALED_REQUEST_BYTES) throw new BodyLimit('too_large');
+        if (!reserve(hold, part.value.length)) throw new BodyLimit('busy');
+        input.push(part.value);
+      }
+    };
+    // Before a refusal: lets go of everything, then reads the rest of the request without keeping it. gateway-lan passes a body on as it
+    // comes and would answer 502 instead of the refusal if the connection were closed while it still sends.
+    const refuse = async (refusal: Refusal): Promise<Response> => {
+      input.clear();
+      body = new Uint8Array(0);
+      release(hold);
+      try {
+        while (!ended && received <= MAX_SEALED_REQUEST_BYTES) {
+          const part = await reader!.read();
+          ended = part.done;
+          received += part.value?.length ?? 0;
+        }
+        if (!ended) await reader!.cancel();
+      } catch { /* the phone has left */ }
+      return to ? sealedRefusal(to, refusal, client) : plain(...refusal, 'POST', client);
+    };
+    const malformed = () => {
+      to = null; // never sealed, whenever it is found
+      return refuse([403, 'lan_malformed', 'The sealed request is malformed']);
+    };
+    const wrongSeal = () => {
+      to = null;
+      return refuse([403, 'lan_seal', 'The sealed request does not open with this key']);
+    };
+
+    try {
+      const length = req.headers.get('content-length');
+      const declared = length !== null && /^[0-9]+$/.test(length) ? Number(length) : null;
+      if (declared !== null && declared > MAX_SEALED_REQUEST_BYTES) throw new BodyLimit('too_large');
+      await fill(REQUEST_HEADER_BYTES);
+      if (input.length < REQUEST_HEADER_BYTES) return await malformed();
+      const header = readRequestHeader(input.take(REQUEST_HEADER_BYTES));
+      release(hold, REQUEST_HEADER_BYTES);
+      if (!header || (declared !== null && !isChunkedLength(declared - REQUEST_HEADER_BYTES))) return await malformed();
+
+      const keyId = uuidOf(header.keyId);
+      const hex = await liveKey(keyId);
+      if (typeof hex !== 'string') return await refuse(hex);
+      const sessionKey = fromHex(hex);
+      const key = await requestKey(sessionKey, header.rid);
+
+      // The body goes into one buffer, made once when the request says how long it is (it always does behind gateway-lan when the phone
+      // did); otherwise the buffer doubles.
+      let size = 0;
+      const makeRoom = (bytes: number) => {
+        if (bytes > MAX_REQUEST_BYTES) throw new BodyLimit('too_large');
+        if (!reserve(hold, bytes - body.length)) throw new BodyLimit('busy');
+        const wider = new Uint8Array(bytes);
+        wider.set(body.subarray(0, size));
+        body = wider;
+      };
+      let meta: Bytes | null = null;
+      for (let index = 0, last = false; !last; index += 1) {
+        // One chunk, and as much of the next as shows that there is one.
+        await fill(SEALED_CHUNK_BYTES + TAG_BYTES + 1);
+        if (ended && !isChunkedLength(input.length)) return await malformed();
+        last = input.length <= SEALED_CHUNK_BYTES;
+        const chunk = input.take(Math.min(SEALED_CHUNK_BYTES, input.length));
+        let part = await openChunk(key, header.bytes, index, last, chunk);
+        release(hold, chunk.length);
+        if (!part) return await wrongSeal();
+        if (index === 0) {
+          // The sender holds the key and the header is its own: from here a refusal is sealed. Time and replay come before anything else is
+          // opened, and the id stays remembered whatever happens next.
+          to = { key: sessionKey, keyId: header.keyId, rid: header.rid };
+          const now = clock();
+          const refusal = timeRefusal(header.time, now) ?? remember(keyId, toHex(header.rid), header.time, now);
+          if (refusal) return await refuse(refusal);
+          const start = splitMeta(part);
+          if (!start) return await malformed();
+          meta = start.meta;
+          part = start.body;
+          makeRoom(declared === null ? part.length : bodyBytesIn(declared - REQUEST_HEADER_BYTES, meta.length));
+        }
+        const needed = size + part.length;
+        if (needed > body.length) makeRoom(Math.max(needed, Math.min(MAX_REQUEST_BYTES, 2 * body.length)));
+        body.set(part, size);
+        size = needed;
+      }
+
+      const request = readRequestMeta(meta!, SIGNED_REQUEST_HEADERS);
+      if (!request || !METHOD.test(request.method) || request.target.length > MAX_TARGET_LENGTH || !TARGET.test(request.target)
+        || Object.values(request.headers).some(value => !VISIBLE.test(value))) return await malformed();
+      if (!URL.canParse(request.target, 'http://lan.invalid') || !isCanonicalTarget(request.target)) {
+        return await refuse([403, 'lan_request_target', 'The request target is not in canonical form']);
+      }
+      if (isForeignToken(request.headers.authorization, keyId)) return await refuse([403, 'lan_session_mismatch', 'The token belongs to another session']);
+
+      const headers = innerHeaders(client, name => request.headers[name]);
+      const answerHold: Hold = { bytes: 0 };
+      try {
+        const sending = forward(request.method, request.target, headers, body.subarray(0, size), answerHold);
+        body = new Uint8Array(0); // the copy of fetch is the one that counts from here
+        const answer = await sending;
+        release(hold);
+        return await sealedAnswer(to!, answer.status, passedHeaders(answer.headers), answer.pieces, answerHold);
+      } catch (error) {
+        release(answerHold);
+        return await refuse(upstreamRefusal(error));
+      }
+    } catch (error) {
+      if (!(error instanceof BodyLimit)) throw error;
+      if (error.reason === 'broken') return await malformed();
+      if (error.reason === 'busy') return await refuse([503, 'lan_busy', 'The warehouse network listener is busy']);
+      to = null; // 413 is never sealed
+      return await refuse([413, 'lan_body_too_large', 'Request size limit exceeded']);
+    } finally {
+      release(hold);
+    }
+  }
+
+  // The proof covers the instance id, so it needs no body and nothing from the inner server.
+  async function sealedProof(req: Request, client: string, instanceId: string): Promise<Response> {
+    const keyId = req.headers.get('x-lan-key-id') ?? '';
+    const challenge = req.headers.get('x-lan-challenge') ?? '';
+    if (!UUID.test(keyId) || !HEX64.test(challenge)) return plain(403, 'lan_malformed', 'The identity check is malformed', req.method, client);
+    const hex = await liveKey(keyId);
+    if (typeof hex !== 'string') return plain(...hex, req.method, client);
+    const serverTime = String(Math.floor(clock() / 1000));
+    const text = canonicalSealedProof({ keyId, challenge, serverTime, instanceId });
+    const proof = toHex(await crypto.subtle.sign('HMAC', await importKey(hex, 'sign'), encoder.encode(text)));
+    return new Response(null, { status: 200, headers: { 'cache-control': 'no-store', 'x-lan-server-time': serverTime, 'x-lan-proof': proof } });
   }
 
   // ------------------------------------------------------------ entry
@@ -508,8 +831,10 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
     }
     if (!VISIBLE.test(client) || client.length > 45) return plain(403, 'lan_malformed', 'Bad client address', req.method, '-');
     const target = req.headers.get('x-lan-request-uri') ?? '';
-    if (target.length > 8192 || !TARGET.test(target)) return plain(403, 'lan_malformed', 'The request target is malformed', req.method, client);
+    if (target.length > MAX_TARGET_LENGTH || !TARGET.test(target)) return plain(403, 'lan_malformed', 'The request target is malformed', req.method, client);
     try {
+      if (sealed && target === SEALED_TARGET && req.method === 'POST') return await sealedRequest(req, client);
+      if (sealed && target === SEALED_PROOF_TARGET && req.method === 'GET') return await sealedProof(req, client, sealed.instanceId);
       if (req.headers.has('x-lan-signature')) {
         if (req.headers.has('x-lan-challenge')) return plain(403, 'lan_malformed', 'A request is either signed or a challenge', req.method, client);
         return await signed(req, target, client);
