@@ -24,8 +24,8 @@ export function sensorAlertMinutes(env = {}) {
 // One answer from the database: each active sensor that has reported, with its limits (null when not set), the age of its last
 // reading, its hub's state, and (only for a sensor with a limit) its newest 500 temperatures of the last 2 days, newest first.
 // batch_age_s: how long ago the newest reading was stored, when it came in one go with the reading before it (a bridge that sends what it
-// had to keep), else null. Only what was stored in the last 10 minutes is looked at: for a sensor silent for weeks the newest two would be searched
-// through all that the others sent since. Ages are computed by the database, so a skewed host clock does not matter.
+// had to keep), else null. Only what was stored in the last 10 minutes is looked at (moreToCome ends by it): for a sensor silent for weeks the newest
+// two would be searched through all that the others sent since. Ages are computed by the database, so a skewed host clock does not matter.
 export const SENSOR_ALERTS_SQL = "SELECT coalesce(json_agg(json_build_object('id', d.id, 'name', d.device_name, 'location', d.location, "
   + "'lo', CASE WHEN jsonb_typeof(d.alert_config -> 'temperature_min') = 'number' THEN (d.alert_config ->> 'temperature_min')::numeric END, "
   + "'hi', CASE WHEN jsonb_typeof(d.alert_config -> 'temperature_max') = 'number' THEN (d.alert_config ->> 'temperature_max')::numeric END, "
@@ -46,8 +46,9 @@ export const SENSOR_ALERTS_SQL = "SELECT coalesce(json_agg(json_build_object('id
 // `readings` is newest first, [{ t, age_s }]. Returns { raised, outSinceAge, newest } where outSinceAge is the age of the first
 // reading of the current stretch outside the limits (null when none). The time since the newest reading counts as spent where that reading
 // was; with clock: false it does not count, and only the readings themselves raise or clear.
+const outside = (t, lo, hi) => (lo != null && t < lo) || (hi != null && t > hi);
 export function rangeState(readings, lo, hi, outS, { clock = true } = {}) {
-  const isOut = t => (lo != null && t < lo) || (hi != null && t > hi);
+  const isOut = t => outside(t, lo, hi);
   let raised = false;
   let outSince = null;   // age of the first out-of-range reading of the stretch
   let inSince = null;    // age of the first in-range reading after a raised stretch
@@ -68,6 +69,11 @@ export function rangeState(readings, lo, hi, outS, { clock = true } = {}) {
   if (raised && inSince !== null && inSince >= outS) { raised = false; outSince = null; }
   return { raised, outSinceAge: outSince, newest: readings[0] ?? null };
 }
+// Whether the readings themselves end with outS seconds inside the limits (or were never outside).
+function backInside(readings, lo, hi, outS) {
+  const last = readings.findIndex(r => outside(Number(r.t), lo, hi));   // the newest reading outside
+  return last < 0 || (last > 0 && readings[last - 1].age_s - readings[0].age_s >= outS);
+}
 
 const stamp = (nowMs, ageS) => `${new Date(nowMs - ageS * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 const label = d => `${d.name}${d.location ? ` (${d.location})` : ''}`;
@@ -84,6 +90,14 @@ export function readingsGap(d, { nowMs, feed = null, limitSeconds }) {
   if (Number(d.reading_age_s) > limitSeconds && Number(d.batch_age_s ?? Infinity) < JUST_STORED_S) return 'arriving';
   return null;
 }
+// WH-772: more of a sensor's kept readings are on their way, whatever the age of the newest one: when its batch was stored it was already older than
+// one reading interval (the limit is three of them and a minute), and that was just now, or it is the last the hub's bridge has sent. A bridge whose
+// next batch is refused or lost tries again after 15 seconds, then ever later, 10 minutes at most. A bridge that has stopped is not waited for: batch_age_s is
+// null 10 minutes after the last batch.
+export const moreToCome = (d, limitSeconds) => {
+  const stored = Number(d.batch_age_s ?? Infinity);
+  return Number(d.reading_age_s) - stored > limitSeconds / 3 && (stored < JUST_STORED_S || Number(d.hub_age_s) >= stored);
+};
 
 // The failing alerts for the sensors: [{ id, summary, detail, repeatHours }]. A sensor not listed is fine (its alert, if any,
 // clears). `limitSeconds` is the checker's reading limit (scripts/sensors-check.mjs): a hub not heard from within it is down, and the
@@ -91,6 +105,8 @@ export function readingsGap(d, { nowMs, feed = null, limitSeconds }) {
 // While a sensor's readings are held up (readingsGap; `feed` is what the checker knows of the services) its alerts are neither cleared for
 // want of a reading nor raised for silence: { id, hold: true } leaves one as it is. A sensor whose last known reading is outside its limits is
 // alerted as at any other time, and so is one that had been quiet for longer than the limit when its hub last reported: neither is the stop's doing.
+// While more readings are to come (moreToCome) only readings end an excursion, not the time since the newest: an alert cleared by the clock would be
+// posted again with the next batch. Such an excursion is alerted, not held, so that one nobody was told of is not late.
 export function sensorAlerts({ devices, nowMs, outMinutes, silentMinutes, limitSeconds, feed = null }) {
   const out = [];
   const once = 24 * 365;   // "posts once": a repeat a year later is the practical meaning
@@ -98,9 +114,11 @@ export function sensorAlerts({ devices, nowMs, outMinutes, silentMinutes, limitS
     const lo = d.lo ?? null, hi = d.hi ?? null;
     const gap = readingsGap(d, { nowMs, feed, limitSeconds });
     if (lo !== null || hi !== null) {
-      const judge = clock => rangeState(d.readings ?? [], lo === null ? null : Number(lo), hi === null ? null : Number(hi), outMinutes * 60, { clock });
-      const s = judge(true);
-      const known = gap ? judge(false).raised : s.raised;   // what the readings say without the time since the newest
+      const range = [d.readings ?? [], lo === null ? null : Number(lo), hi === null ? null : Number(hi), outMinutes * 60];
+      const byReadings = rangeState(...range, { clock: false });   // what the readings say without the time since the newest
+      const coming = gap === 'arriving' || moreToCome(d, limitSeconds);
+      const s = !gap && coming && byReadings.raised ? byReadings : rangeState(...range);
+      const known = gap ? byReadings.raised : s.raised;
       if (s.raised && s.newest && (known || gap !== 'arriving')) {
         const t = Number(s.newest.t);
         const where = hi !== null && t > Number(hi) ? `above its highest limit ${hi} C` : lo !== null && t < Number(lo) ? `below its lowest limit ${lo} C`
@@ -108,7 +126,7 @@ export function sensorAlerts({ devices, nowMs, outMinutes, silentMinutes, limitS
         out.push({ id: `sensor_range:${d.id}`, repeatHours: once, outSinceAge: s.outSinceAge ?? s.newest.age_s,
           summary: `Temperature alarm: ${label(d)} reads ${t} C, ${where}`,
           detail: `Outside its limits since ${stamp(nowMs, s.outSinceAge ?? s.newest.age_s)}; newest reading ${t} C at ${stamp(nowMs, s.newest.age_s)}. Limits ${lo ?? 'none'} to ${hi ?? 'none'} C; alerts after ${outMinutes} minutes outside, clears after ${outMinutes} minutes inside.` });
-      } else if (s.raised || known) out.push({ id: `sensor_range:${d.id}`, hold: true });
+      } else if (s.raised || known || (coming && !backInside(...range))) out.push({ id: `sensor_range:${d.id}`, hold: true });
     }
     const hubUp = d.hub_online === true && Number(d.hub_age_s) <= limitSeconds;
     const silent = Number(d.reading_age_s) >= silentMinutes * 60;
@@ -228,9 +246,10 @@ WHERE f.first_from IS NOT NULL`;
 //             that is not known (a state file from before this)
 //   live      sensor id -> age in seconds of the start of the excursion the range alert names in this run: that alert tells it
 //   waiting   ids of the sensors with readings still to come (readingsGap): only a reading ends their excursions, not the time since
-// Returns, for each sensor: { id, last, open, live, ended }. `last`: the start of its newest stretch; `open`: the start of the first excursion
-// not told yet that is not over or that this run's alert tells, or null; `live`: the stretches that alert tells; `ended`: the excursions to post, oldest
-// first, each { id, sensor, from, last, parts, summary, detail } (`parts`: its stretches, `last`: the start of the newest of them; times in ms).
+// Returns, for each sensor: { id, last, open, live, renewed, ended }. `last`: the start of its newest stretch; `open`: the start of the first excursion
+// not told yet that is not over or that this run's alert tells, or null; `live`: the stretches that alert tells; `renewed`: the alert stands for an
+// earlier excursion, which was over (outMinutes back inside) before the one it names now began, so that one is still to be posted; `ended`: the excursions
+// to post, oldest first, each { id, sensor, from, last, parts, summary, detail } (`parts`: its stretches, `last`: the start of the newest of them; times in ms).
 const told = state => state === 'posted' || state === 'no_channel';
 const utc = ms => stamp(ms, 0);
 export function endedExcursions({ sensors, nowMs, since, through = {}, standing = new Map(), live = new Map(), waiting = new Set(), outMinutes }) {
@@ -244,6 +263,8 @@ export function endedExcursions({ sensors, nowMs, since, through = {}, standing 
     const keys = parts => parts.map(p => ({ device_id: d.id, kind: p.kind, started_at: p.from }));
     let open = null;
     let run = null;   // the excursion being put together: { from, end, insideTo, raised, told, parts }
+    const named = standing.get(d.id) ?? null;
+    let carried = false;   // the standing alert named the stretch, or one before it without outMinutes back inside in between: that alert goes on through it
     const over = () => {
       if (run.end > liveFrom) tells.push(...keys(run.parts));
       if (!run.raised || run.told || run.end <= since || d.active !== true) return;
@@ -259,19 +280,25 @@ export function endedExcursions({ sensors, nowMs, since, through = {}, standing 
     };
     for (const s of list) {
       // Back inside in between (insideTo): long enough ends the excursion; any reading inside ends one that was not raised.
-      if (run && run.insideTo !== null && (!run.raised || run.insideTo - run.end >= outMs)) { over(); run = null; }
+      const back = run && run.insideTo !== null ? run.insideTo - run.end : -1;
+      if (back >= outMs) carried = false;
+      if (back >= 0 && (!run.raised || back >= outMs)) { over(); run = null; }
       run ??= { from: s.start, raised: false, told: false, parts: [] };
       run.parts.push(s);
       run.end = s.end; run.insideTo = s.insideTo;
       if (s.lastOut !== null && s.lastOut - run.from >= outMs) run.raised = true;
-      if (told(s.alert) || s.start <= settled || s.start === standing.get(d.id)) run.told = true;
+      if (named !== null && s.start <= named) carried = true;
+      // While an alert stands, a mark on a stretch it does not go on through is not believed: the refresh copies the mark of a stretch that was still open
+      // to every stretch after it.
+      if ((told(s.alert) && (named === null || carried)) || s.start <= settled || s.start === named) run.told = true;
     }
     const until = waiting.has(d.id) ? run.insideTo : nowMs;
     if (run.end === null || (run.raised && until - run.end < outMs)) {
       if (!run.told) open ??= run.from;
       if (live.has(d.id)) tells.push(...keys(run.parts));
     } else over();
-    return { id: d.id, last: list.at(-1).start, open, live: tells, ended };
+    const renewed = live.has(d.id) && named !== null && !carried;   // null: it is not known what the standing alert named, so it may be this one
+    return { id: d.id, last: list.at(-1).start, open, live: tells, renewed, ended };
   });
 }
 

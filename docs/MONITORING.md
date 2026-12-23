@@ -144,6 +144,12 @@ readings meanwhile and sends them when the services are back, at most about 10 m
   the gateway, the functions or REST stop later in the run (the check of the backup, the clean-up, the off-site copy), or when the backup was
   killed, `sensors_stale` reports it while the run goes on, once no hub has been heard from for the readings limit.
 
+**When the bridge sends what it kept,** after this or any other stop, it does so in several batches. Until the last one is here, a temperature alert is
+cleared only by readings (15 minutes back inside), not by the time since the newest one; cleared by the time it would be posted again with the next
+batch. That is also so when a batch is refused or lost in between, and it ends at the latest 10 minutes after the last batch, so a bridge that stops for
+good keeps no alert open. An excursion that begins after the one a standing alert names was over (15 minutes back inside) is posted as a new alert, also
+when no check saw the first one end; the first one then gets no recovery post.
+
 **An excursion nobody was told of.** No check runs during a setup, a restore, an upgrade or a backup made by hand, nor while the checker is off or the
 stack is stopped. An excursion of 15 minutes or more that began and ended in such a time is found by the first checks after it, as far as readings
 were stored or arrive later from the bridge, and posted once under `[CLEARED]` as a "Past temperature alarm", with the sensor, its location, the highest (or lowest)
