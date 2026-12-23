@@ -153,6 +153,16 @@ on the stretch, which holds when that file is lost. At most 20 go into one messa
 posted for a sensor that is muted or inactive then, or when it ended more than 31 days ago. The first run after an upgrade from a version without
 this looks back to the last check before the upgrade (a day at most), so older ones are not posted.
 
+**Which alert the temperature report shows at a time out of range.** The alert that was posted for it, also when it turns out longer or shorter, or to
+have begun earlier, once more readings arrive. A later part of the same excursion (back inside for less than 15 minutes in between) is shown as covered
+by that alert. Readings that arrive together after a stop do not hand the alert on to a later excursion: that one is posted by itself, as above
+(one that a check sees while the earlier alert still stands goes on under that alert, without a post). "The alert
+could not be posted" and "no alert channel set up" follow the same rule, and so does the alert of a silent sensor: a later time without readings does not take it
+over. Before migration 322 every later stretch in such a delivery got the alert of the one that was still open. The upgrade takes these times away
+where the posting time lies before the stretch began and the earlier excursion was surely over by then; where that cannot be told they stay. The report
+then says "No alert was posted" there. Nothing old is posted because of it: an excursion that was over still counts as told
+(`alert_state` 'posted' without `alert_posted_at` in `warehouse_security.sensor_stretches`).
+
 The gateway rates (`api_error_rate_high`, `api_latency_p95_high`, `api_429_rate_high`) are read from the last 5000 lines of the gateway
 log with their time stamps, cut to the last 5 minutes (`docker logs --since` is not used: on one Docker 29 host it returned nothing for
 any window up to an hour). While the LAN fallback is on, the `gateway-lan` log (the same format) is read the same way and its requests
