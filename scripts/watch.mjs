@@ -1510,9 +1510,8 @@ export function checkSensorAlerts(ctx) {
   const judged = { nowMs: ctx.now(), limitSeconds: sensorLimitSeconds(env), feed: readingsFeed(ctx) };
   const alerts = sensorAlerts({ devices, outMinutes, silentMinutes, ...judged });
   if (ctx.stretchesFresh) judgeEnded(ctx, { outMinutes, alerts, waiting: new Set(devices.filter(d => readingsGap(d, judged)).map(d => d.id)) });
-  const renewed = new Set((ctx.ended?.sensors ?? []).filter(s => s.renewed).map(s => `sensor_range:${s.id}`));
   return alerts.map(a => (a.hold ? result('sensor_alerts', a.id, true, '', '', { hold: true })
-    : result('sensor_alerts', a.id, false, a.summary, a.detail, { immediate: true, repeatHours: a.repeatHours, ...(renewed.has(a.id) && { renewed: true }) })));
+    : result('sensor_alerts', a.id, false, a.summary, a.detail, { immediate: true, repeatHours: a.repeatHours })));
 }
 
 // WH-713: the excursions that were over before a check could see them. beginEnded finds where to begin (ENDED_SINCE_SQL); judgeEnded puts what is to be
@@ -2085,9 +2084,8 @@ export function evaluate(data, results, ran, now) {
       a.failingRuns = (a.failingRuns || 0) + 1; a.check = r.check; a.summary = r.summary; a.detail = r.detail;
       if (r.repeatHours !== undefined) a.repeatHours = r.repeatHours;   // an alert that repeats less often than the 4 hours of every other one
       if (!a.firingSince && (a.failingRuns >= LIMITS.failingRuns || r.immediate)) a.firingSince = now;
-      // Failing again while its clear post was still unsent, or for a new excursion while it stood for an earlier one that no run saw end (WH-772): a new
-      // episode, so its start is posted at once (not held by the old repeat time).
-      if (a.clearPending || r.renewed) { a.lastSent = null; a.firingSince = (r.immediate ? now : null); a.failingRuns = 1; }
+      // Failing again while its clear post was still unsent: a new episode, so its start is posted at once (not held by the old repeat time).
+      if (a.clearPending) { a.lastSent = null; a.firingSince = (r.immediate ? now : null); a.failingRuns = 1; }
       a.clearPending = false;
     } else if (a) recover(data, r.id, a);
   }
