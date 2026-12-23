@@ -35,7 +35,8 @@
 #                                   setup and upgrade keep it off. It prints what phones do then; a local-only facility pairs them again.
 #   bash scripts/lan.sh start       For start.sh, setup.sh and restore.sh, which start everything else without gateway-lan (the
 #                                   fallback must never stop them): starts the service when compose.env turns the fallback on and the
-#                                   host has the address. It always exits 0; a fault is a warning.
+#                                   host has the address. It always exits 0; a fault is a warning. For setup.sh it also makes the signer
+#                                   new, without the address too (new_signer below).
 #   bash scripts/lan.sh default     For setup.sh (a new install and every upgrade): `start` when the fallback is on; `on auto` when
 #                                   nobody chose (scripts/lan-common.mjs, lanChoice, tells "never on" from "turned off" in a
 #                                   compose.env of an older version); nothing, with the reason, when the operator turned it off, the
@@ -104,17 +105,27 @@ encryption_migrated() {
 signer_answer() {
   compose --profile lan exec -T lan-signer bash -c 'exec 3<>/dev/tcp/127.0.0.1/9000 && printf "GET /__health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3 && timeout 20 cat <&3' </dev/null 2>/dev/null || true
 }
+# WAREHOUSE_LAN_NEW_SIGNER=yes (setup.sh alone): the signer's container is made new, once. Its program is docker/lan-signer of this checkout,
+# which `up` does not compare, so an upgrade that changed nothing else would leave the old one running (WH-819). Never fails.
+new_signer() {
+  [[ "${WAREHOUSE_LAN_NEW_SIGNER:-}" == yes ]] || return 0
+  compose --profile lan up -d --force-recreate --no-deps lan-signer \
+    || echo 'Warning: the LAN signer was not started anew (message above), so it may still run the program of the release before. Once the cause is fixed: bash scripts/compose.sh --profile lan up -d --force-recreate --no-deps lan-signer' >&2
+}
+# The same where `start` leaves without starting the listener. Nothing later would do it: `up` keeps the container, and `follow` does nothing while
+# gateway-lan still runs. The signer publishes no port and needs no address of the host, and a gateway-lan that runs finds the new one by its name.
+# Only a signer that runs: any other reads its program when it starts. It keeps its key and settings, and phones are told what they were told.
+new_signer_alone() {
+  [[ "${WAREHOUSE_LAN_NEW_SIGNER:-}" == yes ]] || return 0
+  if [[ -n "$(compose --profile lan ps -q lan-signer 2>/dev/null || echo unknown)" ]]; then new_signer; fi
+}
 # Starts the listener, encrypted when it can be: lan_up <seconds to wait> <services>. Phones that were told of the encryption send nothing
 # readable here any more, so what they were told is only taken back when the signer itself says that it does not encrypt.
-# WAREHOUSE_LAN_NEW_SIGNER=yes (setup.sh alone): the signer's container is made new, once, with the settings of this run. Its program is
-# docker/lan-signer of this checkout, which `up` does not compare, so an upgrade that changed nothing else would leave the old one running (WH-819).
 lan_up() {
   local wait="$1" signer_state
   shift
   encryption prepare "$state" "$(encryption_migrated)" || true
-  if [[ "${WAREHOUSE_LAN_NEW_SIGNER:-}" == yes ]] && ! compose --profile lan up -d --force-recreate --no-deps lan-signer; then
-    echo 'Warning: the LAN signer was not started anew (message above), so it may still run the program of the release before. Once the cause is fixed: bash scripts/compose.sh --profile lan up -d --force-recreate --no-deps lan-signer' >&2
-  fi
+  new_signer
   if compose --profile lan up -d --no-deps --wait --wait-timeout "$wait" "$@"; then
     signer_answer | encryption publish "$state" || true
     return 0
@@ -203,11 +214,14 @@ case "$command" in
   start)
     # Called by start.sh, setup.sh and restore.sh after their `up --wait` of everything else, which leaves gateway-lan out
     # (WAREHOUSE_COMPOSE_WITHOUT_LAN, scripts/compose.sh) so that a fault of the fallback cannot stop them. Never fails.
-    grep -qx 'LAN_ENABLED=true' "$live" && grep -Eq '^COMPOSE_PROFILES=.*\blan\b' "$live" || exit 0
+    grep -qx 'LAN_ENABLED=true' "$live" || exit 0
+    # On, but without its profile: compose.env was edited by hand. doctor says so.
+    if ! grep -Eq '^COMPOSE_PROFILES=.*\blan\b' "$live"; then new_signer_alone; exit 0; fi
     # The guard of compose.sh: the host no longer has the address, or it is not a private one. It says why on stderr.
     reason="$(node "$ROOT/scripts/lan.mjs" guard "$live" 2>&1 >/dev/null || true)"
     if [[ -n "$reason" ]]; then
       echo "Warning: ${reason} The public services are not affected." >&2
+      new_signer_alone
       exit 0
     fi
     if ! lan_up 60 lan-signer gateway-lan; then

@@ -327,8 +327,8 @@ bash "$ROOT/scripts/compose.sh" exec -T db psql -X -q -U supabase_admin -d postg
 # orphans, so they are kept.
 # The LAN fallback (gateway-lan) is left out of this start (WAREHOUSE_COMPOSE_WITHOUT_LAN, scripts/compose.sh): a fault of the fallback never
 # stops a setup or an upgrade, so this waits for the public services only, and lan.sh starts gateway-lan on its own, where a fault is a warning.
-# Where lan.sh starts it in this run it makes the signer beside it (lan-signer) new, for the reason given at the `functions` container below: its
-# program is a directory of this checkout, and only a new container runs what the upgrade brought (WH-819).
+# While the fallback is on, lan.sh makes the signer beside it (lan-signer) new in this run, for the reason given at the `functions` container below: its
+# program is a directory of this checkout, and only a new container runs what the upgrade brought (WH-819). It needs no address for that.
 export WAREHOUSE_LAN_NEW_SIGNER=yes
 WAREHOUSE_COMPOSE_WITHOUT_LAN=1 bash "$ROOT/scripts/compose.sh" up -d --remove-orphans --wait --wait-timeout 180
 if [[ -n "$LOCAL_ONLY" ]]; then
