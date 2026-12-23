@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, statSync, openSync, writeSync, fsyncSync, closeSync, renameSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as W from '../scripts/watch.mjs';
 import {
   DEFAULT_OUT_OF_RANGE_MINUTES, DEFAULT_SILENT_MINUTES, ENDED_MAX_AGE_MS, ENDED_PER_POST, ENDED_SINCE_SQL,
-  droppedFromLog, droppedSummary, endedExcursions, rangeState, readingsGap, sensorAlertMinutes, sensorAlerts, settledThrough,
+  SENSOR_ALERTS_SQL, droppedFromLog, droppedSummary, endedExcursions, rangeState, readingsGap, sensorAlertMinutes, sensorAlerts, settledThrough,
 } from '../scripts/sensor-alerts.mjs';
 
 // WH-118: per-sensor alerts (outside its limits for 15 minutes, silent for 30 minutes while its hub is up) and the daily alert for readings
@@ -57,7 +59,7 @@ test('sensorAlerts: a sensor that is fine raises nothing; one outside its limits
   const [alert] = alertsOf([device({ readings: series([4, 4, 9.5, 9.5, 9.5, 9.5]) })]);
   assert.equal(alert.id, 'sensor_range:d1');
   assert.match(alert.summary, /^Temperature alarm: Chamber 1 sensor \(Chamber 1\) reads 9\.5 C, above its highest limit 8 C$/);
-  assert.match(alert.detail, /Outside its limits since 2026-11-07 09:45 UTC; newest reading 9\.5 C at 2026-11-07 10:00 UTC\. Limits 2 to 8 C; alerts after 15 minutes outside, clears after 15 minutes inside\./);
+  assert.equal(alert.detail, 'Outside its limits since 07-11-2026 15:15 India time; newest reading 9.5 C at 07-11-2026 15:30 India time. Limits 2 to 8 C; alerts after 15 minutes outside, clears after 15 minutes inside.');
   assert.equal(alert.repeatHours, 24 * 365, 'posted once');
   const [low] = alertsOf([device({ lo: 2, hi: null, readings: series([4, 4, 1, 1, 1, 1]) })]);
   assert.match(low.summary, /below its lowest limit 2 C/);
@@ -70,7 +72,7 @@ test('sensorAlerts: silent for 30 minutes while its hub is up; a down hub is the
   const [alert] = alertsOf([device({ reading_age_s: 30 * MIN })]);
   assert.equal(alert.id, 'sensor_silent:d1');
   assert.match(alert.summary, /^Sensor silent: Chamber 1 sensor \(Chamber 1\) sent no reading for 30 minutes$/);
-  assert.match(alert.detail, /Last reading at 2026-11-07 09:30 UTC; its hub is online\./);
+  assert.match(alert.detail, /^Last reading at 07-11-2026 15:00 India time; its hub is online\. /);
   assert.equal(alertsOf([device({ reading_age_s: 3600, hub_online: false })]).length, 0, 'hub offline');
   assert.equal(alertsOf([device({ reading_age_s: 3600, hub_age_s: 601 })]).length, 0, 'hub not heard from within the limit');
   assert.equal(alertsOf([device({ reading_age_s: 3600, hub_online: null })]).length, 0, 'unknown hub state');
@@ -360,8 +362,7 @@ test('WH-713: endedExcursions posts >=15 min excursion with worst reading and ti
   assert.match(res1.ended[0].summary, /Chamber 1/);
   assert.match(res1.ended[0].summary, /11\.5/);
   assert.match(res1.ended[0].summary, /8/);
-  assert.match(res1.ended[0].detail, /2026-11-07 09:00 UTC/);
-  assert.match(res1.ended[0].detail, /2026-11-07 09:20 UTC/);
+  assert.equal(res1.ended[0].detail, 'Outside its limits from 07-11-2026 14:30 to 07-11-2026 14:50 India time. No alert could be sent at the time.');
 
   // Cold excursion picks lowest reading and limit
   const [cold] = endedExcursions({
@@ -382,8 +383,7 @@ test('WH-713: endedExcursions posts >=15 min excursion with worst reading and ti
   assert.equal(merged.ended.length, 1);
   assert.equal(merged.ended[0].parts.length, 2);
   assert.match(merged.ended[0].summary, /13\.2/);
-  assert.match(merged.ended[0].detail, /08:30 UTC/);
-  assert.match(merged.ended[0].detail, /09:16 UTC/);
+  assert.equal(merged.ended[0].detail, 'Outside its limits from 07-11-2026 14:00 to 07-11-2026 14:46 India time. No alert could be sent at the time.');
 
   // 10-minute excursion (last_out - from < 15 min): NOT posted
   const [short] = endedExcursions({
@@ -666,22 +666,22 @@ test('WH-713r1: pins exact Design wording for warm and cold ended excursions und
 
   const [warm] = endedExcursions({ sensors: [sensor('too_warm', 9.5, 8, 1.5)], nowMs, since: Date.parse('2026-12-22T20:00:00Z'), outMinutes: 15 });
   assert.equal(warm.ended[0].summary, 'Past temperature alarm: X (Room) reached 9.5 C, above its highest limit 8 C');
-  assert.equal(warm.ended[0].detail, 'Outside its limits from 2026-12-22 21:10 UTC to 2026-12-22 21:50 UTC. No alert could be sent at the time.');
+  assert.equal(warm.ended[0].detail, 'Outside its limits from 23-12-2026 02:40 to 23-12-2026 03:20 India time. No alert could be sent at the time.');
 
   const [cold] = endedExcursions({ sensors: [sensor('too_cold', 0.5, 2, 1.5)], nowMs, since: Date.parse('2026-12-22T20:00:00Z'), outMinutes: 15 });
   assert.equal(cold.ended[0].summary, 'Past temperature alarm: X (Room) reached 0.5 C, below its lowest limit 2 C');
-  assert.equal(cold.ended[0].detail, 'Outside its limits from 2026-12-22 21:10 UTC to 2026-12-22 21:50 UTC. No alert could be sent at the time.');
+  assert.equal(cold.ended[0].detail, 'Outside its limits from 23-12-2026 02:40 to 23-12-2026 03:20 India time. No alert could be sent at the time.');
 
   const msg = W.formatAlerts({ start: [], repeat: [], clear: [], ended: [...warm.ended, ...cold.ended] }, 'Test Cold Store', {}, [], 'sensors');
   assert.equal(msg.sections.length, 1);
   assert.equal(msg.sections[0].heading, 'CLEARED');
   assert.equal(
     msg.sections[0].lines[0],
-    '- Past temperature alarm: X (Room) reached 9.5 C, above its highest limit 8 C: Outside its limits from 2026-12-22 21:10 UTC to 2026-12-22 21:50 UTC. No alert could be sent at the time.',
+    '- Past temperature alarm: X (Room) reached 9.5 C, above its highest limit 8 C: Outside its limits from 23-12-2026 02:40 to 23-12-2026 03:20 India time. No alert could be sent at the time.',
   );
   assert.equal(
     msg.sections[0].lines[1],
-    '- Past temperature alarm: X (Room) reached 0.5 C, below its lowest limit 2 C: Outside its limits from 2026-12-22 21:10 UTC to 2026-12-22 21:50 UTC. No alert could be sent at the time.',
+    '- Past temperature alarm: X (Room) reached 0.5 C, below its lowest limit 2 C: Outside its limits from 23-12-2026 02:40 to 23-12-2026 03:20 India time. No alert could be sent at the time.',
   );
 });
 
@@ -900,4 +900,353 @@ test('WH-770 + WH-713r1 + WH-724: operator-lock early exit, normal end, overlap 
     assert.equal(wStale.posted.filter(t => t.includes('CLEARED')).length, 1, 'stale posting hold must be ignored so excursion is handled');
     assert.equal(wStale.readState().sensorsEnded.posting[sensorId], undefined, 'stale hold cleared after run');
   } finally { wStale.clean(); }
+});
+
+// ---- WH-723: cold room and silent sensor alerts use India time ----
+
+test('WH-723: midnight boundary (23:50 and 00:10 India time), year rollover, and leap day formatting', () => {
+  // 2026-12-22 18:20Z = 22-12-2026 23:50 India time
+  // 2026-12-22 18:40Z = 23-12-2026 00:10 India time (UTC still on 22nd, India rolls to 23rd)
+  const at2350 = Date.parse('2026-12-22T18:20:00Z');
+  const at0010 = Date.parse('2026-12-22T18:40:00Z');
+  const [liveAcrossMidnight] = sensorAlerts({
+    devices: [device({
+      reading_age_s: 60,
+      readings: [
+        { t: 9.5, age_s: 0 },
+        { t: 9.5, age_s: 300 },
+        { t: 9.5, age_s: 600 },
+        { t: 9.5, age_s: 900 },
+        { t: 9.5, age_s: 1200 },
+      ],
+    })],
+    nowMs: at0010,
+    outMinutes: 15,
+    silentMinutes: 30,
+    limitSeconds: 600,
+  });
+  assert.equal(liveAcrossMidnight.id, 'sensor_range:d1');
+  assert.equal(
+    liveAcrossMidnight.detail,
+    'Outside its limits since 22-12-2026 23:50 India time; newest reading 9.5 C at 23-12-2026 00:10 India time. Limits 2 to 8 C; alerts after 15 minutes outside, clears after 15 minutes inside.',
+  );
+
+  // Live range alert starting at 00:10 India time (18:40Z previous day)
+  const at0025 = Date.parse('2026-12-22T18:55:00Z');
+  const [liveAfterMidnight] = sensorAlerts({
+    devices: [device({
+      reading_age_s: 60,
+      readings: [
+        { t: 9.8, age_s: 0 },
+        { t: 9.8, age_s: 300 },
+        { t: 9.8, age_s: 600 },
+        { t: 9.8, age_s: 900 },
+      ],
+    })],
+    nowMs: at0025,
+    outMinutes: 15,
+    silentMinutes: 30,
+    limitSeconds: 600,
+  });
+  assert.equal(
+    liveAfterMidnight.detail,
+    'Outside its limits since 23-12-2026 00:10 India time; newest reading 9.8 C at 23-12-2026 00:25 India time. Limits 2 to 8 C; alerts after 15 minutes outside, clears after 15 minutes inside.',
+  );
+
+  // Silent sensor last seen at 23:50 India time and at 00:10 India time
+  const [silent2350] = sensorAlerts({
+    devices: [device({ reading_age_s: 30 * MIN, readings: [] })],
+    nowMs: at2350 + 30 * MIN * 1000,
+    outMinutes: 15,
+    silentMinutes: 30,
+    limitSeconds: 600,
+  });
+  assert.equal(
+    silent2350.detail,
+    'Last reading at 22-12-2026 23:50 India time; its hub is online. Alerts after 30 minutes; check the sensor\'s battery and distance from the hub, or set it inactive in the app if it was removed.',
+  );
+  const [silent0010] = sensorAlerts({
+    devices: [device({ reading_age_s: 30 * MIN, readings: [] })],
+    nowMs: at0010 + 30 * MIN * 1000,
+    outMinutes: 15,
+    silentMinutes: 30,
+    limitSeconds: 600,
+  });
+  assert.equal(
+    silent0010.detail,
+    'Last reading at 23-12-2026 00:10 India time; its hub is online. Alerts after 30 minutes; check the sensor\'s battery and distance from the hub, or set it inactive in the app if it was removed.',
+  );
+
+  // Ended excursion spanning midnight: 22-12-2026 23:50 to 23-12-2026 00:10 India time
+  const makeEnded = (fromIso, toIso, lastOutIso, insideToIso) => endedExcursions({
+    sensors: [{
+      id: 's1', name: 'Room A', location: 'Chamber 1', active: true,
+      stretches: [{ kind: 'too_warm', from: fromIso, to: toIso, worst: 10.5, limit: 8, beyond: 2.5, alert: null, last_out: lastOutIso, inside_to: insideToIso }],
+    }],
+    nowMs: Date.parse(insideToIso) + 60000,
+    since: Date.parse(fromIso) - 3600000,
+    outMinutes: 15,
+  })[0].ended[0];
+
+  const midnightEnded = makeEnded('2026-12-22T18:20:00Z', '2026-12-22T18:40:00Z', '2026-12-22T18:39:00Z', '2026-12-22T19:00:00Z');
+  assert.equal(midnightEnded.detail, 'Outside its limits from 22-12-2026 23:50 to 23-12-2026 00:10 India time. No alert could be sent at the time.');
+
+  // Year rollover: 31-12-2026 23:50 to 01-01-2027 00:10 India time
+  const yearEnded = makeEnded('2026-12-31T18:20:00Z', '2026-12-31T18:40:00Z', '2026-12-31T18:39:00Z', '2026-12-31T19:00:00Z');
+  assert.equal(yearEnded.detail, 'Outside its limits from 31-12-2026 23:50 to 01-01-2027 00:10 India time. No alert could be sent at the time.');
+
+  // Leap day: 29-02-2028 00:10 India time (2028-02-28T18:40:00Z)
+  const leapEnded = makeEnded('2028-02-28T18:20:00Z', '2028-02-28T18:40:00Z', '2028-02-28T18:39:00Z', '2028-02-28T19:00:00Z');
+  assert.equal(leapEnded.detail, 'Outside its limits from 28-02-2028 23:50 to 29-02-2028 00:10 India time. No alert could be sent at the time.');
+});
+
+test('WH-723: exact Design wording rules and [CLEARED] recovery post has no time', () => {
+  const [range] = sensorAlerts({
+    devices: [device({ readings: [{ t: 9.5, age_s: 0 }, { t: 9.5, age_s: 900 }] })],
+    nowMs: Date.parse('2026-12-22T21:25:00Z'),
+    outMinutes: 15,
+    silentMinutes: 30,
+    limitSeconds: 600,
+  });
+  // Live alert has "India time" after BOTH times; no forbidden tokens.
+  assert.equal((range.detail.match(/India time/g) ?? []).length, 2);
+  for (const text of [range.summary, range.detail]) {
+    assert.doesNotMatch(text, /\b(IST|UTC|AM|PM)\b|\+05:30/);
+  }
+  assert.doesNotMatch(range.summary, /\d{2}-\d{2}-\d{4}/);
+
+  const [ended] = endedExcursions({
+    sensors: [{
+      id: 's1', name: 'X', location: 'Room', active: true,
+      stretches: [{
+        kind: 'too_warm', from: '2026-12-22T21:10:00Z', to: '2026-12-22T21:50:00Z',
+        worst: 9.5, limit: 8, beyond: 1.5, alert: null,
+        last_out: '2026-12-22T21:49:00Z', inside_to: '2026-12-22T22:10:00Z',
+      }],
+    }],
+    nowMs: Date.parse('2026-12-22T22:15:00Z'),
+    since: Date.parse('2026-12-22T20:00:00Z'),
+    outMinutes: 15,
+  });
+  // Ended excursion has "India time" exactly once at the end; no forbidden tokens.
+  assert.equal((ended.ended[0].detail.match(/India time/g) ?? []).length, 1);
+  assert.match(ended.ended[0].detail, /India time\. No alert could be sent at the time\.$/);
+  for (const text of [ended.ended[0].summary, ended.ended[0].detail]) {
+    assert.doesNotMatch(text, /\b(IST|UTC|AM|PM)\b|\+05:30/);
+  }
+
+  // [CLEARED] recovery post repeats summary (which holds no time) unchanged.
+  const clearMsg = W.formatAlerts({ start: [], repeat: [], clear: [{ summary: range.summary }], ended: [] }, 'Test Cold Store', {}, [], 'sensors');
+  assert.equal(clearMsg.sections.length, 1);
+  assert.equal(clearMsg.sections[0].heading, 'CLEARED');
+  assert.equal(clearMsg.sections[0].lines[0], `- ${range.summary}`);
+  assert.doesNotMatch(clearMsg.sections[0].lines[0], /India time|UTC|IST|\+05:30|\bAM\b|\bPM\b/);
+});
+
+test('WH-723: parity with temperature-report-pdf.ts timeText formatting across midnight, year rollover, and leap day', () => {
+  const reportClock = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  });
+  const timeText = iso => {
+    const p = Object.fromEntries(reportClock.formatToParts(new Date(iso)).map(part => [part.type, part.value]));
+    return `${p.day}-${p.month}-${p.year} ${p.hour}:${p.minute}`;
+  };
+  const stamps = [
+    '2026-11-07T09:45:00Z',
+    '2026-12-22T18:20:00Z',
+    '2026-12-22T18:30:00Z',
+    '2026-12-22T18:40:00Z',
+    '2026-12-22T21:10:00Z',
+    '2026-12-31T18:30:00Z',
+    '2028-02-28T18:40:00Z',
+    '2026-06-15T00:00:00Z',
+  ];
+  for (const iso of stamps) {
+    const ms = Date.parse(iso);
+    const [silent] = sensorAlerts({
+      devices: [device({ reading_age_s: 30 * MIN, now_ms: ms + 30 * MIN * 1000, readings: [] })],
+      nowMs: ms + 30 * MIN * 1000,
+      outMinutes: 15,
+      silentMinutes: 30,
+      limitSeconds: 600,
+    });
+    assert.equal(
+      silent.detail,
+      `Last reading at ${timeText(iso)} India time; its hub is online. Alerts after 30 minutes; check the sensor's battery and distance from the hub, or set it inactive in the app if it was removed.`,
+      iso,
+    );
+  }
+});
+
+test('WH-723: sensorAlerts and endedExcursions produce identical output under TZ=UTC, TZ=Asia/Kolkata, and TZ=America/New_York', () => {
+  const moduleUrl = new URL('../scripts/sensor-alerts.mjs', import.meta.url).href;
+  const script = `
+    import { sensorAlerts, endedExcursions } from ${JSON.stringify(moduleUrl)};
+    const nowMs = Date.parse('2026-12-22T18:40:00Z');
+    const alerts = sensorAlerts({
+      devices: [
+        { id: 'd1', name: 'Chamber 1', location: 'Room 1', lo: 2, hi: 8, now_ms: nowMs, reading_age_s: 60, hub_online: true, hub_age_s: 30,
+          readings: [{ t: 9.5, age_s: 0 }, { t: 9.5, age_s: 1200 }] },
+        { id: 'd2', name: 'Chamber 2', location: 'Room 2', lo: 2, hi: 8, now_ms: nowMs, reading_age_s: 2400, hub_online: true, hub_age_s: 30, readings: [] },
+      ],
+      nowMs, outMinutes: 15, silentMinutes: 30, limitSeconds: 600,
+    });
+    const ended = endedExcursions({
+      sensors: [{ id: 's1', name: 'Chamber 1', location: 'Room 1', active: true, stretches: [
+        { kind: 'too_warm', from: '2026-12-22T18:20:00Z', to: '2026-12-22T18:40:00Z', worst: 10.5, limit: 8, beyond: 2.5, alert: null,
+          last_out: '2026-12-22T18:39:00Z', inside_to: '2026-12-22T19:00:00Z' },
+      ] }],
+      nowMs: Date.parse('2026-12-22T19:05:00Z'), since: Date.parse('2026-12-22T17:00:00Z'), outMinutes: 15,
+    });
+    console.log(JSON.stringify({ alerts, ended }));
+  `;
+  const outputs = ['UTC', 'Asia/Kolkata', 'America/New_York'].map(TZ =>
+    execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      env: { ...process.env, TZ },
+      encoding: 'utf8',
+    }),
+  );
+  assert.equal(outputs[0], outputs[1], 'UTC vs Asia/Kolkata must be byte-for-byte identical');
+  assert.equal(outputs[0], outputs[2], 'UTC vs America/New_York must be byte-for-byte identical');
+  const parsed = JSON.parse(outputs[0]);
+  assert.equal(
+    parsed.alerts[0].detail,
+    'Outside its limits since 22-12-2026 23:50 India time; newest reading 9.5 C at 23-12-2026 00:10 India time. Limits 2 to 8 C; alerts after 15 minutes outside, clears after 15 minutes inside.',
+  );
+  assert.equal(
+    parsed.ended[0].ended[0].detail,
+    'Outside its limits from 22-12-2026 23:50 to 23-12-2026 00:10 India time. No alert could be sent at the time.',
+  );
+});
+
+test('WH-723: uses DB now_ms over skewed host clock, falls back to nowMs when absent, and rounds sub-second ages to reading minute', () => {
+  const dbNowMs = Date.parse('2026-12-22T18:40:00.400Z'); // 23-12-2026 00:10:00.400 India time
+  const skewedHostMs = dbNowMs + 2 * 3600 * 1000; // host clock 2 hours ahead
+
+  const [withDbClock] = sensorAlerts({
+    devices: [device({
+      now_ms: dbNowMs,
+      reading_age_s: 30 * MIN,
+      readings: [{ t: 9.5, age_s: 0 }, { t: 9.5, age_s: 1200 }],
+    })],
+    nowMs: skewedHostMs,
+    outMinutes: 15,
+    silentMinutes: 30,
+    limitSeconds: 600,
+  });
+  assert.equal(
+    withDbClock.detail,
+    'Outside its limits since 22-12-2026 23:50 India time; newest reading 9.5 C at 23-12-2026 00:10 India time. Limits 2 to 8 C; alerts after 15 minutes outside, clears after 15 minutes inside.',
+  );
+
+  // Without now_ms, falls back to host nowMs.
+  const [withoutDbClock] = sensorAlerts({
+    devices: [device({
+      reading_age_s: 30 * MIN,
+      readings: [{ t: 9.5, age_s: 0 }, { t: 9.5, age_s: 1200 }],
+    })],
+    nowMs: skewedHostMs,
+    outMinutes: 15,
+    silentMinutes: 30,
+    limitSeconds: 600,
+  });
+  assert.equal(
+    withoutDbClock.detail,
+    'Outside its limits since 23-12-2026 01:50 India time; newest reading 9.5 C at 23-12-2026 02:10 India time. Limits 2 to 8 C; alerts after 15 minutes outside, clears after 15 minutes inside.',
+  );
+
+  // Sub-second rounding: dbNowMs ends at .200s, age_s=1500 rounds cleanly to exact reading minute (not -1 min).
+  const dbSubSecond = Date.parse('2026-12-22T18:40:00.200Z');
+  const [rounded] = sensorAlerts({
+    devices: [device({ now_ms: dbSubSecond, reading_age_s: 1800, readings: [] })],
+    nowMs: skewedHostMs,
+    outMinutes: 15,
+    silentMinutes: 30,
+    limitSeconds: 600,
+  });
+  assert.match(rounded.detail, /^Last reading at 22-12-2026 23:40 India time;/);
+});
+
+test('WH-723: standing UTC-era range and silent alerts do not re-post on upgrade and clear cleanly on recovery', async () => {
+  const d1 = '11111111-1111-4111-8111-111111111101';
+  const d2 = '22222222-2222-4222-8222-222222222202';
+  const nowMs = Date.parse('2026-12-22T18:40:00Z'); // 23-12-2026 00:10 India time
+  const dir = mkdtempSync(join(tmpdir(), 'warehouse-wh723-upgrade-'));
+  const state = join(dir, 'state');
+  const proc = join(dir, 'proc');
+  mkdirSync(join(state, 'public'), { recursive: true });
+  mkdirSync(join(state, 'config'), { recursive: true });
+  mkdirSync(proc, { recursive: true });
+  writeFileSync(join(state, 'public/instance.json'), JSON.stringify({ capabilities: { sensors: true, printing: false, payments: false } }));
+  writeFileSync(join(state, 'config/compose.env'), 'GATEWAY_HTTP_PORT=18000\nSENSOR_BRIDGE_HUBS=h1\n');
+  writeFileSync(join(state, 'config/slack-webhook-url'), 'https://hooks.slack.com/services/T00000000/B00000000/TESTTOKEN\n', { mode: 0o600 });
+
+  const oldRangeSummary = 'Temperature alarm: Chamber 1 (Room 1) reads 9.5 C, above its highest limit 8 C';
+  const oldRangeDetail = 'Outside its limits since 2026-12-22 18:20 UTC; newest reading 9.5 C at 2026-12-22 18:40 UTC. Limits 2 to 8 C; alerts after 15 minutes outside, clears after 15 minutes inside.';
+  const oldSilentSummary = 'Sensor silent: Chamber 2 (Room 2) sent no reading for 30 minutes';
+  const oldSilentDetail = 'Last reading at 2026-12-22 18:10 UTC; its hub is online. Alerts after 30 minutes; check the sensor\'s battery and distance from the hub, or set it inactive in the app if it was removed.';
+
+  const initialState = {
+    ...W.freshState(nowMs),
+    lastHeartbeat: nowMs,
+    alerts: {
+      [`sensor_range:${d1}`]: { firingSince: nowMs - 1200 * 1000, lastSent: nowMs - 900 * 1000, summary: oldRangeSummary, detail: oldRangeDetail, clearPending: false, via: 'sensors' },
+      [`sensor_silent:${d2}`]: { firingSince: nowMs - 1800 * 1000, lastSent: nowMs - 900 * 1000, summary: oldSilentSummary, detail: oldSilentDetail, clearPending: false, via: 'sensors' },
+    },
+  };
+  writeFileSync(join(state, 'config/watch-state.json'), JSON.stringify(initialState));
+
+  let queryRows = [
+    { id: d1, name: 'Chamber 1', location: 'Room 1', lo: 2, hi: 8, now_ms: nowMs, reading_age_s: 60, hub_online: true, hub_age_s: 30, readings: [{ t: 9.5, age_s: 0 }, { t: 9.5, age_s: 1200 }] },
+    { id: d2, name: 'Chamber 2', location: 'Room 2', lo: 2, hi: 8, now_ms: nowMs, reading_age_s: 1800, hub_online: true, hub_age_s: 30, readings: [] },
+  ];
+  const posted = [];
+  const deps = {
+    state, root: dir, proc, env: {}, now: () => nowMs,
+    readText: path => { try { return readFileSync(path, 'utf8'); } catch { return null; } },
+    post: async (_url, text) => { posted.push(text); return 200; },
+    run: (_cmd, args, opts) => {
+      const line = args.join(' ');
+      if (line.includes('pg_isready')) return { status: 0, stdout: '', stderr: '' };
+      if (line.includes('refresh_sensor_stretches')) return { status: 0, stdout: '', stderr: '' };
+      if (line.includes('recorded_through')) return { status: 0, stdout: `${nowMs - 3600000}\n`, stderr: '' };
+      if (line.includes('sensor_devices') || (opts?.input ?? '').includes('sensor_devices')) {
+        return { status: 0, stdout: JSON.stringify(queryRows), stderr: '' };
+      }
+      return { status: 0, stdout: '[]', stderr: '' };
+    },
+  };
+  const readState = () => JSON.parse(readFileSync(join(state, 'config/watch-state.json'), 'utf8'));
+
+  try {
+    // Upgrade run with standing alerts: must NOT re-post despite text changing from UTC to India time.
+    await W.runOnce(deps, { checks: [['sensor_alerts', W.checkSensorAlerts]], heal: false });
+    assert.equal(posted.length, 0, 'standing alerts must not re-post on UTC -> India time text change');
+    assert.equal(readState().alerts[`sensor_range:${d1}`].firingSince, nowMs - 1200 * 1000);
+    assert.equal(readState().alerts[`sensor_range:${d1}`].clearPending, false);
+    assert.equal(readState().alerts[`sensor_silent:${d2}`].firingSince, nowMs - 1800 * 1000);
+    assert.equal(readState().alerts[`sensor_silent:${d2}`].clearPending, false);
+
+    // Recovery run: both sensors recover -> [CLEARED] posts cleanly with no time string.
+    queryRows = [
+      { id: d1, name: 'Chamber 1', location: 'Room 1', lo: 2, hi: 8, now_ms: nowMs, reading_age_s: 60, hub_online: true, hub_age_s: 30, readings: [{ t: 4, age_s: 0 }, { t: 4, age_s: 1200 }] },
+      { id: d2, name: 'Chamber 2', location: 'Room 2', lo: 2, hi: 8, now_ms: nowMs, reading_age_s: 60, hub_online: true, hub_age_s: 30, readings: [{ t: 4, age_s: 0 }] },
+    ];
+    await W.runOnce(deps, { checks: [['sensor_alerts', W.checkSensorAlerts]], heal: false });
+    assert.equal(posted.length, 1);
+    assert.match(posted[0], /CLEARED/);
+    assert.ok(posted[0].includes(oldRangeSummary), 'cleared message repeats range summary verbatim');
+    assert.ok(posted[0].includes(oldSilentSummary), 'cleared message repeats silent summary verbatim');
+    assert.doesNotMatch(posted[0], /India time|UTC|IST|\+05:30/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('WH-723: tests/wh723_sensor_alerts_sql.sql holds exact SENSOR_ALERTS_SQL and is registered in tests/migrations.sh', () => {
+  const sqlPath = fileURLToPath(new URL('./wh723_sensor_alerts_sql.sql', import.meta.url));
+  const sql = readFileSync(sqlPath, 'utf8');
+  assert.ok(sql.includes(`\n${SENSOR_ALERTS_SQL}\n`), 'tests/wh723_sensor_alerts_sql.sql must contain exact SENSOR_ALERTS_SQL verbatim');
+  const migrationsSh = readFileSync(new URL('./migrations.sh', import.meta.url), 'utf8');
+  assert.match(migrationsSh, /tests\/wh723_sensor_alerts_sql\.sql/);
 });
