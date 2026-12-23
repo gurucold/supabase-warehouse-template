@@ -20,11 +20,13 @@
 // Plain TypeScript with no Deno API, so the module also loads in Node (type stripping); index.ts is the Deno entry of the edge runtime.
 import { createHash } from 'node:crypto';
 import {
-  ANSWER_HEADER_BYTES, CHUNK_BYTES, MAX_META_BYTES, META_LENGTH_BYTES, REQUEST_HEADER_BYTES, SEALED_CHUNK_BYTES, TAG_BYTES,
+  ANSWER_HEADER_BYTES, CHUNK_BYTES, CODE, MAX_META_BYTES, META_LENGTH_BYTES, REQUEST_HEADER_BYTES, SEALED_CHUNK_BYTES, SESSION, TAG_BYTES,
   answerKey, bodyBytesIn, envelopeBytes, isChunkedLength, openChunk, readRequestHeader, readRequestMeta, requestKey, sealChunk, splitMeta,
   writeAnswerHeader, writeAnswerMeta,
 } from './envelope.ts';
-import type { Bytes } from './envelope.ts';
+import type { Bytes, Kind } from './envelope.ts';
+import { PUBLIC_KEY_BYTES } from './server-key.ts';
+import type { ServerKey } from './server-key.ts';
 
 // ---------------------------------------------------------------- the contract
 export const REQUEST_LABEL = 'WH-LAN-REQ-1';
@@ -34,6 +36,9 @@ export const PROOF_LABEL = 'WH-LAN-PROOF-1';
 export const SEALED_TARGET = '/lan/2';
 export const SEALED_PROOF_TARGET = '/lan/2/proof';
 export const SEALED_PROOF_LABEL = 'WH-LAN-PROOF-2';
+/** The address of the sealed code sign-in, and the one request that may be inside. */
+export const CODE_TARGET = '/lan/2/code';
+export const CODE_INNER_TARGET = '/functions/v1/operator-otp/break-glass';
 /** Signed request headers, in this order, lower-case; an absent one is signed as an empty value. Only these reach the inner server. */
 export const SIGNED_REQUEST_HEADERS = ['accept', 'accept-profile', 'apikey', 'authorization', 'cache-control', 'content-profile',
   'content-type', 'prefer', 'range', 'x-upsert'];
@@ -76,6 +81,11 @@ export const MAX_DISCARDING = 8;
 const AT_ONCE_BYTES = 64 * 1024;
 /** The longest sealed request: the largest meta and the largest body. */
 const MAX_SEALED_REQUEST_BYTES = envelopeBytes(REQUEST_HEADER_BYTES, META_LENGTH_BYTES + MAX_META_BYTES + MAX_REQUEST_BYTES);
+/** The code sign-in: the most plaintext (meta and body) in its request and in its answer, and how many of its ids are remembered. They have a
+ * memory of their own: anybody who knows the server's public key can write a good one, and must not use up the room of the sessions'. */
+const MAX_CODE_REQUEST_PLAIN = 4096;
+const MAX_CODE_ANSWER_PLAIN = 65_536;
+export const MAX_CODES_REMEMBERED = 20_000;
 /** How long the inner server may take to answer (a PDF takes up to 60 s in the functions). */
 export const UPSTREAM_TIMEOUT_MS = 180_000;
 /** How long a streamed answer (the app package, a sealed answer of more than one chunk) may take in all. */
@@ -122,6 +132,9 @@ const EXEMPT = new Map<string, Exempt>([
     answer: ['accept-ranges', 'cache-control', 'content-length', 'etag', 'x-apk-sha256'] }],
 ]);
 
+/** The facility as the sealed code sign-in names it beside the session. */
+export type Facility = { origin: string; name: string; instance_id: string };
+
 export type SignerDeps = {
   env: (name: string) => string | undefined;
   fetch: (input: string, init: RequestInit) => Promise<Response>;
@@ -134,10 +147,11 @@ export type SignerDeps = {
   /** Where the replay mark is kept across restarts (WH-700, spec step 2c): `read` gives the text written last, or null when there is
    * none yet; `write` replaces it durably before it returns, and throws when it cannot. Without it, a restart starts with no mark. */
   store?: { read: () => string | null; write: (text: string) => void };
-  /** The switch of version 2 (WH-701): given, the service takes sealed requests and gives their key proof; left out, both addresses are
+  /** The switch of version 2 (WH-701): given, the service takes sealed requests and gives their key proof; left out, its addresses are
    * answered as any address the service does not know, and nothing of version 2 runs. `instanceId` is the facility's, exactly as
-   * get-public-config gives it: the proof covers it. */
-  sealed?: { instanceId: string };
+   * get-public-config gives it: the proof covers it. `code` is the sealed code sign-in: the server's key, and what its answer says of the
+   * facility, read at each sign-in (it may throw). */
+  sealed?: { instanceId: string; code?: { key: ServerKey; facility: () => Facility } };
   log: (line: string) => void;
 };
 
@@ -420,6 +434,7 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
   // cannot be sent again after a restart.
   const startedSeconds = Math.floor(startWall / 1000);
   const remembered = new Map<string, number>();
+  const codesRemembered = new Map<string, number>();
   const lookups = new Map<string, Promise<LiveKey | null>>();
   // The sessions whose sealed message this service accepted (one short text each). It holds from the moment of the first one: a lookup that
   // was on its way then still says "not sealed", and the mark in the database may not be writable.
@@ -539,16 +554,22 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
     Math.abs(now - seconds * 1000) > TIME_WINDOW_MS || seconds < startedSeconds
       ? [403, 'lan_time', 'The request time is outside the accepted window'] : null;
 
+  /** The refusal of an id that is in `ids` already, or for which there is no room there. */
+  function seenBefore(ids: Map<string, number>, most: number, id: string, now: number): Refusal | null {
+    for (const [old, expires] of ids) {
+      if (expires > now) break;
+      ids.delete(old);
+    }
+    if (ids.has(id)) return [403, 'lan_replayed', 'This request was already received'];
+    return ids.size >= most ? busy : null;
+  }
+
   /** Remembers the request, one memory for both versions, or refuses it: received before, no room left, or its time could not be stored.
    * Nothing is awaited here, so of two copies that arrive together only one passes. */
   function remember(keyId: string, requestId: string, seconds: number, now: number): Refusal | null {
-    for (const [id, expires] of remembered) {
-      if (expires > now) break;
-      remembered.delete(id);
-    }
     const seen = `${keyId}:${requestId}`;
-    if (remembered.has(seen)) return [403, 'lan_replayed', 'This request was already received'];
-    if (remembered.size >= MAX_REMEMBERED) return [503, 'lan_busy', 'The warehouse network listener is busy'];
+    const refusal = seenBefore(remembered, MAX_REMEMBERED, seen, now);
+    if (refusal) return refusal;
     // The time goes into the store before the request is passed on (at most one write a second: times are whole seconds).
     if (store && seconds > mark) {
       try { keep(seconds); } catch (error) {
@@ -558,6 +579,14 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
     }
     remembered.set(seen, now + REMEMBER_MS);
     return null;
+  }
+
+  /** The same for a code sign-in, in its own memory. It never moves the stored mark: a stranger's message must not decide what the next start
+   * refuses. Every one of them names the same key, so its `rid` alone is remembered. */
+  function rememberCode(rid: string, now: number): Refusal | null {
+    const refusal = seenBefore(codesRemembered, MAX_CODES_REMEMBERED, rid, now);
+    if (!refusal) codesRemembered.set(rid, now + REMEMBER_MS);
+    return refusal;
   }
 
   const json = (status: number, code: string, message: string) =>
@@ -823,8 +852,8 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
   }
 
   // ------------------------------------------------------------ sealed requests (version 2, WH-701)
-  /** Who a sealed answer is for: the session's key, its id and the request's `rid`. */
-  type Recipient = { key: Bytes; keyId: Bytes; rid: Bytes };
+  /** Who a sealed answer is for: the kind of the request, the secret it came under, the id (or name) of that key, and its `rid`. */
+  type Recipient = { kind: Kind; key: Bytes; keyId: Bytes; rid: Bytes };
 
   // The answer is all here before its first byte is sent, so an inner server that breaks off is a sealed refusal and never half an answer.
   // From here `body` and `hold` belong to the answer.
@@ -833,10 +862,11 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
     if (!meta) throw new BodyLimit('too_large');
     if (emptyBodyStatus(status)) body.clear();
     body.pushFront(meta);
+    if (to.kind === CODE && body.length > MAX_CODE_ANSWER_PLAIN) throw new BodyLimit('too_large');
     // Fresh for every answer, a refusal included: a repeated request must not get two answers under one key.
     const sid = crypto.getRandomValues(new Uint8Array(16));
-    const header = writeAnswerHeader(to.keyId, Math.floor(clock() / 1000), to.rid, sid);
-    const key = await answerKey(to.key, to.rid, sid);
+    const header = writeAnswerHeader(to.keyId, Math.floor(clock() / 1000), to.rid, sid, to.kind);
+    const key = await answerKey(to.key, to.rid, sid, to.kind);
     let index = 0;
     const seal = async () => {
       const plain = body.take(Math.min(CHUNK_BYTES, body.length));
@@ -936,7 +966,7 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
         if (index === 0) {
           // The sender holds the key and the header is its own: from here a refusal is sealed. Time and replay come before anything else is
           // opened, and the id stays remembered whatever happens next.
-          to = { key: sessionKey, keyId: header.keyId, rid: header.rid };
+          to = { kind: SESSION, key: sessionKey, keyId: header.keyId, rid: header.rid };
           proved = true;
           const now = clock();
           const refusal = timeRefusal(header.time, now) ?? remember(keyId, toHex(header.rid), header.time, now);
@@ -998,6 +1028,77 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
     }
   }
 
+  // ------------------------------------------------------------ the sealed code sign-in (WH-701)
+  /** The answer of a good sign-in with the facility beside the session, any other as it came. */
+  function withFacility(status: number, bytes: Bytes, facility: Facility): Bytes {
+    if (status !== 200) return bytes;
+    const answer = JSON.parse(new TextDecoder().decode(bytes));
+    if (answer?.success !== true || !answer.data || typeof answer.data !== 'object') return bytes;
+    answer.data.facility = facility;
+    return encoder.encode(JSON.stringify(answer));
+  }
+
+  // A phone without a session: the message is sealed under a secret that its one-time key and the server's key agree on. Whoever knows the
+  // server's public key can write a good one, so what proves the person is the code inside, checked by the function, with its own limit on
+  // wrong tries for the phone's address; gateway-lan allows few of these an address. The order of the checks is that of a sealed request.
+  // A refusal before the request is passed on leaves the code unused.
+  async function codeRequest(req: Request, client: string, code: NonNullable<NonNullable<SignerDeps['sealed']>['code']>): Promise<Response> {
+    const upload = new Upload(req);
+    const arriving = arrivingRoom.hold(), sending = passingRoom.hold(), held = passingRoom.hold();
+    let to: Recipient | null = null;
+    const refuse = async (refusal: Refusal): Promise<Response> => to ? sealedRefusal(to, refusal, client) : plain(...refusal, 'POST', client);
+    const malformed = () => {
+      to = null;
+      return refuse([403, 'lan_malformed', 'The sealed request is malformed']);
+    };
+    try {
+      const { body } = await readBody(upload, REQUEST_HEADER_BYTES + PUBLIC_KEY_BYTES + MAX_CODE_REQUEST_PLAIN + TAG_BYTES, arriving, null);
+      const start = REQUEST_HEADER_BYTES + PUBLIC_KEY_BYTES;
+      const header = body.length > start + TAG_BYTES ? readRequestHeader(body.slice(0, REQUEST_HEADER_BYTES), CODE) : null;
+      if (!header) return await malformed();
+      if (toHex(header.keyId) !== toHex(code.key.name)) return await refuse([403, 'lan_key_unknown', 'This warehouse network key is not known here']);
+
+      // A public value that is refused gives a secret under which nothing opens, so it ends here like a wrong tag, after the same work.
+      const secret = await code.key.agree(body.slice(REQUEST_HEADER_BYTES, start));
+      const opened = await openChunk(await requestKey(secret, header.rid, CODE), body.subarray(0, start), 0, true, body.subarray(start));
+      if (!opened) return await refuse([403, 'lan_seal', 'The sealed request does not open with this key']);
+      to = { kind: CODE, key: secret, keyId: header.keyId, rid: header.rid };
+      const now = clock();
+      const refusal = timeRefusal(header.time, now) ?? rememberCode(toHex(header.rid), now);
+      if (refusal) return await refuse(refusal);
+
+      const parts = splitMeta(opened);
+      const request = parts && readRequestMeta(parts.meta, SIGNED_REQUEST_HEADERS);
+      if (!request || Object.values(request.headers).some(value => !VISIBLE.test(value))) return await malformed();
+      if (request.method !== 'POST' || request.target !== CODE_INNER_TARGET) {
+        return await refuse([403, 'lan_request_target', 'Only the sign-in with a code is taken here']);
+      }
+      // Before the request is passed on: a sign-in whose answer cannot be given would use the code up.
+      let facility: Facility;
+      try { facility = code.facility(); } catch (error) {
+        deps.log(`lan-signer: the facility could not be read (${error instanceof Error ? error.name : 'error'})`);
+        return await refuse([503, 'lan_state', 'The warehouse network listener cannot name the facility']);
+      }
+      if (!passingRoom.take(sending, 2 * parts.body.length)) return await refuse(busy);
+      const headers = innerHeaders(client, name => name === 'accept' || name === 'content-type' ? request.headers[name] : null);
+      try {
+        const answer = await forward('POST', CODE_INNER_TARGET, headers, parts.body, arriving, sending, held, null);
+        const out = new Pieces();
+        out.push(withFacility(answer.status, answer.pieces.take(answer.pieces.length), facility));
+        return await sealedAnswer(to, answer.status, passedHeaders(answer.headers), out, held);
+      } catch (error) {
+        release(held);
+        return await refuse(upstreamRefusal(error));
+      }
+    } catch (error) {
+      if (!(error instanceof BodyLimit)) throw error;
+      return error.reason === 'busy' ? await refuse(busy) : error.reason === 'broken' ? await malformed() : await refuse(tooLarge);
+    } finally {
+      upload.close();
+      for (const hold of [arriving, sending, held]) release(hold);
+    }
+  }
+
   // The proof covers the instance id, so it needs no body and nothing from the inner server.
   async function sealedProof(req: Request, client: string, instanceId: string): Promise<Response> {
     const keyId = req.headers.get('x-lan-key-id') ?? '';
@@ -1042,6 +1143,7 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
     try {
       if (sealed && target === SEALED_TARGET && req.method === 'POST') return await sealedRequest(req, client);
       if (sealed && target === SEALED_PROOF_TARGET && req.method === 'GET') return await sealedProof(req, client, sealed.instanceId);
+      if (sealed?.code && target === CODE_TARGET && req.method === 'POST') return await codeRequest(req, client, sealed.code);
       if (req.headers.has('x-lan-signature')) {
         if (req.headers.has('x-lan-challenge')) return plain(403, 'lan_malformed', 'A request is either signed or a challenge', req.method, client);
         return await signed(req, target, client);

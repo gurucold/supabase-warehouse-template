@@ -10,6 +10,10 @@
 // index and the last-chunk flag are in the nonce and the header is the additional data of every chunk, so chunks that were cut off,
 // reordered, joined or moved to another message do not open. A key seals one message only: `rid` is new for every request and `sid` for
 // every answer, so the counting nonce never repeats under a key.
+//
+// The code sign-in (kind CODE) is the same envelope with types of its own, the server key's name in place of the key id and exactly one
+// chunk. Between the header and the chunk of its request stands the phone's one-time public key (32 bytes), which belongs to the
+// additional data of that chunk. The secret its keys come from is made in server-key.ts.
 
 /** Bytes held in an ordinary ArrayBuffer (what WebCrypto and Response take). */
 export type Bytes = Uint8Array<ArrayBuffer>;
@@ -25,11 +29,14 @@ export const ANSWER_HEADER_BYTES = 61;
 export const META_LENGTH_BYTES = 4;
 
 const MAGIC = [0x57, 0x48, 0x4c, 0x32]; // WHL2
-const TYPE_REQUEST = 0x01;
-const TYPE_ANSWER = 0x02;
-const REQUEST_INFO = 'WH-LAN-2 req';
-const ANSWER_INFO = 'WH-LAN-2 ans';
 const encoder = new TextEncoder();
+
+/** The two kinds of message: their types, and the names their keys are derived under, so that nothing of one kind opens as the other. */
+export type Kind = { request: number; answer: number; requestInfo: string; answerInfo: string };
+/** Under the key of a session. */
+export const SESSION: Kind = { request: 0x01, answer: 0x02, requestInfo: 'WH-LAN-2 req', answerInfo: 'WH-LAN-2 ans' };
+/** The code sign-in of a phone that has no session. */
+export const CODE: Kind = { request: 0x11, answer: 0x12, requestInfo: 'WH-LAN-2 code req', answerInfo: 'WH-LAN-2 code ans' };
 
 /** The length of the envelope that holds `plain` bytes of plaintext (the meta with its length, and the HTTP body). */
 export function envelopeBytes(headerBytes: number, plain: number): number {
@@ -49,18 +56,18 @@ export function bodyBytesIn(length: number, meta: number): number {
 
 export type RequestHeader = { bytes: Bytes; keyId: Bytes; time: number; rid: Bytes };
 
-/** The header of a sealed request, or null for anything else: another version, an answer, the code sign-in's types. */
-export function readRequestHeader(bytes: Bytes): RequestHeader | null {
-  if (bytes.length !== REQUEST_HEADER_BYTES || MAGIC.some((byte, i) => bytes[i] !== byte) || bytes[4] !== TYPE_REQUEST) return null;
+/** The header of a sealed request of this kind, or null for anything else: another version, an answer, the other kind. */
+export function readRequestHeader(bytes: Bytes, kind = SESSION): RequestHeader | null {
+  if (bytes.length !== REQUEST_HEADER_BYTES || MAGIC.some((byte, i) => bytes[i] !== byte) || bytes[4] !== kind.request) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
   // A time past 2^53 loses its last digits here; it is centuries outside the accepted window either way.
   return { bytes, keyId: bytes.slice(5, 21), time: view.getUint32(21) * 2 ** 32 + view.getUint32(25), rid: bytes.slice(29, 45) };
 }
 
-export function writeAnswerHeader(keyId: Bytes, time: number, rid: Bytes, sid: Bytes): Bytes {
+export function writeAnswerHeader(keyId: Bytes, time: number, rid: Bytes, sid: Bytes, kind = SESSION): Bytes {
   const bytes = new Uint8Array(ANSWER_HEADER_BYTES);
   bytes.set(MAGIC);
-  bytes[4] = TYPE_ANSWER;
+  bytes[4] = kind.answer;
   bytes.set(keyId, 5);
   const view = new DataView(bytes.buffer);
   view.setUint32(21, Math.floor(time / 2 ** 32));
@@ -70,20 +77,21 @@ export function writeAnswerHeader(keyId: Bytes, time: number, rid: Bytes, sid: B
   return bytes;
 }
 
-/** HKDF-SHA256 (RFC 5869) of the session's key to one AES-256-GCM key, for one message in one direction. */
-async function messageKey(sessionKey: Bytes, salt: Bytes, info: string, usage: 'encrypt' | 'decrypt'): Promise<CryptoKey> {
-  const base = await crypto.subtle.importKey('raw', sessionKey, 'HKDF', false, ['deriveKey']);
+/** HKDF-SHA256 (RFC 5869) of the secret both sides hold (the session's key, or the code sign-in's secret) to one AES-256-GCM key, for one
+ * message in one direction. */
+async function messageKey(secret: Bytes, salt: Bytes, info: string, usage: 'encrypt' | 'decrypt'): Promise<CryptoKey> {
+  const base = await crypto.subtle.importKey('raw', secret, 'HKDF', false, ['deriveKey']);
   return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt, info: encoder.encode(info) }, base,
     { name: 'AES-GCM', length: 256 }, false, [usage]);
 }
 
-export const requestKey = (sessionKey: Bytes, rid: Bytes): Promise<CryptoKey> => messageKey(sessionKey, rid, REQUEST_INFO, 'decrypt');
+export const requestKey = (secret: Bytes, rid: Bytes, kind = SESSION): Promise<CryptoKey> => messageKey(secret, rid, kind.requestInfo, 'decrypt');
 
-export function answerKey(sessionKey: Bytes, rid: Bytes, sid: Bytes): Promise<CryptoKey> {
+export function answerKey(secret: Bytes, rid: Bytes, sid: Bytes, kind = SESSION): Promise<CryptoKey> {
   const salt = new Uint8Array(rid.length + sid.length);
   salt.set(rid);
   salt.set(sid, rid.length);
-  return messageKey(sessionKey, salt, ANSWER_INFO, 'encrypt');
+  return messageKey(secret, salt, kind.answerInfo, 'encrypt');
 }
 
 /** nonce of chunk `index` = 7 zero bytes | uint32(index) | 0x01 for the last chunk, else 0x00; additional data = the header. */
