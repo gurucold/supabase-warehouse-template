@@ -11,6 +11,7 @@ import { validateOperatorEnv } from '../scripts/doctor.mjs';
 import { stageRotatedEnv } from '../scripts/rotate-keys.mjs';
 
 const root = new URL('..', import.meta.url).pathname;
+const SERVER_KEY = 'config/lan-encryption/private.key';
 const script = join(root, 'rotate-keys.sh');
 
 // Fake Docker: records every invocation, answers the health and ownership
@@ -98,12 +99,22 @@ test('rotation stages new keys, applies SQL over stdin, swaps the file and recre
   try {
     const before = readEnv(f.envPath);
     const beforeText = readFileSync(f.envPath, 'utf8');
+    const serverKeyBefore = readFileSync(join(f.state, SERVER_KEY), 'utf8');
     const result = spawnSync('bash', [script, '--yes'], { encoding: 'utf8', env: f.env, timeout: 120000 });
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
     assert.match(result.stdout, /sign in again/);
     const after = readEnv(f.envPath);
     assert.equal(statSync(f.envPath).mode & 0o777, 0o600);
-    assert.deepEqual(readdirSync(join(f.state, 'config')).sort(), ['backup.key', 'compose.env', 'operator.lock']);
+    // setup made the server key of the encrypted warehouse network (WH-701, f6d6783); the rotation makes it new, in place, with no staging file left.
+    assert.deepEqual(readdirSync(join(f.state, 'config')).sort(), ['backup.key', 'compose.env', 'lan-encryption', 'operator.lock']);
+    assert.deepEqual(readdirSync(join(f.state, 'config/lan-encryption')), ['private.key']);
+    const serverKeyAfter = readFileSync(join(f.state, SERVER_KEY), 'utf8');
+    assert.match(serverKeyAfter, /^[0-9a-f]{64}\n$/);
+    assert.notEqual(serverKeyAfter, serverKeyBefore, 'rotate-keys makes a new server key');
+    assert.equal(statSync(join(f.state, SERVER_KEY)).mode & 0o777, 0o640);
+    for (const text of [result.stdout, result.stderr, readFileSync(f.log, 'utf8')]) {
+      assert.equal(text.includes(serverKeyAfter.trim()) || text.includes(serverKeyBefore.trim()), false, 'the server key is never printed or passed to Docker');
+    }
     assert.match(after.JWT_SECRET, /^[0-9a-f]{96}$/);
     assert.notEqual(after.JWT_SECRET, before.JWT_SECRET);
     assert.notEqual(after.ANON_KEY, before.ANON_KEY);
@@ -171,10 +182,14 @@ test('a failing SQL step leaves the configuration untouched and recreates nothin
   const f = fixture('warehouse-rotate-fail-');
   try {
     const before = readFileSync(f.envPath);
+    const serverKeyBefore = readFileSync(join(f.state, SERVER_KEY), 'utf8');
     const result = spawnSync('bash', [script, '--yes'], { encoding: 'utf8', env: { ...f.env, FAKE_DOCKER_FAIL: 'psql' }, timeout: 120000 });
     assert.notEqual(result.status, 0);
     assert.deepEqual(readFileSync(f.envPath), before);
-    assert.deepEqual(readdirSync(join(f.state, 'config')).sort(), ['backup.key', 'compose.env', 'operator.lock']);
+    // setup's server key (WH-701, f6d6783) is there and is not replaced by a rotation that failed.
+    assert.deepEqual(readdirSync(join(f.state, 'config')).sort(), ['backup.key', 'compose.env', 'lan-encryption', 'operator.lock']);
+    assert.deepEqual(readdirSync(join(f.state, 'config/lan-encryption')), ['private.key']);
+    assert.equal(readFileSync(join(f.state, SERVER_KEY), 'utf8'), serverKeyBefore);
     const calls = readFileSync(f.log, 'utf8');
     assert.match(calls, /exec -T db psql/);
     assert.equal(calls.includes('--force-recreate'), false);
@@ -206,12 +221,16 @@ test('a collation mismatch refuses the key rotation before anything is changed o
   const f = fixture('warehouse-rotate-collation-');
   try {
     const before = readFileSync(f.envPath);
+    const serverKeyBefore = readFileSync(join(f.state, SERVER_KEY), 'utf8');
     const result = spawnSync('bash', [script, '--yes'], { encoding: 'utf8', env: { ...f.env, FAKE_COLLATION: '2.36|2.41' }, timeout: 120000 });
     assert.equal(result.status, 1, result.stdout + result.stderr);
     assert.match(result.stderr, /collation version changed; REINDEX required before use/);
     assert.match(result.stderr, /Refusing: nothing was changed\. Fix what the collation check above reports first/);
     assert.deepEqual(readFileSync(f.envPath), before);
-    assert.deepEqual(readdirSync(join(f.state, 'config')).sort(), ['backup.key', 'compose.env', 'operator.lock']);
+    // setup's server key (WH-701, f6d6783) is there and a refused rotation leaves it as it was.
+    assert.deepEqual(readdirSync(join(f.state, 'config')).sort(), ['backup.key', 'compose.env', 'lan-encryption', 'operator.lock']);
+    assert.deepEqual(readdirSync(join(f.state, 'config/lan-encryption')), ['private.key']);
+    assert.equal(readFileSync(join(f.state, SERVER_KEY), 'utf8'), serverKeyBefore);
     assert.equal(existsSync(f.psqlInput), false, 'the database was not asked to change a key');
     assert.equal(readFileSync(f.log, 'utf8').includes('--force-recreate'), false);
   } finally { rmSync(f.scratch, { recursive: true, force: true }); }

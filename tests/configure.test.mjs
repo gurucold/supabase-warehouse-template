@@ -114,7 +114,9 @@ test('rerun with a changed provider file replaces only the provider lines atomic
     assert.equal(updated.created, false);
     assert.equal(updated.providerUpdated, true);
     assert.equal(statSync(envPath).mode & 0o777, 0o600);
-    assert.deepEqual(readdirSync(join(stateDir, 'config')).sort(), ['backup.key', 'compose.env']);
+    // The server key of the encrypted warehouse network (WH-701, f6d6783) is made with the state, in its own directory, with no staging file left.
+    assert.deepEqual(readdirSync(join(stateDir, 'config')).sort(), ['backup.key', 'compose.env', 'lan-encryption']);
+    assert.deepEqual(readdirSync(join(stateDir, 'config/lan-encryption')), ['private.key']);
     const after = readFileSync(envPath, 'utf8');
     const afterEnv = readEnv(envPath);
     assert.equal(afterEnv.MSG91_AUTH_KEY, 'second-provider-key');
@@ -178,7 +180,9 @@ test('central sign-in settings: off by default, set on a fresh setup or a rerun,
     assert.equal(readEnv(envPath).CENTRAL_ISSUER, issuer);
     assert.equal(readEnv(envPath).CENTRAL_JWKS_URL, jwks);
     assert.equal(statSync(envPath).mode & 0o777, 0o600);
-    assert.deepEqual(readdirSync(join(stateDir, 'config')).sort(), ['backup.key', 'compose.env']);
+    // The server key of the encrypted warehouse network (WH-701, f6d6783) is made with the state, in its own directory, with no staging file left.
+    assert.deepEqual(readdirSync(join(stateDir, 'config')).sort(), ['backup.key', 'compose.env', 'lan-encryption']);
+    assert.deepEqual(readdirSync(join(stateDir, 'config/lan-encryption')), ['private.key']);
     assert.equal(validateOperatorEnv(readEnv(envPath), stateDir).origin, base.apiUrl);
 
     // The same values again, or no central option at all: byte-stable.
@@ -488,7 +492,9 @@ test('per-role database passwords: a fresh state has them, a rerun keeps them, a
     for (const name of names) assert.notEqual(upgradedEnv[name], env[name], `${name} is a new value, not the fresh state's`);
     assert.equal(upgradedEnv.POSTGRES_PASSWORD, env.POSTGRES_PASSWORD);
     assert.equal(statSync(envPath).mode & 0o777, 0o600);
-    assert.deepEqual(readdirSync(join(stateDir, 'config')).sort(), ['backup.key', 'compose.env']);
+    // The server key of the encrypted warehouse network (WH-701, f6d6783) is made with the state, in its own directory, with no staging file left.
+    assert.deepEqual(readdirSync(join(stateDir, 'config')).sort(), ['backup.key', 'compose.env', 'lan-encryption']);
+    assert.deepEqual(readdirSync(join(stateDir, 'config/lan-encryption')), ['private.key']);
     assert.equal(validateOperatorEnv(upgradedEnv, stateDir).origin, options.apiUrl);
     // ...and then it is stable, also through the CLI, which says what it added only once.
     assert.match(cli('--state-dir', stateDir).stdout, /^Preserved existing operator state unchanged\.\n$/);

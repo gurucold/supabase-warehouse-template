@@ -18,6 +18,7 @@ import {
   smallRangeWarning, statusLines,
 } from '../scripts/lan.mjs';
 import { checkerWarnings, lanDefaultFailedWarning } from '../scripts/doctor.mjs';
+import { publicKeyOf, readServerKey } from '../scripts/lan-encryption.mjs';
 
 const root = new URL('..', import.meta.url).pathname;
 
@@ -389,6 +390,9 @@ case "$1" in
     case "$*" in
       *' ps -q gateway'|*' ps -q functions') if [ "\${FAKE_STOPPED:-}" = yes ]; then exit 0; fi; echo abcabcabcabc; exit 0 ;;
       *'ps --all --format'*gateway-lan|*'ps --all --format'*lan-signer) printf '%s\\n' "\${FAKE_LAN_STATE-running healthy}"; exit 0 ;;
+      # WH-701: whether the database has migration 323 (t, f, or nothing: the database did not answer), and the signer's own health answer.
+      *' exec -T db psql '*lan_mark_sealed*) if [ -n "\${FAKE_MIGRATED:-}" ]; then printf '%s\\n' "$FAKE_MIGRATED"; fi; exit 0 ;;
+      *' exec -T lan-signer '*) printf '%b' "\${FAKE_SIGNER_HEALTH:-}"; exit 0 ;;
       *' up -d --no-deps --wait'*gateway-lan*)
         if [ "\${FAKE_FAIL_UP:-}" = yes ]; then echo 'fake: gateway-lan unhealthy' >&2; exit 1; fi
         if [ "\${FAKE_FAIL_UP_ONCE:-}" = yes ] && [ ! -e "$FAKE_DOCKER_LOG.once" ]; then : > "$FAKE_DOCKER_LOG.once"; echo 'fake: gateway-lan unhealthy (once)' >&2; exit 1; fi
@@ -440,6 +444,10 @@ function fixture({ env } = {}) {
   return { scratch, state, envPath, lan, compose, env: () => readFileSync(envPath, 'utf8'), calls: () => readFileSync(log, 'utf8'), profiles: () => readFileSync(envLog, 'utf8').replace(/\n$/, '').split('\n'), fetched: () => readFileSync(fetchLog, 'utf8').trim() };
 }
 const clean = f => rmSync(f.scratch, { recursive: true, force: true });
+// WH-701: the signer's own health answer as `lan.sh` reads it inside the container (an HTTP/1.1 answer), saying that it encrypts under `publicKey`,
+// by default the key of the state's own private key.
+const signerHealth = (state, publicKey = publicKeyOf(readServerKey(state))) => `HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\nok encrypted ${publicKey}\n`;
+const SIGNER_PLAIN = 'HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\n\r\nok\n';
 
 test('lan.sh on auto: writes the values, starts gateway-lan and the function runtime, checks it, and prints the address and the firewall note', () => {
   const f = fixture();
@@ -476,7 +484,10 @@ test('lan.sh on auto: writes the values, starts gateway-lan and the function run
     // status: the same address line, the interface, the container.
     const status = f.lan(['status']);
     assert.equal(status.status, 0, status.stderr);
-    assert.equal(status.stdout, 'LAN address for the app: http://192.168.77.5:8080\nAllowed clients: 192.168.77.0/24; published on 192.168.77.5:8080 only.\nInterface: ens33 has 192.168.77.5.\nContainer gateway-lan: running healthy\nContainer lan-signer: running healthy\n');
+    // WH-701 (91f6cd9): and whether the network is encrypted. Here the database did not say whether it has migration 323, so it is not, and phones are
+    // not told (the encrypted way is pinned in its own tests below).
+    assert.equal(status.stdout, 'LAN address for the app: http://192.168.77.5:8080\nAllowed clients: 192.168.77.0/24; published on 192.168.77.5:8080 only.\nInterface: ens33 has 192.168.77.5.\nContainer gateway-lan: running healthy\nContainer lan-signer: running healthy\nThe warehouse network is not encrypted: what phones send there is signed, and can be read on the Wi-Fi. Run: bash scripts/lan.sh start, which turns the encryption on or says why it cannot.\n');
+    assert.equal(existsSync(join(f.state, 'public/network-encryption.json')), false);
   } finally { clean(f); }
 });
 
@@ -680,7 +691,14 @@ test('lan.sh start: does nothing while the fallback is off, starts gateway-lan (
     writeFileSync(f.envPath, `${f.env()}COMPOSE_PROFILES=lan\n`, { mode: 0o600 });
     const ok = f.lan(['start']);
     assert.equal(ok.status, 0, ok.stderr);
-    assert.equal(ok.stderr, '');
+    // WH-701 (91f6cd9): the fake database does not say whether it has migration 323, so the listener starts unencrypted, signed as before, and
+    // says so as a warning; this is the only thing on stderr.
+    assert.equal(ok.stderr, 'Warning: the warehouse network is not encrypted: the database did not say whether it has migration 323 (sealed_sessions). Phones go on as before, signed and readable.\n');
+    assert.equal(existsSync(join(f.state, 'public/network-encryption.json')), false);
+    // With the migration there and the signer's word that it encrypts, a start says nothing on stderr either.
+    const sealedOk = f.lan(['start'], { FAKE_MIGRATED: 't', FAKE_SIGNER_HEALTH: signerHealth(f.state) });
+    assert.equal(sealedOk.status, 0, sealedOk.stderr);
+    assert.equal(sealedOk.stderr, '');
     assert.match(f.calls(), / --profile lan up -d --no-deps --wait --wait-timeout 60 lan-signer gateway-lan$/m);
     assert.doesNotMatch(f.calls().split('\n').slice(before).join('\n'), /functions/, 'the function runtime is not touched by a start');
     // The container does not become healthy: a warning on stderr, exit 0.
