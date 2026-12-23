@@ -18,6 +18,7 @@
 // address it does not know. Both versions use the same keys, the same memory of request ids, the same replay mark and the same clock.
 //
 // Plain TypeScript with no Deno API, so the module also loads in Node (type stripping); index.ts is the Deno entry of the edge runtime.
+import { createHash } from 'node:crypto';
 import {
   ANSWER_HEADER_BYTES, CHUNK_BYTES, MAX_META_BYTES, META_LENGTH_BYTES, REQUEST_HEADER_BYTES, SEALED_CHUNK_BYTES, TAG_BYTES,
   answerKey, bodyBytesIn, envelopeBytes, isChunkedLength, openChunk, readRequestHeader, readRequestMeta, requestKey, sealChunk, splitMeta,
@@ -50,8 +51,29 @@ export const MAX_REMEMBERED = 200_000;
 export const MAX_REQUEST_BYTES = 50 * 1024 * 1024;
 /** The largest answer body (a 50 MB file plus room). A larger answer is refused, signed, with 502. */
 export const MAX_ANSWER_BYTES = 52 * 1024 * 1024;
-/** All bodies held in memory at once, requests and answers together; over this, 503. The container has 512 MB. */
-export const MAX_HELD_BYTES = 192 * 1024 * 1024;
+// The memory (WH-701, condition 7). The container has 512 MB, and nobody who sends to this service may make it need more. There are two rooms,
+// so that bodies whose sender is not proved yet never take from the rest: one for the bodies that arrive, and one for what is passed on,
+// bodies to the inner server (counted twice, because fetch copies a body twice) and answers until the phone has taken them. What is over
+// is refused with 503 lan_busy, a request with a live key only after a short wait. The runtime itself, its garbage and the sockets take up
+// to 150 MB more.
+export const ARRIVING_BYTES = 120 * 1024 * 1024;
+export const PASSING_BYTES = 160 * 1024 * 1024;
+/** How long a request waits for room: before its body is read, before it is passed on, and for its answer (the app looks for another way
+ * when a read has no answer after 4 s). At most so many wait in one room, and so many of one session. */
+export const UPLOAD_WAIT_MS = 10_000;
+export const ANSWER_WAIT_MS = 3000;
+export const MAX_WAITING = 32;
+export const MAX_WAITING_OF_SESSION = 6;
+/** How long an upload may take in all (the app gives up after the same time), and how long it may take before it has to keep up with that:
+ * one that would not be done in time loses its room, so a length that is only claimed holds none for long. */
+export const UPLOAD_LIMIT_MS = 120_000;
+export const UPLOAD_GRACE_MS = 20_000;
+/** How much is read, and not kept, of a refused sealed request whose sender is not known; and how many refused bodies are read at once:
+ * every one costs memory while it comes, so in a crowd the rest is cut off. */
+export const DISCARD_UNKNOWN_BYTES = 4 * 1024 * 1024;
+export const MAX_DISCARDING = 8;
+/** An answer up to this length is given to the runtime at once: gateway-lan's one buffer takes it whole. A longer one is sent as it is taken. */
+const AT_ONCE_BYTES = 64 * 1024;
 /** The longest sealed request: the largest meta and the largest body. */
 const MAX_SEALED_REQUEST_BYTES = envelopeBytes(REQUEST_HEADER_BYTES, META_LENGTH_BYTES + MAX_META_BYTES + MAX_REQUEST_BYTES);
 /** How long the inner server may take to answer (a PDF takes up to 60 s in the functions). */
@@ -185,8 +207,54 @@ class BodyLimit extends Error {
   constructor(reason: LimitReason) { super(reason); this.reason = reason; }
 }
 
-/** The bytes one message holds of the total (MAX_HELD_BYTES). */
-type Hold = { bytes: number };
+/** The bytes one message holds in a room, and the buffer they are for, which goes with them. */
+type Hold = { room: Room; bytes: number; buffer?: Bytes };
+type Waiter = { hold: Hold; bytes: number; session: string; done: (given: boolean) => void };
+
+/** One of the two rooms. A message that does not fit waits when it has a live key (`session`), for a short time only; what is let go of
+ * goes to the first that came of those it is enough for. */
+class Room {
+  size: number;
+  used = 0;
+  waiting: Waiter[] = [];
+
+  constructor(size: number) { this.size = size; }
+  hold(): Hold { return { room: this, bytes: 0 }; }
+  take(hold: Hold, bytes: number): boolean {
+    if (this.used + bytes > this.size) return false;
+    this.used += bytes;
+    hold.bytes += bytes;
+    return true;
+  }
+  async wait(hold: Hold, bytes: number, session: string | null, ms: number): Promise<boolean> {
+    if (this.take(hold, bytes)) return true;
+    if (session === null || this.waiting.length >= MAX_WAITING
+      || this.waiting.filter(other => other.session === session).length >= MAX_WAITING_OF_SESSION) return false;
+    return new Promise(resolve => {
+      const waiter: Waiter = { hold, bytes, session, done: given => {
+        clearTimeout(limit);
+        this.waiting.splice(this.waiting.indexOf(waiter), 1);
+        resolve(given);
+      } };
+      const limit = setTimeout(() => waiter.done(false), ms);
+      this.waiting.push(waiter);
+    });
+  }
+}
+/** Gives back the memory of bytes that nobody needs any more: until the runtime collects them by itself, several bodies would lie about. */
+const free = (bytes: Bytes): void => { bytes.buffer.transfer(0); };
+
+function release(hold: Hold, bytes = hold.bytes): void {
+  const room = hold.room;
+  room.used -= bytes;
+  hold.bytes -= bytes;
+  if (hold.bytes === 0 && hold.buffer) {
+    free(hold.buffer);
+    hold.buffer = undefined;
+  }
+  for (const waiter of [...room.waiting]) if (room.take(waiter.hold, waiter.bytes)) waiter.done(true);
+}
+
 /** Status, code and message of a refusal. */
 type Refusal = [number, string, string];
 /** The key (hex) of a live session, and whether the session has sent sealed messages before (never asked while version 2 is off). */
@@ -203,6 +271,12 @@ class Pieces {
     this.length += piece.length;
   }
   pushFront(piece: Uint8Array): void { this.list.unshift(piece); this.length += piece.length; }
+  /** The next piece as it came; there must be one. */
+  next(): Uint8Array {
+    const piece = this.list.shift()!;
+    this.length -= piece.length;
+    return piece;
+  }
   clear(): void { this.list = []; this.length = 0; }
   /** The next `count` bytes; there must be as many. */
   take(count: number): Bytes {
@@ -245,6 +319,64 @@ function isForeignToken(authorization: string | null, keyId: string): boolean {
   return session !== null && session !== keyId;
 }
 
+/** The length of the body as the request or the answer gives it, or null. */
+function declaredLength(headers: Headers): number | null {
+  const value = headers.get('content-length');
+  return value !== null && /^[0-9]+$/.test(value) ? Number(value) : null;
+}
+
+/** A request body as it arrives, for UPLOAD_LIMIT_MS at most. Whoever makes one closes it. */
+class Upload {
+  static discarding = 0;
+  declared: number | null;
+  received = 0;
+  ended: boolean;
+  late = false;
+  reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  timer: ReturnType<typeof setInterval> | undefined;
+
+  constructor(req: Request) {
+    this.declared = declaredLength(req.headers);
+    this.reader = req.body?.getReader();
+    this.ended = !this.reader;
+    if (this.ended) return;
+    const start = performance.now();
+    this.timer = setInterval(() => {
+      const due = (performance.now() - start - UPLOAD_GRACE_MS) / (UPLOAD_LIMIT_MS - UPLOAD_GRACE_MS);
+      if (due < 1 && this.received >= due * (this.declared ?? 0)) return;
+      this.late = true;
+      this.close();
+    }, 1000);
+  }
+  /** The next piece, or null at the end. */
+  async next(): Promise<Uint8Array | null> {
+    if (this.late) throw new BodyLimit('busy');
+    if (this.ended) return null;
+    let part;
+    try { part = await this.reader!.read(); } catch { this.close(); throw new BodyLimit('broken'); }
+    if (this.late) throw new BodyLimit('busy');
+    if (part.done) { this.close(); return null; }
+    this.received += part.value.length;
+    return part.value;
+  }
+  /** Reads what is left of a request that is refused, `max` bytes at most, and keeps nothing of it: gateway-lan passes a body on as it comes
+   * and would answer 502 instead of the refusal if the connection were closed while it still sends. */
+  async discard(max: number): Promise<void> {
+    if (Upload.discarding < MAX_DISCARDING) {
+      Upload.discarding += 1;
+      const end = this.received + max;
+      try { while (this.received < end && await this.next()); } catch { /* the phone has left, or is too slow */ }
+      Upload.discarding -= 1;
+    }
+    this.close();
+  }
+  close(): void {
+    clearInterval(this.timer);
+    if (!this.ended) this.reader!.cancel().catch(() => {});
+    this.ended = true;
+  }
+}
+
 const uuidOf = (bytes: Bytes): string => toHex(bytes).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
 
 // ---------------------------------------------------------------- the service
@@ -254,7 +386,8 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
   const upstream = deps.env('LAN_SIGNER_UPSTREAM');
   if (!restUrl || !serviceKey || !upstream) throw new Error('lan-signer: LAN_SIGNER_REST_URL, SUPABASE_SERVICE_ROLE_KEY and LAN_SIGNER_UPSTREAM are required');
   const sealed = deps.sealed;
-  if (sealed && !UUID.test(sealed.instanceId.toLowerCase())) throw new Error('lan-signer: the instance id for the sealed messages is not a UUID');
+  // The proof covers the id as text, so only the form that setup writes and get-public-config gives (lower case) is taken.
+  if (sealed && !UUID.test(sealed.instanceId)) throw new Error('lan-signer: the instance id for the sealed messages is not a UUID');
   // The replay mark (WH-700, spec step 2c): the latest request time this service, or an earlier run of it, accepted, kept in the store.
   // A request is accepted only once its time is in the store, so after a restart, whatever the wall clock says then, every request
   // accepted before it is refused (its time is at most the mark, below the start). The mark only grows. A stored mark that cannot be
@@ -291,47 +424,53 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
   // The sessions whose sealed message this service accepted (one short text each). It holds from the moment of the first one: a lookup that
   // was on its way then still says "not sealed", and the mark in the database may not be writable.
   const sealedHere = new Set<string>();
-  let held = 0;
+  const arrivingRoom = new Room(ARRIVING_BYTES);
+  const passingRoom = new Room(PASSING_BYTES);
 
-  const reserve = (hold: Hold, bytes: number): boolean => {
-    if (held + bytes > MAX_HELD_BYTES) return false;
-    held += bytes;
-    hold.bytes += bytes;
-    return true;
-  };
-  const release = (hold: Hold, bytes = hold.bytes) => {
-    held -= bytes;
-    hold.bytes -= bytes;
-  };
-
-  async function readPieces(stream: ReadableStream<Uint8Array> | null, declared: string | null, max: number, hold: Hold): Promise<Pieces> {
-    if (declared !== null && /^[0-9]+$/.test(declared) && Number(declared) > max) {
-      await stream?.cancel().catch(() => {});
-      throw new BodyLimit('too_large');
+  /** A request body in one buffer, and its hash. The room for the whole of it is reserved first: uploads that took it as they come would
+   * all stop halfway once it is full. `session`: the live key id, whose request may wait for room. */
+  async function readBody(upload: Upload, max: number, hold: Hold, session: string | null): Promise<{ body: Bytes; hash: string }> {
+    if ((upload.declared ?? 0) > max) throw new BodyLimit('too_large');
+    // The first piece says whether there is a body at all; one of no given length may become as large as allowed.
+    let piece = await upload.next();
+    const length = piece ? upload.declared ?? max : 0;
+    if (!(await hold.room.wait(hold, length, session, UPLOAD_WAIT_MS))) {
+      piece = null;
+      await upload.discard(max);
+      throw new BodyLimit('busy');
     }
-    const pieces = new Pieces();
-    if (!stream) return pieces;
-    const reader = stream.getReader();
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (pieces.length + value.byteLength > max) throw new BodyLimit('too_large');
-        if (!reserve(hold, value.byteLength)) throw new BodyLimit('busy');
-        pieces.push(value);
-      }
-    } catch (error) {
-      await reader.cancel().catch(() => {});
-      throw error;
-    } finally {
-      reader.releaseLock();
+    const hash = createHash('sha256');
+    const buffer = hold.buffer = new Uint8Array(length);
+    for (; piece; piece = await upload.next()) {
+      if (upload.received > length) throw new BodyLimit('too_large');
+      buffer.set(piece, upload.received - piece.length);
+      hash.update(piece);
     }
-    return pieces;
+    const body = buffer.subarray(0, upload.received);
+    release(hold, length - upload.received);
+    return { body, hash: hash.digest('hex') };
   }
 
-  async function readBody(stream: ReadableStream<Uint8Array> | null, declared: string | null, max: number, hold: Hold): Promise<Bytes> {
-    const pieces = await readPieces(stream, declared, max, hold);
-    return pieces.take(pieces.length);
+  /** An answer of the inner server, in pieces. A request that got this far has run there, whatever comes of its answer. */
+  async function readAnswer(response: Response, hold: Hold, session: string | null): Promise<Pieces> {
+    const pieces = new Pieces();
+    const reader = response.body?.getReader();
+    const reserve = async (length: number) => {
+      if (length > MAX_ANSWER_BYTES) throw new BodyLimit('too_large');
+      if (reader && length > hold.bytes && !(await hold.room.wait(hold, length - hold.bytes, session, ANSWER_WAIT_MS))) throw new BodyLimit('busy');
+    };
+    try {
+      await reserve(declaredLength(response.headers) ?? 0);
+      for (let part = await reader?.read(); part && !part.done; part = await reader!.read()) {
+        await reserve(pieces.length + part.value.length);
+        pieces.push(part.value);
+      }
+    } catch (error) {
+      await reader?.cancel().catch(() => {});
+      throw error;
+    }
+    release(hold, hold.bytes - pieces.length);
+    return pieces;
   }
 
   async function askDatabase(name: string, keyId: string): Promise<unknown> {
@@ -442,14 +581,58 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
 
   const emptyBodyStatus = (status: number) => status === 204 || status === 205 || status === 304;
 
-  async function signedAnswer(key: CryptoKey, keyId: string, requestId: string, status: number, headers: Headers, body: Bytes): Promise<Response> {
-    const bytes = emptyBodyStatus(status) ? new Uint8Array(0) : body;
+  /** The body of an answer that is sent as the phone takes it: what was sent is let go of, and the rest when the phone has left or takes too
+   * long. `part` takes the next part out of `body`. */
+  function inParts(body: Pieces, hold: Hold, first: Bytes | null, part: () => Uint8Array | Promise<Uint8Array>): ReadableStream<Uint8Array> {
+    const limit = AbortSignal.timeout(STREAM_TIMEOUT_MS);
+    let expire = () => {};
+    let open = true;
+    const finish = () => {
+      open = false;
+      limit.removeEventListener('abort', expire);
+      body.clear();
+      release(hold);
+    };
+    return new ReadableStream<Uint8Array>({
+      start(controller) {
+        expire = () => { finish(); controller.error(new Error('the answer was not taken in time')); };
+        limit.addEventListener('abort', expire);
+        if (first) controller.enqueue(first);
+      },
+      async pull(controller) {
+        try {
+          const before = body.length;
+          const bytes = await part();
+          if (!open) return;
+          release(hold, Math.min(hold.bytes, before - body.length));
+          controller.enqueue(bytes);
+          if (body.length === 0) { finish(); controller.close(); }
+        } catch (error) {
+          finish();
+          throw error;
+        }
+      },
+      cancel: finish,
+    }, { highWaterMark: 0 });
+  }
+
+  // From here `body` and `hold` belong to the answer.
+  async function signedAnswer(key: CryptoKey, keyId: string, requestId: string, status: number, headers: Headers, body: Pieces, hold: Hold): Promise<Response> {
+    if (emptyBodyStatus(status)) body.clear();
+    const hash = createHash('sha256');
+    for (const piece of body.list) hash.update(piece);
     const serverTime = String(Math.floor(clock() / 1000));
-    const text = canonicalAnswer({ keyId, requestId, serverTime, status, bodyHash: await sha256Hex(bytes), header: name => headers.get(name) });
+    const text = canonicalAnswer({ keyId, requestId, serverTime, status, bodyHash: hash.digest('hex'), header: name => headers.get(name) });
     const signature = toHex(await crypto.subtle.sign('HMAC', key, encoder.encode(text)));
     headers.set('x-lan-request-id', requestId);
     headers.set('x-lan-server-time', serverTime);
     headers.set('x-lan-signature', signature);
+    if (body.length > AT_ONCE_BYTES) {
+      headers.set('content-length', String(body.length));
+      return new Response(inParts(body, hold, null, () => body.next()), { status, headers });
+    }
+    const bytes = body.take(body.length);
+    release(hold);
     return new Response(emptyBodyStatus(status) ? null : bytes, { status, headers });
   }
 
@@ -458,7 +641,9 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
     deps.log(`lan-signer: refused ${status} ${code} (${method} from ${client}, signed)`);
     const answer = json(status, code, message);
     const headers = new Headers({ 'content-type': answer.contentType });
-    return signedAnswer(key, keyId, requestId, status, headers, answer.body);
+    const body = new Pieces();
+    body.push(answer.body);
+    return signedAnswer(key, keyId, requestId, status, headers, body, passingRoom.hold());
   }
 
   /** The headers the inner server gets: the phone's address and the ten of the contract that were sent. */
@@ -471,16 +656,21 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
     return headers;
   }
 
-  async function forward(method: string, target: string, headers: Headers, body: Bytes | null, hold: Hold) {
-    const sending = deps.fetch(`${upstream}${target}`, {
-      method, headers, body: body && body.byteLength ? body : (method === 'GET' || method === 'HEAD' ? undefined : new Uint8Array(0)),
+  /** Passes a request on. fetch copies the body when it is called, so from then on `arriving`, the body with it, is let go of; `sending`,
+   * the room of the two copies, goes over to the answer when that comes. */
+  async function forward(method: string, target: string, headers: Headers, body: Bytes, arriving: Hold, sending: Hold, answer: Hold, session: string | null) {
+    const sent = deps.fetch(`${upstream}${target}`, {
+      method, headers, body: body.byteLength ? body : (method === 'GET' || method === 'HEAD' ? undefined : new Uint8Array(0)),
       redirect: 'manual', signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
-    body = null; // fetch has made its own copy; a caller that lets go of the body as well keeps no second one until the answer is here
-    const response = await sending;
-    const pieces = await readPieces(response.body, response.headers.get('content-length'), MAX_ANSWER_BYTES, hold);
-    return { status: response.status, headers: response.headers, pieces };
+    release(arriving);
+    const response = await sent;
+    [answer.bytes, sending.bytes] = [sending.bytes, 0];
+    return { status: response.status, headers: response.headers, pieces: await readAnswer(response, answer, session) };
   }
+
+  const busy: Refusal = [503, 'lan_busy', 'The warehouse network listener is busy'];
+  const tooLarge: Refusal = [413, 'lan_body_too_large', 'Request size limit exceeded'];
 
   // ------------------------------------------------------------ exempt requests
   async function exempt(req: Request, target: string, client: string, rule: Exempt): Promise<Response> {
@@ -499,12 +689,13 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
       if (refusal) return plain(...refusal, req.method, client);
       key = await importKey(live.hex, 'sign');
     }
-    const hold: Hold = { bytes: 0 };
+    // Nobody is known here, so nothing waits for room.
+    const upload = new Upload(req);
+    const arriving = arrivingRoom.hold(), sending = passingRoom.hold(), held = passingRoom.hold();
     try {
       let body: Bytes;
-      try { body = await readBody(req.body, req.headers.get('content-length'), rule.body, hold); } catch (error) {
-        if (error instanceof BodyLimit && error.reason === 'busy') return plain(503, 'lan_busy', 'The warehouse network listener is busy', req.method, client);
-        return plain(413, 'lan_body_too_large', 'Request size limit exceeded', req.method, client);
+      try { ({ body } = await readBody(upload, rule.body, arriving, null)); } catch (error) {
+        return plain(...(error instanceof BodyLimit && error.reason === 'busy' ? busy : tooLarge), req.method, client);
       }
       const headers = new Headers({ 'x-lan-client-addr': client, 'accept-encoding': 'identity' });
       for (const name of rule.forward) {
@@ -526,7 +717,10 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
         return new Response(emptyBodyStatus(response.status) ? null : response.body, { status: response.status, headers: out });
       }
       let answer;
-      try { answer = await forward(req.method, target, headers, rule.body ? body : null, hold); } catch (error) {
+      try {
+        if (!passingRoom.take(sending, 2 * body.length)) return plain(...busy, req.method, client);
+        answer = await forward(req.method, target, headers, body, arriving, sending, held, null);
+      } catch (error) {
         return upstreamFailure(error, req.method, client, null);
       }
       const out = passedHeaders(answer.headers);
@@ -543,16 +737,16 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
       }
       return new Response(emptyBodyStatus(answer.status) ? null : bytes, { status: answer.status, headers: out });
     } finally {
-      release(hold);
+      upload.close();
+      for (const hold of [arriving, sending, held]) release(hold);
     }
   }
 
   function upstreamRefusal(error: unknown): Refusal {
     const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
-    const tooLarge = error instanceof BodyLimit && error.reason === 'too_large';
-    const busy = error instanceof BodyLimit && error.reason === 'busy';
-    return busy ? [503, 'lan_busy', 'The warehouse network listener is busy']
-      : tooLarge ? [502, 'lan_answer_too_large', 'The answer is too large for the warehouse network']
+    const over = error instanceof BodyLimit && error.reason === 'too_large';
+    return error instanceof BodyLimit && error.reason === 'busy' ? busy
+      : over ? [502, 'lan_answer_too_large', 'The answer is too large for the warehouse network']
         : timedOut ? [504, 'lan_timeout', 'The upstream server is timing out']
           : [502, 'lan_upstream', 'An invalid response was received from the upstream server'];
   }
@@ -575,45 +769,56 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
       || SIGNED_REQUEST_HEADERS.some(name => !VISIBLE.test(req.headers.get(name) ?? ''))) {
       return plain(403, 'lan_malformed', 'The request signature headers are malformed', method, client);
     }
-    const hold: Hold = { bytes: 0 };
+    const upload = new Upload(req);
+    const arriving = arrivingRoom.hold(), sending = passingRoom.hold(), held = passingRoom.hold();
     try {
-      let body: Bytes;
-      try { body = await readBody(req.body, req.headers.get('content-length'), MAX_REQUEST_BYTES, hold); } catch (error) {
-        if (error instanceof BodyLimit && error.reason === 'busy') return plain(503, 'lan_busy', 'The warehouse network listener is busy', method, client);
-        return plain(413, 'lan_body_too_large', 'Request size limit exceeded', method, client);
-      }
+      if ((upload.declared ?? 0) > MAX_REQUEST_BYTES) return plain(...tooLarge, method, client);
+      // The key is looked up before the body is read, so a stranger's body is never kept.
       const live = await liveKey(keyId);
-      if (Array.isArray(live)) return plain(...live, method, client);
-      const text = canonicalRequest({ method, target, keyId, time, requestId, bodyHash: await sha256Hex(body), header: name => req.headers.get(name) });
+      const unknown = Array.isArray(live) ? live : sealedOnly(keyId, live);
+      if (Array.isArray(live) || unknown) {
+        await upload.discard(MAX_REQUEST_BYTES);
+        return plain(...unknown!, method, client);
+      }
+      let read;
+      try { read = await readBody(upload, MAX_REQUEST_BYTES, arriving, keyId); } catch (error) {
+        return plain(...(error instanceof BodyLimit && error.reason === 'busy' ? busy : tooLarge), method, client);
+      }
+      const text = canonicalRequest({ method, target, keyId, time, requestId, bodyHash: read.hash, header: name => req.headers.get(name) });
       // WebCrypto's verify compares in constant time.
       const valid = await crypto.subtle.verify('HMAC', await importKey(live.hex, 'verify'), fromHex(signature), encoder.encode(text));
       if (!valid) return plain(403, 'lan_signature', 'The request signature is not valid', method, client);
-
       const key = await importKey(live.hex, 'sign');
-      // Asked here because nothing is awaited from here until the request is passed on: a sealed message accepted before that counts.
+      const refuse = (status: number, code: string, message: string) => signedRefusal(key, keyId, requestId, status, code, message, method, client);
+      const room = await passingRoom.wait(sending, 2 * read.body.length, keyId, UPLOAD_WAIT_MS);
+      // Asked again because nothing is awaited from here until the request is passed on: a sealed message accepted before that counts.
       const readable = sealedOnly(keyId, live);
       if (readable) return plain(...readable, method, client);
 
       // From here the request is the key holder's own: every answer, a refusal included, is signed.
-      const refuse = (status: number, code: string, message: string) => signedRefusal(key, keyId, requestId, status, code, message, method, client);
       const now = clock();
       const seconds = Number(time);
       const late = timeRefusal(seconds, now);
       if (late) return refuse(...late);
       // The inner server must get exactly the target that was signed.
       if (!isCanonicalTarget(target)) return refuse(403, 'lan_request_target', 'The request target is not in canonical form');
+      if (!room) return refuse(...busy);
       const refusal = remember(keyId, requestId, seconds, now);
       if (refusal) return refuse(...refusal);
       if (isForeignToken(req.headers.get('authorization'), keyId)) return refuse(403, 'lan_session_mismatch', 'The token belongs to another session');
 
       const headers = innerHeaders(client, name => req.headers.get(name));
-      let answer;
-      try { answer = await forward(method, target, headers, body, hold); } catch (error) {
+      try {
+        const answer = await forward(method, target, headers, read.body, arriving, sending, held, keyId);
+        return await signedAnswer(key, keyId, requestId, answer.status, passedHeaders(answer.headers), answer.pieces, held);
+      } catch (error) {
+        release(held);
         return upstreamFailure(error, method, client, { key, keyId, requestId });
       }
-      return signedAnswer(key, keyId, requestId, answer.status, passedHeaders(answer.headers), answer.pieces.take(answer.pieces.length));
     } finally {
-      release(hold);
+      upload.close();
+      release(arriving);
+      release(sending);
     }
   }
 
@@ -622,8 +827,7 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
   type Recipient = { key: Bytes; keyId: Bytes; rid: Bytes };
 
   // The answer is all here before its first byte is sent, so an inner server that breaks off is a sealed refusal and never half an answer.
-  // From here `body` and `hold` belong to the answer: what was sealed is let go of, and the rest goes when the phone has left or takes
-  // too long.
+  // From here `body` and `hold` belong to the answer.
   async function sealedAnswer(to: Recipient, status: number, headers: Headers, body: Pieces, hold: Hold): Promise<Response> {
     const meta = writeAnswerMeta(status, SIGNED_ANSWER_HEADERS, name => headers.get(name) ?? '');
     if (!meta) throw new BodyLimit('too_large');
@@ -633,54 +837,22 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
     const sid = crypto.getRandomValues(new Uint8Array(16));
     const header = writeAnswerHeader(to.keyId, Math.floor(clock() / 1000), to.rid, sid);
     const key = await answerKey(to.key, to.rid, sid);
-    const seal = async (index: number): Promise<Bytes> => {
+    let index = 0;
+    const seal = async () => {
       const plain = body.take(Math.min(CHUNK_BYTES, body.length));
-      const chunk = await sealChunk(key, header, index, body.length === 0, plain);
-      release(hold, Math.min(hold.bytes, plain.length));
+      const chunk = await sealChunk(key, header, index++, body.length === 0, plain);
+      free(plain);
       return chunk;
     };
     const out = { 'content-type': 'application/octet-stream', 'cache-control': 'no-store',
       'content-length': String(envelopeBytes(ANSWER_HEADER_BYTES, body.length)) };
-
-    if (body.length <= CHUNK_BYTES) {
-      const chunk = await seal(0);
-      release(hold);
-      const bytes = new Uint8Array(header.length + chunk.length);
-      bytes.set(header);
-      bytes.set(chunk, header.length);
-      return new Response(bytes, { headers: out });
-    }
-    const limit = AbortSignal.timeout(STREAM_TIMEOUT_MS);
-    let expire = () => {};
-    let open = true;
-    const finish = () => {
-      open = false;
-      limit.removeEventListener('abort', expire);
-      body.clear();
-      release(hold);
-    };
-    let index = 0;
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        expire = () => { finish(); controller.error(new Error('the sealed answer was not taken in time')); };
-        limit.addEventListener('abort', expire);
-        controller.enqueue(header);
-      },
-      async pull(controller) {
-        try {
-          const chunk = await seal(index);
-          if (!open) return;
-          index += 1;
-          controller.enqueue(chunk);
-          if (body.length === 0) { finish(); controller.close(); }
-        } catch (error) {
-          finish();
-          throw error;
-        }
-      },
-      cancel: finish,
-    }, { highWaterMark: 0 });
-    return new Response(stream, { headers: out });
+    if (body.length > AT_ONCE_BYTES) return new Response(inParts(body, hold, header, seal), { headers: out });
+    const chunk = await seal();
+    release(hold);
+    const bytes = new Uint8Array(header.length + chunk.length);
+    bytes.set(header);
+    bytes.set(chunk, header.length);
+    return new Response(bytes, { headers: out });
   }
 
   // The log line names the address of the request (always POST), never the method inside.
@@ -689,46 +861,36 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
     const answer = json(status, code, message);
     const body = new Pieces();
     body.push(answer.body);
-    return sealedAnswer(to, status, new Headers({ 'content-type': answer.contentType }), body, { bytes: 0 });
+    return sealedAnswer(to, status, new Headers({ 'content-type': answer.contentType }), body, passingRoom.hold());
   }
 
   // The order of the checks is the contract's: form, key, chunk 0 (which proves the sender), time and replay, the other chunks, what is
   // inside. Nothing reaches the inner server before the last tag was good.
   async function sealedRequest(req: Request, client: string): Promise<Response> {
-    const hold: Hold = { bytes: 0 };
-    const reader = req.body?.getReader();
-    const input = new Pieces();
-    let received = 0;
-    let ended = !reader;
+    const upload = new Upload(req);
+    const arriving = arrivingRoom.hold(), sending = passingRoom.hold(), held = passingRoom.hold();
+    const input = new Pieces(); // the envelope as it arrives, a chunk or so at a time
     let body: Bytes = new Uint8Array(0);
     let to: Recipient | null = null;
+    let proved = false;
 
-    // Reads on until `count` bytes wait or the request ends.
+    // Reads on until `count` bytes are here or the request ends.
     const fill = async (count: number) => {
-      while (!ended && input.length < count) {
-        let part;
-        try { part = await reader!.read(); } catch { ended = true; throw new BodyLimit('broken'); }
-        if (part.done) { ended = true; return; }
-        received += part.value.length;
-        if (received > MAX_SEALED_REQUEST_BYTES) throw new BodyLimit('too_large');
-        if (!reserve(hold, part.value.length)) throw new BodyLimit('busy');
-        input.push(part.value);
+      while (input.length < count) {
+        const piece = await upload.next();
+        if (!piece) return;
+        if (upload.received > MAX_SEALED_REQUEST_BYTES) throw new BodyLimit('too_large');
+        input.push(piece);
       }
     };
-    // Before a refusal: lets go of everything, then reads the rest of the request without keeping it. gateway-lan passes a body on as it
-    // comes and would answer 502 instead of the refusal if the connection were closed while it still sends.
-    const refuse = async (refusal: Refusal): Promise<Response> => {
+    const letGo = () => {
       input.clear();
-      body = new Uint8Array(0);
-      release(hold);
-      try {
-        while (!ended && received <= MAX_SEALED_REQUEST_BYTES) {
-          const part = await reader!.read();
-          ended = part.done;
-          received += part.value?.length ?? 0;
-        }
-        if (!ended) await reader!.cancel();
-      } catch { /* the phone has left */ }
+      release(arriving);
+      release(sending);
+    };
+    const refuse = async (refusal: Refusal): Promise<Response> => {
+      letGo();
+      await upload.discard(proved ? MAX_SEALED_REQUEST_BYTES : DISCARD_UNKNOWN_BYTES);
       return to ? sealedRefusal(to, refusal, client) : plain(...refusal, 'POST', client);
     };
     const malformed = () => {
@@ -741,45 +903,41 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
     };
 
     try {
-      const length = req.headers.get('content-length');
-      const declared = length !== null && /^[0-9]+$/.test(length) ? Number(length) : null;
+      // Only a claim: a request that turns out longer or shorter is malformed.
+      const declared = upload.declared;
       if (declared !== null && declared > MAX_SEALED_REQUEST_BYTES) throw new BodyLimit('too_large');
       await fill(REQUEST_HEADER_BYTES);
       if (input.length < REQUEST_HEADER_BYTES) return await malformed();
       const header = readRequestHeader(input.take(REQUEST_HEADER_BYTES));
-      release(hold, REQUEST_HEADER_BYTES);
       if (!header || (declared !== null && !isChunkedLength(declared - REQUEST_HEADER_BYTES))) return await malformed();
 
       const keyId = uuidOf(header.keyId);
       const live = await liveKey(keyId);
       if (Array.isArray(live)) return await refuse(live);
+      const room = async (hold: Hold, bytes: number) => {
+        if (!(await hold.room.wait(hold, bytes, keyId, UPLOAD_WAIT_MS))) throw new BodyLimit('busy');
+      };
       const sessionKey = fromHex(live.hex);
       const key = await requestKey(sessionKey, header.rid);
 
-      // The body goes into one buffer, made once when the request says how long it is (it always does behind gateway-lan when the phone
-      // did); otherwise the buffer doubles.
+      // Room for one chunk until chunk 0 has proved the sender, and then for the body, which goes into one buffer.
+      await room(arriving, Math.min(declared ?? SEALED_CHUNK_BYTES, SEALED_CHUNK_BYTES));
       let size = 0;
-      const makeRoom = (bytes: number) => {
-        if (bytes > MAX_REQUEST_BYTES) throw new BodyLimit('too_large');
-        if (!reserve(hold, bytes - body.length)) throw new BodyLimit('busy');
-        const wider = new Uint8Array(bytes);
-        wider.set(body.subarray(0, size));
-        body = wider;
-      };
       let meta: Bytes | null = null;
       for (let index = 0, last = false; !last; index += 1) {
         // One chunk, and as much of the next as shows that there is one.
         await fill(SEALED_CHUNK_BYTES + TAG_BYTES + 1);
-        if (ended && !isChunkedLength(input.length)) return await malformed();
+        if (upload.ended && !isChunkedLength(input.length)) return await malformed();
         last = input.length <= SEALED_CHUNK_BYTES;
         const chunk = input.take(Math.min(SEALED_CHUNK_BYTES, input.length));
         let part = await openChunk(key, header.bytes, index, last, chunk);
-        release(hold, chunk.length);
+        free(chunk);
         if (!part) return await wrongSeal();
         if (index === 0) {
           // The sender holds the key and the header is its own: from here a refusal is sealed. Time and replay come before anything else is
           // opened, and the id stays remembered whatever happens next.
           to = { key: sessionKey, keyId: header.keyId, rid: header.rid };
+          proved = true;
           const now = clock();
           const refusal = timeRefusal(header.time, now) ?? remember(keyId, toHex(header.rid), header.time, now);
           if (refusal) return await refuse(refusal);
@@ -787,21 +945,33 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
           if (!start) return await malformed();
           meta = start.meta;
           part = start.body;
-          makeRoom(declared === null ? part.length : bodyBytesIn(declared - REQUEST_HEADER_BYTES, meta.length));
+          const length = last ? part.length : declared === null ? MAX_REQUEST_BYTES : bodyBytesIn(declared - REQUEST_HEADER_BYTES, meta.length);
+          if (length < part.length) return await malformed();
+          if (length > MAX_REQUEST_BYTES) throw new BodyLimit('too_large');
+          await room(arriving, length);
+          body = arriving.buffer = new Uint8Array(length);
         }
-        const needed = size + part.length;
-        if (needed > body.length) makeRoom(Math.max(needed, Math.min(MAX_REQUEST_BYTES, 2 * body.length)));
+        if (size + part.length > body.length) {
+          if (declared === null) throw new BodyLimit('too_large');
+          return await malformed();
+        }
         body.set(part, size);
-        size = needed;
+        size += part.length;
+        free(part);
       }
+      if (declared !== null && upload.received !== declared) return await malformed();
+      body = body.subarray(0, size);
+      release(arriving, arriving.bytes - size);
 
       const request = readRequestMeta(meta!, SIGNED_REQUEST_HEADERS);
       if (!request || !METHOD.test(request.method) || request.target.length > MAX_TARGET_LENGTH || !TARGET.test(request.target)
-        || Object.values(request.headers).some(value => !VISIBLE.test(value))) return await malformed();
+        || Object.values(request.headers).some(value => !VISIBLE.test(value))
+        || (size > 0 && (request.method === 'GET' || request.method === 'HEAD'))) return await malformed();
       if (!URL.canParse(request.target, 'http://lan.invalid') || !isCanonicalTarget(request.target)) {
         return await refuse([403, 'lan_request_target', 'The request target is not in canonical form']);
       }
       if (isForeignToken(request.headers.authorization, keyId)) return await refuse([403, 'lan_session_mismatch', 'The token belongs to another session']);
+      await room(sending, 2 * size);
       if (!live.sealed) {
         const refusal = await markSealed(keyId);
         if (refusal?.[1] === 'lan_key_unknown') to = null; // the session ended meanwhile: as if the lookup had said so
@@ -809,25 +979,22 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
       }
 
       const headers = innerHeaders(client, name => request.headers[name]);
-      const answerHold: Hold = { bytes: 0 };
       try {
-        const sending = forward(request.method, request.target, headers, body.subarray(0, size), answerHold);
-        body = new Uint8Array(0); // the copy of fetch is the one that counts from here
-        const answer = await sending;
-        release(hold);
-        return await sealedAnswer(to!, answer.status, passedHeaders(answer.headers), answer.pieces, answerHold);
+        const answer = await forward(request.method, request.target, headers, body, arriving, sending, held, keyId);
+        return await sealedAnswer(to!, answer.status, passedHeaders(answer.headers), answer.pieces, held);
       } catch (error) {
-        release(answerHold);
+        release(held);
         return await refuse(upstreamRefusal(error));
       }
     } catch (error) {
       if (!(error instanceof BodyLimit)) throw error;
       if (error.reason === 'broken') return await malformed();
-      if (error.reason === 'busy') return await refuse([503, 'lan_busy', 'The warehouse network listener is busy']);
+      if (error.reason === 'busy') return await refuse(busy);
       to = null; // 413 is never sealed
-      return await refuse([413, 'lan_body_too_large', 'Request size limit exceeded']);
+      return await refuse(tooLarge);
     } finally {
-      release(hold);
+      upload.close();
+      letGo();
     }
   }
 
@@ -835,6 +1002,7 @@ export function createSigner(deps: SignerDeps): (req: Request) => Promise<Respon
   async function sealedProof(req: Request, client: string, instanceId: string): Promise<Response> {
     const keyId = req.headers.get('x-lan-key-id') ?? '';
     const challenge = req.headers.get('x-lan-challenge') ?? '';
+    await req.body?.cancel().catch(() => {}); // it needs none
     if (!UUID.test(keyId) || !HEX64.test(challenge)) return plain(403, 'lan_malformed', 'The identity check is malformed', req.method, client);
     const live = await liveKey(keyId);
     if (Array.isArray(live)) return plain(...live, req.method, client);

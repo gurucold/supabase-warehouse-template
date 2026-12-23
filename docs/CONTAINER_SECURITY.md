@@ -316,7 +316,14 @@ the LAN path". Three parts:
   request (503 `lan_state`) and fails the health check; a stored mark that cannot be read stops the signer. What is left: a new or
   removed volume, or a restore to another host, starts with no mark, so for the first start only a request captured in the last
   10 minutes before it and stamped after the host's clock at that start could be sent again. To bring the signer back to a host clock
-  that was set far ahead by mistake: `lan.sh off`, `docker volume rm <project>_lan-signer-state`, `lan.sh on auto`. Bodies are held in memory to be hashed (192 MB at most at once, then 503), so the container has 512 MB.
+  that was set far ahead by mistake: `lan.sh off`, `docker volume rm <project>_lan-signer-state`, `lan.sh on auto`. Bodies are
+  held in memory to be hashed, so the container has 512 MB, and at most 280 MB of bodies are held at once (120 MB arriving, 160 MB passed
+  on to the server or back to the phone). A request of a live session waits for room, a body up to 10 seconds and an answer up to 3,
+  before it gets 503 `lan_busy`; a body with an unknown key is not held at all. An upload may take 2 minutes and must keep up with that
+  after the first 20 seconds, and of refused bodies at most 8 are read to the end at once. Two settings of the service in
+  `docker-compose.yml` belong to this: `MALLOC_MMAP_THRESHOLD_`, without which the process keeps memory it has freed, and the `sysctls`,
+  without which the kernel may hold megabytes for every connection. After a change of the runtime's image, check again that the container
+  stays below its limit with several 45 MB bodies at once.
   Its health check (`/__health`, from inside the container only) fails when it cannot read keys, for example with the old service key
   after a rotation; `rotate-keys.sh` and `lan.sh` recreate it with `gateway-lan`. Nothing it logs holds a key, a signature, a token, a
   body or a query string.

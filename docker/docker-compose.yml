@@ -180,7 +180,12 @@ services:
     networks: [default, lan-hop]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    # Request and answer bodies are held in memory while they are hashed and signed (up to 50 MB each; at most 192 MB in all, then 503).
+    # Request and answer bodies are held in memory while they are hashed and signed (up to 50 MB each; at most 280 MB in all, then a short
+    # wait for a phone with a live key, then 503). What the kernel holds for a connection counts for the container too, and a host may allow
+    # 32 MB for each, so it is limited here, for this container alone; every peer is on the same host (WH-701).
+    sysctls:
+      net.ipv4.tcp_rmem: "4096 131072 262144"
+      net.ipv4.tcp_wmem: "4096 16384 262144"
     deploy:
       resources:
         limits:
@@ -215,6 +220,9 @@ services:
       LAN_SIGNER_UPSTREAM: http://gateway-lan-back:8081
       LAN_SIGNER_STATE_DIR: /var/lib/lan-signer
       SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY:?Set the service-role key}
+      # glibc: a piece of 64 KB or more is given back to the system when it is freed. Without it, what large bodies leave behind stays with
+      # the process, and many of them at once can take it over the 512 MB (WH-701).
+      MALLOC_MMAP_THRESHOLD_: "65536"
     command:
       [
         "start",

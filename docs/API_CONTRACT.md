@@ -642,12 +642,12 @@ unchanged. It replaces rule 2 of the hand-off below (the `instanceId` probe) wit
    | 403 | `lan_key_unknown` | no | the key id is not a live session's |
    | 403 | `lan_signature` | no | the signature does not match |
    | 413 | `lan_body_too_large` | no | body over 50 MB (or over the limit of an unsigned request) |
-   | 503 | `lan_key_lookup`, `lan_busy` | no | the key could not be read; too much in memory |
+   | 503 | `lan_key_lookup`, `lan_busy` | no | the key could not be read; no room in memory for the body (after up to 10 s of waiting), or the upload was too slow (over 2 minutes in all) |
    | 403 | `lan_time` | yes | `X-Lan-Time` more than 300 s from the server's clock, or before the signer started (never after the latest time it accepted before a restart) |
    | 403 | `lan_request_target` | yes | the target is not in canonical form |
    | 403 | `lan_replayed` | yes | the key id and request id were used in the last 10 minutes |
    | 403 | `lan_session_mismatch` | yes | the bearer token is another session's |
-   | 503 | `lan_busy` | yes | too many request ids remembered |
+   | 503 | `lan_busy` | yes | too many request ids remembered, or no room in memory to pass the request on or for its answer. In the last case the request has run: `lan_busy` never says that nothing was done |
    | 503 | `lan_state` | yes | the signer could not record the request's time (its replay mark); nothing was passed on |
    | 502, 504 | `lan_upstream`, `lan_answer_too_large`, `lan_timeout` | yes | the inner server failed |
 
@@ -684,12 +684,14 @@ does then (`docker/lan-signer/envelope.ts`, `docker/lan-signer/signer.ts`):
    last chunk or 0; the additional data of every chunk is the header.
 3. **Key proof.** `GET <lan>/lan/2/proof` with `X-Lan-Key-Id` and `X-Lan-Challenge` as in item 3 above; the answer is 200 with no body,
    `X-Lan-Server-Time` and `X-Lan-Proof` =
-   `HMAC(K, "WH-LAN-PROOF-2\n<key id>\n<challenge>\n<X-Lan-Server-Time>\n<instance id>")`.
+   `HMAC(K, "WH-LAN-PROOF-2\n<key id>\n<challenge>\n<X-Lan-Server-Time>\n<instance id>")`, the instance id exactly as
+   `get-public-config` gives it (a UUID in lower case).
 4. **Checks and refusals.** The time window, the memory of request ids, the replay mark and the rules for the target and the token are
    those of the signed requests, with one memory for both. Time and replay are checked once chunk 0 has opened, before the other
    chunks, and nothing is passed on before the last chunk has opened. The limits (50 MB, 52 MB) count the HTTP body, not the envelope.
    The codes are those of item 6 above, sealed where item 6 says signed, plus an unsealed 403 `lan_seal` (a chunk does not open).
-   `lan_malformed`, `lan_key_unknown`, `lan_key_lookup` and 413 are never sealed; `lan_busy` is sealed once chunk 0 has opened.
+   `lan_malformed`, `lan_key_unknown`, `lan_key_lookup` and 413 are never sealed; `lan_busy` is sealed once chunk 0 has opened. A
+   `Content-Length` that is not the real length, and a GET or HEAD with a body, are `lan_malformed`.
 5. **No way back to the readable format.** The session is marked in the database (migration 323) when its first sealed request is
    accepted, before that request is passed on. From then on a signed request of that session, and the proof of item 3 above for its key,
    get an unsigned 403 `lan_sealed_only`; nothing clears the mark while the session lives. A signed request that was passed on before
