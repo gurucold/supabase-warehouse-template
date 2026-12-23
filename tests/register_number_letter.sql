@@ -51,7 +51,9 @@ CREATE FUNCTION pg_temp.nl_check(p_read text) RETURNS jsonb LANGUAGE sql AS $$
 CREATE FUNCTION pg_temp.nl_case(p_read text, p_number text, p_mark boolean) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE d jsonb := pg_temp.nl_check(p_read);
 BEGIN
-  PERFORM pg_temp.nl_assert(d->'fill' = jsonb_build_object('number', p_number, 'mark', p_mark, 'number_used', false),
+  -- number_used is about the number filled in (spec 5): true exactly when a GRN with that number exists.
+  PERFORM pg_temp.nl_assert(d->'fill' = jsonb_build_object('number', p_number, 'mark', p_mark,
+      'number_used', EXISTS (SELECT 1 FROM public.goodsreceived g WHERE g.gr_no = p_number)),
     format('%s gives %s%s: %s', p_read, p_number, CASE WHEN p_mark THEN ' with a mark' ELSE ' without a mark' END, COALESCE(d::text, 'NULL')));
 END $$;
 CREATE FUNCTION pg_temp.nl_grn(no text, deleted boolean DEFAULT false) RETURNS void LANGUAGE sql AS $$

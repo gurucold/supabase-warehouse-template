@@ -46,7 +46,7 @@ FROM pg_proc p
 WHERE p.pronamespace = 'public'::regnamespace
   AND ((p.proname = 'lan_session_key' AND p.prorettype = 'jsonb'::regtype AND p.provolatile = 's')
     OR (p.proname = 'lan_mark_sealed' AND p.prorettype = 'boolean'::regtype AND p.provolatile = 'v'))
-  AND p.proargtypes::oid[] = ARRAY['uuid'::regtype::oid] AND p.prosecdef
+  AND p.pronargs = 1 AND p.proargtypes[0] = 'uuid'::regtype AND p.prosecdef
   AND pg_get_userbyid(p.proowner) = 'supabase_admin'
   AND p.proconfig @> ARRAY['search_path=pg_catalog, public'];
 SELECT pg_temp.ls_assert((SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ('lan_session_key', 'lan_mark_sealed')) = 2,
@@ -93,8 +93,9 @@ UPDATE warehouse_security.refresh_sessions SET lan_sealed_at = '2026-01-02 03:04
 SELECT pg_temp.ls_assert(public.lan_mark_sealed(:'k1'::uuid) IS TRUE
     AND (SELECT lan_sealed_at FROM warehouse_security.refresh_sessions WHERE id = :'k1'::uuid) = '2026-01-02 03:04:05+00',
   'a second call answers true and keeps the first time');
-SELECT pg_temp.ls_assert(pg_temp.ls_as('service_role', format('SELECT public.lan_mark_sealed(%L::uuid)', :'k1b')) = 'ok'
-    AND public.lan_session_key(:'k1b'::uuid) ->> 'sealed' = 'true', 'service_role marks a session');
+SELECT pg_temp.ls_assert(pg_temp.ls_as('service_role', format('SELECT public.lan_mark_sealed(%L::uuid)', :'k1b')) = 'ok', 'service_role may call lan_mark_sealed');
+-- A separate statement: a STABLE function in the same statement would not see the mark just written.
+SELECT pg_temp.ls_assert(public.lan_session_key(:'k1b'::uuid) ->> 'sealed' = 'true', 'service_role marks a session');
 
 -- Ended sessions: expired, past a hard end, unknown.
 UPDATE warehouse_security.refresh_sessions SET expires_at = now() - interval '1 second' WHERE id = :'k2'::uuid;
