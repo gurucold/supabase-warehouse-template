@@ -395,6 +395,15 @@ case "$1" in
       # WH-701: whether the database has migration 323 (t, f, or nothing: the database did not answer), and the signer's own health answer.
       *' exec -T db psql '*lan_mark_sealed*) if [ -n "\${FAKE_MIGRATED:-}" ]; then printf '%s\\n' "$FAKE_MIGRATED"; fi; exit 0 ;;
       *' exec -T lan-signer '*) printf '%b' "\${FAKE_SIGNER_HEALTH:-}"; exit 0 ;;
+      # WH-819: the signer made anew. What is in the state at that moment is kept when a test asks for it (FAKE_AT_NEW_SIGNER, a path prefix).
+      *' up -d --force-recreate --no-deps lan-signer')
+        if [ -n "\${FAKE_AT_NEW_SIGNER:-}" ]; then
+          for file in public/network-encryption.json config/lan-encryption/settings.json; do
+            if [ -e "$WAREHOUSE_STATE_DIR/$file" ]; then cat "$WAREHOUSE_STATE_DIR/$file" > "$FAKE_AT_NEW_SIGNER.\${file##*/}"; fi
+          done
+        fi
+        if [ "\${FAKE_FAIL_NEW_SIGNER:-}" = yes ]; then echo 'fake: lan-signer was not recreated' >&2; exit 1; fi
+        exit 0 ;;
       *' up -d --no-deps --wait'*gateway-lan*)
         if [ "\${FAKE_FAIL_UP:-}" = yes ]; then echo 'fake: gateway-lan unhealthy' >&2; exit 1; fi
         if [ "\${FAKE_FAIL_UP_ONCE:-}" = yes ] && [ ! -e "$FAKE_DOCKER_LOG.once" ]; then : > "$FAKE_DOCKER_LOG.once"; echo 'fake: gateway-lan unhealthy (once)' >&2; exit 1; fi
@@ -439,13 +448,14 @@ function fixture({ env } = {}) {
     FAKE_PORTS: '127.0.0.1:18000->8000/tcp', FAKE_LAN_PORTS: '192.168.77.5:8080->8080/tcp', NODE_OPTIONS: `--import=${join(scratch, 'fetch-stub.mjs')}`,
   };
   delete base.COMPOSE_PROFILES;
+  delete base.WAREHOUSE_LAN_NEW_SIGNER;
   // The machine under test is a plain Linux server on the premises, whatever this host is (a CI runner is a cloud VM).
   writeFileSync(join(scratch, 'osrelease-plain'), '6.8.0-40-generic\n');
   base.WAREHOUSE_OSRELEASE_FILE = join(scratch, 'osrelease-plain');
   base.WAREHOUSE_SYS_DIR = join(scratch, 'sys');
   const lan =(args, extra = {}) => spawnSync('bash', [join(root, 'scripts/lan.sh'), ...args], { encoding: 'utf8', env: { ...base, ...extra }, timeout: 60000 });
   const compose = (args, extra = {}) => spawnSync('bash', [join(root, 'scripts/compose.sh'), ...args], { encoding: 'utf8', env: { ...base, ...extra }, timeout: 60000 });
-  return { scratch, state, envPath, lan, compose, env: () => readFileSync(envPath, 'utf8'), calls: () => readFileSync(log, 'utf8'), profiles: () => readFileSync(envLog, 'utf8').replace(/\n$/, '').split('\n'), fetched: () => readFileSync(fetchLog, 'utf8').trim() };
+  return { scratch, state, envPath, base, lan, compose, env: () => readFileSync(envPath, 'utf8'), calls: () => readFileSync(log, 'utf8'), profiles: () => readFileSync(envLog, 'utf8').replace(/\n$/, '').split('\n'), fetched: () => readFileSync(fetchLog, 'utf8').trim() };
 }
 const clean = f => rmSync(f.scratch, { recursive: true, force: true });
 // WH-701: the signer's own health answer as `lan.sh` reads it inside the container (an HTTP/1.1 answer), saying that it encrypts under `publicKey`,
@@ -1244,4 +1254,147 @@ test('lan.sh off (the whole fallback) takes back what phones were told', () => {
     assert.equal(f.lan(['off']).status, 0);
     assert.deepEqual([said(f), existsSync(join(f.state, SETTINGS))], [null, false]);
   } finally { clean(f); }
+});
+
+// ---------------------------------------------------------------- WH-819: setup makes the LAN signer new, so that it runs the checkout's program
+const NEW_SIGNER = / --profile lan up -d --force-recreate --no-deps lan-signer$/;
+const USUAL_UP = / --profile lan up -d --no-deps --wait --wait-timeout \d+ lan-signer gateway-lan(?: functions)?$/;
+const REPAIR = 'Warning: the LAN signer was not started anew (message above), so it may still run the program of the release before. Once the cause is fixed: bash scripts/compose.sh --profile lan up -d --force-recreate --no-deps lan-signer';
+const forced = calls => calls.split('\n').filter(line => /--force-recreate/.test(line));
+
+// setup.sh as it is, from the line that sets the variable to the step that replaces the optional services: that step is replaced by a line that
+// says what it would see of the variable. The rest of setup.sh needs a real host and database and is not run.
+function setupStartStep(f, { localOnly = false, extra = {} } = {}) {
+  const lines = readFileSync(join(root, 'setup.sh'), 'utf8').split('\n');
+  const from = lines.indexOf('export WAREHOUSE_LAN_NEW_SIGNER=yes');
+  const to = lines.findIndex(line => line.startsWith('bash "$ROOT/scripts/build-images.sh" --replace-optional'));
+  assert.ok(from > 0 && to > from, 'setup.sh sets the variable before it replaces the optional services');
+  const script = ['set -euo pipefail', `ROOT='${root}'`, 'STATE="$WAREHOUSE_STATE_DIR"', `LOCAL_ONLY='${localOnly ? 'yes' : ''}'`,
+    ...lines.slice(from, to), 'echo "optional services see: ${WAREHOUSE_LAN_NEW_SIGNER-unset}"'].join('\n');
+  const before = f.calls().length;
+  const run = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...f.base, ...extra }, timeout: 90000 });
+  return { ...run, calls: f.calls().slice(before) };
+}
+
+function assertMadeNewOnce(run, message) {
+  assert.equal(run.status, 0, `${message}: ${run.stderr}${run.stdout}`);
+  const calls = run.calls.split('\n');
+  assert.equal(forced(run.calls).length, 1, `${message}: the signer is made new exactly once\n${run.calls}`);
+  const at = calls.findIndex(line => NEW_SIGNER.test(line));
+  const usual = calls.findIndex(line => USUAL_UP.test(line));
+  assert.ok(at >= 0 && usual > at, `${message}: before the usual up\n${run.calls}`);
+  assert.equal(run.stdout.trimEnd().split('\n').at(-1), 'optional services see: unset', message);
+}
+
+test('setup makes the LAN signer new once, before the usual start: a new install, and an upgrade with what phones were told still in place', () => {
+  const f = fixture();
+  try {
+    const health = { ...ENCRYPTED, FAKE_SIGNER_HEALTH: signerHealth(f.state) };
+    const install = join(f.scratch, 'at-install');
+    const first = setupStartStep(f, { extra: { ...health, FAKE_AT_NEW_SIGNER: install } });
+    assertMadeNewOnce(first, 'a new install');
+    assert.equal(readEnv(f.envPath).LAN_ENABLED, 'true');
+    assert.equal(JSON.parse(readFileSync(`${install}.settings.json`, 'utf8')).publicKey, publicKeyOf(keyOf(f)), 'the signer is made with the settings of this run');
+    const told = readFileSync(join(f.state, SAID), 'utf8');
+    const upgrade = join(f.scratch, 'at-upgrade');
+    const second = setupStartStep(f, { extra: { ...health, FAKE_AT_NEW_SIGNER: upgrade } });
+    assertMadeNewOnce(second, 'an upgrade');
+    assert.equal(readFileSync(`${upgrade}.network-encryption.json`, 'utf8'), told, 'phones are still told what they were told while the signer is replaced');
+    assert.equal(readFileSync(join(f.state, SAID), 'utf8'), told);
+    assert.doesNotMatch(second.stderr, /was not started anew/);
+  } finally { clean(f); }
+});
+
+test('setup makes the LAN signer of a local-only facility new once, whether the listener is turned on or only started', () => {
+  const f = fixture({ env: text => `${text.replace(/^INGRESS=.*\n/m, '')}INGRESS=local-only\n` });
+  try {
+    assertMadeNewOnce(setupStartStep(f, { localOnly: true }), 'turned on');
+    assertMadeNewOnce(setupStartStep(f, { localOnly: true }), 'started');
+  } finally { clean(f); }
+});
+
+test('a LAN signer that cannot be made new is a warning with the repair command, and the usual start follows; in a local-only facility too', () => {
+  for (const localOnly of [false, true]) {
+    const f = fixture(localOnly ? { env: text => `${text.replace(/^INGRESS=.*\n/m, '')}INGRESS=local-only\n` } : {});
+    try {
+      for (const step of ['turned on', 'started']) {
+        const run = setupStartStep(f, { localOnly, extra: { ...ENCRYPTED, FAKE_SIGNER_HEALTH: signerHealth(f.state), FAKE_FAIL_NEW_SIGNER: 'yes' } });
+        const message = `${localOnly ? 'local-only, ' : ''}${step}`;
+        assertMadeNewOnce(run, message);
+        assert.ok(run.stderr.split('\n').includes(REPAIR), `${message}: ${run.stderr}`);
+        assert.equal(readEnv(f.envPath).LAN_ENABLED, 'true', message);
+        assert.equal(said(f).publicKey, publicKeyOf(keyOf(f)), `${message}: the start went on to its end`);
+      }
+    } finally { clean(f); }
+  }
+});
+
+test('nothing makes the LAN signer new without setup\'s variable: on, start, default, encryption and follow by hand', () => {
+  const f = fixture();
+  try {
+    for (const [args, extra] of [
+      [['default'], {}], [['on', 'auto'], {}], [['start'], {}], [['default'], {}], [['encryption', 'off'], {}], [['encryption', 'on'], { ...ENCRYPTED, FAKE_SIGNER_HEALTH: signerHealth(f.state) }],
+      [['follow'], { FAKE_LAN_STATE: '' }],
+      // Only the exact value counts.
+      [['start'], { WAREHOUSE_LAN_NEW_SIGNER: '' }], [['start'], { WAREHOUSE_LAN_NEW_SIGNER: 'no' }], [['start'], { WAREHOUSE_LAN_NEW_SIGNER: '1' }],
+    ]) {
+      const run = f.lan(args, extra);
+      assert.equal(run.status, 0, `${args.join(' ')}: ${run.stderr}`);
+    }
+    assert.match(f.calls(), / up -d --no-deps --wait --wait-timeout 60 lan-signer gateway-lan$/m, 'the listener was started');
+    assert.deepEqual(forced(f.calls()), []);
+  } finally { clean(f); }
+});
+
+test('setup\'s variable makes nothing new where the fallback is left off: never turned on, turned off, Windows (WSL2) where nobody chose', () => {
+  const yes = { WAREHOUSE_LAN_NEW_SIGNER: 'yes' };
+  const nothing = (f, run, message) => {
+    assert.equal(run.status, 0, `${message}: ${run.stderr}`);
+    assert.deepEqual(forced(f.calls()), [], message);
+  };
+  const never = fixture();
+  try {
+    nothing(never, never.lan(['start'], yes), 'never turned on');
+    const wsl = setupStartStep(never, { extra: osrelease(never, '5.15.153.1-microsoft-standard-WSL2') });
+    nothing(never, wsl, 'WSL2');
+    assert.ok(wsl.stderr.includes(LAN_WSL_LEFT_OFF), wsl.stderr);
+  } finally { clean(never); }
+  const off = fixture();
+  try {
+    assert.equal(off.lan(['on', 'auto']).status, 0);
+    assert.equal(off.lan(['off']).status, 0);
+    nothing(off, setupStartStep(off), 'turned off by the operator');
+  } finally { clean(off); }
+});
+
+test('setup makes the signer new once on Windows (WSL2) too, where the fallback was turned on by hand', () => {
+  const f = fixture();
+  try {
+    const wsl = osrelease(f, '5.15.153.1-microsoft-standard-WSL2');
+    assert.equal(f.lan(['on', 'auto'], wsl).status, 0);
+    assert.deepEqual(forced(f.calls()), [], 'by hand nothing is forced');
+    assertMadeNewOnce(setupStartStep(f, { extra: wsl }), 'WSL2, turned on by hand');
+  } finally { clean(f); }
+});
+
+test('setup is not stopped where the host no longer has the address of the fallback, and says so', () => {
+  const f = fixture();
+  try {
+    assert.equal(f.lan(['on', 'auto']).status, 0);
+    const run = setupStartStep(f, { extra: { WAREHOUSE_LAN_INTERFACES: JSON.stringify([{ name: 'ens33', address: '192.168.77.9', prefix: 24, defaultRoute: true }]) } });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stderr, /Warning: LAN fallback: this host no longer has 192\.168\.77\.5,.*The public services are not affected\./);
+    assert.equal(run.stdout.trimEnd().split('\n').at(-1), 'optional services see: unset', 'setup went on');
+  } finally { clean(f); }
+});
+
+test('setup.sh alone sets the variable, and every call of lan.sh in it is between setting and unsetting it (source check: the rest of setup.sh needs a real host)', () => {
+  const tracked = spawnSync('git', ['ls-files', '-z', '*.sh', '*.mjs', '*.yml', '*.service', '.env.example', ':!tests'], { cwd: root, encoding: 'utf8' });
+  assert.equal(tracked.status, 0, tracked.stderr);
+  const setters = tracked.stdout.split('\0').filter(Boolean).filter(path => /^(?!\s*#).*\bWAREHOUSE_LAN_NEW_SIGNER(?:=|:\s)/m.test(readFileSync(join(root, path), 'utf8')));
+  assert.deepEqual(setters, ['setup.sh']);
+  const lines = readFileSync(join(root, 'setup.sh'), 'utf8').split('\n');
+  const from = lines.indexOf('export WAREHOUSE_LAN_NEW_SIGNER=yes'), to = lines.indexOf('unset WAREHOUSE_LAN_NEW_SIGNER');
+  const calls = lines.flatMap((line, at) => (/^(?!\s*#).*bash "\$ROOT\/scripts\/lan\.sh" /.test(line) ? [at] : []));
+  assert.ok(calls.length > 0 && calls.every(at => at > from && at < to), `lan.sh is called at lines ${calls.map(at => at + 1)}, the variable is set at ${from + 1} and unset at ${to + 1}`);
 });
