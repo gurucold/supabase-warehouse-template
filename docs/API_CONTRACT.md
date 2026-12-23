@@ -2489,6 +2489,10 @@ Mark  = { reason, readings?: [{ label: "From" | "Name", text }] }
   packing has the item with that packing, and so have the lines right under it that write no packing: these are marked `notExact` when the
   item is found (with `read` null when it is found exactly), else `severalMatches` or `notInList`. None of them is in `headingItem.lines`.
   They take that packing also when `headingItem` is null because no blank line has the packing of the first line.
+- A row of the page in which nothing was read is not in `lines`, unless one of its boxes (item, packing, place or amount) is cut off for that
+  row by itself, not with its whole column. Then it is a line with `cutOff` on that box, on `item` for the packing. It has the item of the line
+  above, as a blank line has, only where other lines with a blank box have it too, and only when its own item and packing are not cut off.
+  Otherwise its item is empty.
 
 **The count.** Two functions, for administrators, supervisors and staff; both count for the caller only, by the facility's day.
 - `register_photo_check(p_gr_no text DEFAULT NULL)`: `{success:true, data:{limit, used, reached, number_used}}`. Changes nothing.

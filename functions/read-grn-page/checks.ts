@@ -149,8 +149,9 @@ function customerValue({ header, page }: Page, customers: Entry[]): Named {
 }
 
 // ----- the lines ------------------------------------------------------------------------------------------------------------------------
-// `cutHere`: the box is named as cut off for this row by itself, not with its whole column.
-type Row = { line: Line; cut: (key: string) => boolean; cutHere: (key: string) => boolean; struck: boolean };
+// `cutHere`: the box is named as cut off for this row by itself, not with its whole column. `unread`: nothing was read in the row, it is
+// here only because such a box may have something in it.
+type Row = { line: Line; cut: (key: string) => boolean; cutHere: (key: string) => boolean; struck: boolean; unread: boolean };
 
 /** The three parts of "Rank/Room No." as rack, floor and chamber, by the one fixed rule; null when they cannot be divided. */
 export function splitPlace(...parts: string[]): { rack: string; floor: string; chamber: string } | null {
@@ -214,7 +215,10 @@ function itemValue(rows: Row[], name: string, packing: string, find: FindItem, c
 // the group. A packing makes another item of the list, so a line with another packing is matched on its own; the lines under it that write no
 // packing have that same item, with a mark, until another packing is written (product spec, step 10). There is no heading item when no
 // blank line has the item of the top.
-function linesAndHeading(all: Row[], items: Entry[]): Pick<Reading, 'lines' | 'headingItem'> {
+// An unread row says nothing about the others: all this is found without it. It then has the item of the row above it, as a blank line has,
+// but only where other blank lines show that the item of the top holds for them, and not when its own item or packing box is cut off.
+function linesAndHeading(page: Row[], items: Entry[]): Pick<Reading, 'lines' | 'headingItem'> {
+  const all = page.filter(row => !row.unread);
   const find = itemFinder(items);
   const nameOf = (row: Row) => textOf(row.line.particulars);
   const packingOf = (row: Row) => textOf(row.line.packing);
@@ -238,31 +242,37 @@ function linesAndHeading(all: Row[], items: Entry[]): Pick<Reading, 'lines' | 'h
   const covered = group.flatMap((_, index) => (index === 0 || sameText(packings[index], packing) ? [index] : []));
   const heading = covered.some(index => nameOf(all[index]) === '') ? itemValue(covered.map(index => all[index]), name, packing, find) : null;
   // The item alone in its row is not a line of its own when it is the heading of others. Otherwise it stays, so that nothing written is lost.
-  const first = heading && alone ? 1 : 0;
+  const left = heading && alone ? all[0] : null;
 
-  const lines = all.map((row, index): ReadLine => {
-    const { line, cut, struck } = row;
-    let item = noName(marksOf(doubt(line.particulars, cut('particulars'), struck)));
+  const lines: ReadLine[] = [], underHeading: number[] = [];
+  let index = -1; // in `all`: the row itself, for an unread row the one above it
+  for (const row of page) {
+    const { line, cut, cutHere, struck, unread } = row;
+    if (!unread) index++;
+    if (row === left) continue;
+    const known = !unread || (index >= 0 && index < under && !cut('particulars') && !cut('packing'));
+    let item = noName(marksOf(doubt(line.particulars, cut('particulars'), struck), cutHere('packing') && 'cutOff'));
     let entry: Entry | null = null;
-    if (heading && covered.includes(index)) {
+    if (heading && known && covered.includes(index)) {
       entry = heading.entry;
       item = { ...noName(), value: heading.item.value, name: heading.item.name };
-    } else {
+      underHeading.push(lines.length);
+    } else if (known) {
       const own = nameOf(row) || (index < under ? name : '');
-      const carried = !covered.includes(index) && packings[index] !== packingOf(row);
+      const carried = unread || (!covered.includes(index) && packings[index] !== packingOf(row));
       if (own !== '') ({ item, entry } = itemValue([row], own, packings[index], find, carried));
     }
     let weight = numberValue(line.approx_wt_kg, cut('approx_wt_kg'), struck, 'wholeKg');
     if (entry?.weighed === false && !isBlank(line.approx_wt_kg)) {
       weight = { value: null, read: textOf(line.approx_wt_kg), marks: marksOf('noWeight', doubt(line.approx_wt_kg, cut('approx_wt_kg'), struck)) };
     }
-    return {
+    lines.push({
       item, quantity: numberValue(line.quantity, cut('quantity'), struck), weight, ...placeValues(row),
       mark: asWritten(line.party_mark, cut('party_mark'), struck),
       marks: marksOf(struck && 'struckOut'),
-    };
-  });
-  return { lines: lines.slice(first), headingItem: heading && { ...heading.item, lines: covered.filter(index => index >= first).map(index => index - first) } };
+    });
+  }
+  return { lines, headingItem: heading && { ...heading.item, lines: underHeading } };
 }
 
 // ----- the whole page -------------------------------------------------------------------------------------------------------------------
@@ -274,10 +284,12 @@ export function buildReading(answer: Page, lists: Lists, facts: Facts): Reading 
   // enough: a corner that is cut off looks the same.
   const named = (key: string, index: number) => cut(`lines[${index}].${key}`);
   const wholeColumn = (key: string) => answer.lines.length > 2 && answer.lines.every((_, index) => named(key, index));
-  // Struck-out rows and rows with nothing in them are left out. A row's place on the page is kept for the boxes named as cut off.
+  // Struck-out rows and rows with nothing in them are left out, but not a row with a box cut off by itself. A row's place on the page is
+  // kept for the boxes named as cut off.
   const rows: Row[] = answer.lines.map((line, index) => ({
     line, cut: (key: string) => cut(key, index), cutHere: (key: string) => named(key, index) && !wholeColumn(key), struck: mayBeStruck(line),
-  })).filter(({ line }) => !line.struck_out && FILLING.some(key => !isBlank(line[key]) || line[key].doubt));
+    unread: FILLING.every(key => isBlank(line[key]) && !line[key].doubt),
+  })).filter(({ line, unread, cutHere }) => !line.struck_out && (!unread || FILLING.some(cutHere)));
   const { lines, headingItem } = linesAndHeading(rows, lists.items);
   const total = wholeNumber(textOf(header.page_total));
   const sender = person(header.through, cut('through'), lists.customers);
