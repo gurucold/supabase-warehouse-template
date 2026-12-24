@@ -1376,7 +1376,9 @@ it knows the secret, then sends the session and its warehouse network key encryp
 Sessions last as normal sessions do (30 days idle, 90 in all); then the person needs a new code.
 
 **The app on the Wi-Fi.** `http://<address>:<port>/app` (the address `bash scripts/lan.sh status` prints) is a download page with the neutral APK and its SHA-256, on the warehouse network only.
-It needs no sign-in (the phone has nothing to sign with before it has the app).
+It needs no sign-in (the phone has nothing to sign with before it has the app). The page and the package are neither encrypted nor proved, so a device on the Wi-Fi that poses as the server can serve another
+package with a matching SHA-256: Android's own signature check protects an update of the installed app, not a first install. During a pairing a false answer can also claim that a newer app is needed and so
+send the person to that page.
 
 **Alerts.** There is no Slack. The checker writes the alerts that are firing to the database; administrators read them with `get_server_alerts` (the banner at the top of Home). An alert disappears when its
 condition clears; a muted alert is not listed. `node scripts/watch.mjs status` shows them on the host too.

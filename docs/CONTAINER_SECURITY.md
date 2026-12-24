@@ -251,7 +251,9 @@ Three modes (`INGRESS` in compose.env). **cloudflare-tunnel** is the one describ
 header trust, and the LAN server still takes the connection's own address. Both values are validated by `18-require-env.sh` before rendering (an IPv4 address or /16-/32 range; a header name of
 letters, digits and dashes), and `scripts/ingress.mjs` refuses headers that carry something else on this API (Host, Authorization, apikey, ...). **local-only** keeps the public server of the tunnel mode
 bound to loopback (no tunnel runs, nothing public is published), makes `gateway-lan` mandatory (`lan.sh off` is refused) and refuses to install without the `lan-signer` (WH-133), so the only
-way in is signed. The unsigned calls in that mode are the pairing exchange, `GET /app`, `GET /app/warehouse.apk` and the LAN signer's existing exemptions. The pairing secret is held in
+way in is signed. The unsigned calls in that mode are the pairing exchange, `GET /app`, `GET /app/warehouse.apk` and the LAN signer's existing exemptions. The download page and the package are
+neither encrypted nor proved, so a device that poses as the server can serve another package with a matching hash: Android's own signature check protects an update of the installed app, not a first install.
+During a pairing a false answer can also claim that a newer app is needed and so send the person to that page. The pairing secret is held in
 `warehouse_security.pairing_codes` (no API grant) for at most 10 minutes and erased when used; the code cannot be guessed in the window (30^8 codes, 10 tries per address per 10 minutes, one live
 code per person), and what the server sends back is encrypted under a key derived from the secret. The server hands the encrypted session to anyone who redeems a live code, so a phone that has the code without the secret cannot read it; both live only in the QR, and nothing is shown to type.
 
