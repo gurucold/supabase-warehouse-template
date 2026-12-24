@@ -1554,6 +1554,8 @@ Reserve this address for the host in the router (DHCP reservation). ...
    second, or for up to about 10 seconds when the new container gets another address inside Docker, and send again what was on its way; nobody
    is signed out. This is done too when the host does not have its warehouse network address at that moment (the cable is out, the router gave
    it another one), so the new program is there when the address is back. If it fails, setup goes on and prints the command that repairs it.
+   `gateway-lan` itself cannot be started without the address: the 5-minute checker starts its new version when the address is back
+   (without the checker: `bash scripts/lan.sh start`).
    `bash rotate-keys.sh --yes` recreates `gateway-lan` with the new keys; if that fails it says so and names the repair,
    because a container with the old keys refuses every REST request of every phone on the LAN path while the rest of the fallback looks fine.
    `doctor` and the checker send the installation's anon key to the LAN address to catch exactly that.

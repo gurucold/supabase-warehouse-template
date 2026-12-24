@@ -184,6 +184,10 @@ export function lanOnText(text, { ip, port, cidr }, current = {}) {
 export const LAN_INTERFACE_FILE = 'config/lan-interface';
 export const INTERFACE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,31}$/;
 export const lanInterfaceName = text => { const name = String(text ?? '').trim(); return INTERFACE_NAME.test(name) ? name : ''; };
+// `lan.sh start` leaves this file when it did not start the listener because the host does not have the address: a gateway-lan that still runs then
+// keeps the version it was made of, and the word "upgrading" if the API was closed at that moment. The checker and `lan.sh follow` start the
+// listener when the file is there and the address is back (WH-824); the next start that succeeds, or `lan.sh off`, removes it.
+export const LAN_START_PENDING_FILE = 'config/lan-start-pending';
 // Turned off: the values go back to the defaults of .env.example (a line the file does not have is not added, but LAN_ENABLED is
 // always written, so the state is explicit), and `lan` leaves COMPOSE_PROFILES, which is removed when nothing else is in it.
 export function lanOffText(text, current = {}) {

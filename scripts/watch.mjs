@@ -56,7 +56,7 @@ import { isMain } from './is-main.mjs';
 import { RECORD_FILE, interruptedUpgradeWarning, readUpgradeRecord } from './upgrade-record.mjs';
 import { centralKeyFault, gatewayPortText, letterheadProblem, readEnv, root as checkoutRoot } from './doctor-common.mjs';
 import {
-  LAN_DEFAULT_FAILED_FILE, LAN_SERVICE, describeAddresses, hostHasAddress, lanDefaultFailure, lanOrigin, lanSettings, probeLanEncryption, probeLanKeys, probeLanSigner, readHostInterfaces,
+  LAN_DEFAULT_FAILED_FILE, LAN_SERVICE, LAN_START_PENDING_FILE, describeAddresses, hostHasAddress, lanDefaultFailure, lanOrigin, lanSettings, probeLanEncryption, probeLanKeys, probeLanSigner, readHostInterfaces,
 } from './lan-common.mjs';
 import { STATEMENT_FILE } from './lan-encryption.mjs';
 import { redactServiceLog } from './service-diagnostics.mjs';
@@ -1793,7 +1793,8 @@ export function selfHeal(ctx) {
 
 // ---------------------------------------------------------------- the LAN fallback follows the host's address (WH-700)
 // While the fallback is on and the host no longer has its address (the router gave it another), or has it but gateway-lan is not running
-// (the router answered late after a power cut, so the boot's `up` left the lan profile out), the checker runs `bash scripts/lan.sh follow`,
+// (the router answered late after a power cut, so the boot's `up` left the lan profile out), or has it again after a start that was put off
+// because it was missing (LAN_START_PENDING_FILE; gateway-lan may still run, as the upgrade found it), the checker runs `bash scripts/lan.sh follow`,
 // which moves the listener to the new private address of the same interface (never a guessed or public one) or starts it. A move recreates
 // the function runtime (a pause of seconds) so that signed-in phones are offered the new address. Each move is the alert lan_moved, held for
 // an hour; a move or start that failed is lan_follow_failed, tried again at the next run, then after 10, 20 and at most 30 minutes. Only while
@@ -1810,7 +1811,10 @@ export function lanFollow(ctx) {
   if (!blocked) {
     needed = !hostHasAddress((ctx.interfaces ?? (() => readHostInterfaces()))(), lan.ip);
     if (!needed) {
-      try { needed = !ctx.containers().some(c => c.service === LAN_SERVICE && c.status === 'running'); } catch { needed = false; }   // checkServices says why
+      try {
+        needed = !ctx.containers().some(c => c.service === LAN_SERVICE && c.status === 'running')
+          || lstatSync(join(ctx.state, LAN_START_PENDING_FILE), { throwIfNoEntry: false }) !== undefined;
+      } catch { needed = false; }   // checkServices says why
     }
   }
   const failures = f?.failures ?? 0;

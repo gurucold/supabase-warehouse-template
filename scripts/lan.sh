@@ -38,8 +38,9 @@
 #                                   and, while its server does not encrypt, a phone whose own note of the encryption was damaged.
 #   bash scripts/lan.sh start       For start.sh, setup.sh and restore.sh, which start everything else without gateway-lan (the
 #                                   fallback must never stop them): starts the service when compose.env turns the fallback on and the
-#                                   host has the address. It always exits 0; a fault is a warning. For setup.sh it also makes the signer
-#                                   new, without the address too (new_signer below).
+#                                   host has the address; without it, `follow` does that when the address is back
+#                                   (config/lan-start-pending). It always exits 0; a fault is a warning. For setup.sh it also makes the
+#                                   signer new, without the address too (new_signer below).
 #   bash scripts/lan.sh default     For setup.sh (a new install and every upgrade): `start` when the fallback is on; `on auto` when
 #                                   nobody chose (scripts/lan-common.mjs, lanChoice, tells "never on" from "turned off" in a
 #                                   compose.env of an older version); nothing, with the reason, when the operator turned it off, the
@@ -51,7 +52,8 @@
 #                                   moves the fallback to the new private address of the same interface (config/lan-interface, written by `on`)
 #                                   with `on <address>` (the function runtime is recreated: a pause of seconds); it never guesses and never
 #                                   takes an address that is not private (scripts/lan.mjs, followPlan). When the host has the address but
-#                                   gateway-lan is not running (the router answered late after a power cut), starts it. Does nothing while
+#                                   gateway-lan is not running (the router answered late after a power cut), starts it; also when it runs
+#                                   but a `start` since then found no address, so that it runs this version, open. Does nothing while
 #                                   the fallback is off, an upgrade is unfinished, the API is in maintenance mode or the operator stopped
 #                                   the stack. Its last line on stdout is "LAN follow: <moved|started|none|waiting|skipped>: <text>";
 #                                   exit 75 when another operator command holds the lock, 1 when a move or start failed.
@@ -83,6 +85,8 @@ live="$state/config/compose.env"
 default_failed="$state/config/lan-default-failed"
 # The interface that had the address when `on` last succeeded, read by `follow`; `off` removes it.
 lan_interface="$state/config/lan-interface"
+# There since a `start` that found the host without its address (scripts/lan-common.mjs, LAN_START_PENDING_FILE), until the listener is started.
+start_pending="$state/config/lan-start-pending"
 staged="$live.lan"
 previous="$live.lan-previous"
 compose() { bash "$ROOT/scripts/compose.sh" "$@"; }
@@ -115,13 +119,15 @@ new_signer() {
   compose --profile lan up -d --force-recreate --no-deps lan-signer \
     || echo 'Warning: the LAN signer was not started anew (message above), so it may still run the program of the release before. Once the cause is fixed: bash scripts/compose.sh --profile lan up -d --force-recreate --no-deps lan-signer' >&2
 }
-# The same where `start` leaves without starting the listener. Nothing later would do it: `up` keeps the container, and `follow` does nothing while
-# gateway-lan still runs. The signer publishes no port and needs no address of the host, and a gateway-lan that runs finds the new one by its name.
+# The same where `start` leaves without starting the listener. Nothing later would do it: `up`, which `follow` runs when the address is back, keeps
+# the container. The signer publishes no port and needs no address of the host, and a gateway-lan that runs finds the new one by its name.
 # Only a signer that runs: any other reads its program when it starts. It keeps its key and settings, and phones are told what they were told.
 new_signer_alone() {
   [[ "${WAREHOUSE_LAN_NEW_SIGNER:-}" == yes ]] || return 0
   if [[ -n "$(compose --profile lan ps -q lan-signer 2>/dev/null || echo unknown)" ]]; then new_signer; fi
 }
+# Why compose.sh leaves the listener out now (its guard: the host no longer has the address, or it is not a private one); nothing when it does not.
+left_out() { node "$ROOT/scripts/lan.mjs" guard "$live" 2>&1 >/dev/null || true; }
 # Starts the listener, encrypted when it can be: lan_up <seconds to wait> <services>. Phones that were told of the encryption send nothing
 # readable here any more, so what they were told is only taken back when the signer itself says that it does not encrypt.
 # `publish` reads WAREHOUSE_LAN_NEW_KEY (rotate-keys.sh alone) from the environment and then also says that the signer runs with the new server key.
@@ -132,6 +138,7 @@ lan_up() {
   new_signer
   if compose --profile lan up -d --no-deps --wait --wait-timeout "$wait" "$@"; then
     signer_answer | encryption publish "$state" || true
+    rm -f "$start_pending"
     return 0
   fi
   # A signer that does not come up with an encryption no phone knows of yet starts again without it: the network goes on as before.
@@ -141,8 +148,9 @@ lan_up() {
       echo 'Warning: the LAN signer did not start with the encryption (message above), so the warehouse network is started without it: signed, readable, as before.' >&2
       node "$ROOT/scripts/service-diagnostics.mjs" lan-signer || true
       encryption withdraw "$state" || true
-      compose --profile lan up -d --no-deps --wait --wait-timeout "$wait" "$@"
-      return
+      compose --profile lan up -d --no-deps --wait --wait-timeout "$wait" "$@" || return 1
+      rm -f "$start_pending"
+      return 0
     fi
   fi
   return 1
@@ -221,10 +229,10 @@ case "$command" in
     grep -qx 'LAN_ENABLED=true' "$live" || exit 0
     # On, but without its profile: compose.env was edited by hand. doctor says so.
     if ! grep -Eq '^COMPOSE_PROFILES=.*\blan\b' "$live"; then new_signer_alone; exit 0; fi
-    # The guard of compose.sh: the host no longer has the address, or it is not a private one. It says why on stderr.
-    reason="$(node "$ROOT/scripts/lan.mjs" guard "$live" 2>&1 >/dev/null || true)"
+    reason="$(left_out)"
     if [[ -n "$reason" ]]; then
       echo "Warning: ${reason} The public services are not affected." >&2
+      : > "$start_pending" || true
       new_signer_alone
       exit 0
     fi
@@ -271,7 +279,7 @@ case "$command" in
     fi
     node "$ROOT/scripts/lan.mjs" stage "$live" "$staged" off
     mv -f "$staged" "$live"
-    rm -f "$default_failed" "$lan_interface"
+    rm -f "$default_failed" "$lan_interface" "$start_pending"
     encryption withdraw "$state"
     compose --profile lan rm -sf gateway-lan lan-signer >/dev/null
     # The function runtime stops offering the address. Not started if the stack is stopped: it picks the change up at the next start.
@@ -289,7 +297,8 @@ case "$command" in
       wait) echo 'LAN follow: waiting: the new address is not known (reason above).' ;;
       start)
         current="$(container_state)"
-        if [[ "$current" == running* ]]; then echo "LAN follow: none: gateway-lan is ${current}."; exit 0; fi
+        # One that runs is left alone, unless a start since it was made was put off: `up` then replaces it if its version or settings changed.
+        if [[ "$current" == running* && ( ! -e "$start_pending" || -n "$(left_out)" ) ]]; then echo "LAN follow: none: gateway-lan is ${current}."; exit 0; fi
         # The address is back, or came late after a power cut (compose.sh then left the lan profile out of the boot's `up`).
         if ! lan_up 60 lan-signer gateway-lan; then
           node "$ROOT/scripts/service-diagnostics.mjs" gateway-lan || true

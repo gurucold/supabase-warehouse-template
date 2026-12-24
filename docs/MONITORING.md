@@ -177,7 +177,7 @@ bring the public services up), `service_down:gateway-lan` is not raised (the ser
 says what happened.
 
 **The fallback follows the host's address.** At each 5-minute run, while the fallback is on, the checker runs `bash scripts/lan.sh follow`
-when the host no longer has `LAN_BIND_IP`, or has it but `gateway-lan` is not running:
+when the host no longer has `LAN_BIND_IP`, has it but `gateway-lan` is not running, or has it back after a start that was put off without it:
 
 - The router gave the host another address: the fallback moves to the new private address of the same interface (`config/lan-interface`,
   which `bash scripts/lan.sh on` records), with `bash scripts/lan.sh on <address>`. The port stays, and so does `LAN_CIDR` when the new address is
@@ -189,6 +189,9 @@ when the host no longer has `LAN_BIND_IP`, or has it but `gateway-lan` is not ru
   ever taken.
 - The host has the address but `gateway-lan` is not running (after a power cut, the router answered after the boot unit had started the
   services): it is started.
+- The host has its address back, and a setup, an upgrade or `bash scripts/lan.sh start` in between could not start the listener without it
+  (`config/lan-start-pending` says so): it is started now. A `gateway-lan` that ran on meanwhile is replaced when it is of the earlier version
+  or still answers 503 "upgrading", and left alone when nothing changed.
 - A move or a start that fails leaves the earlier settings and raises `lan_follow_failed`; the checker tries again (next run, then after
   10, 20 and at most 30 minutes).
 
