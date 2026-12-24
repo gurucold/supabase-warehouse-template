@@ -66,6 +66,8 @@ WHERE NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regna
 SELECT pg_temp.rc_assert(count(*) = 0, 'a caller-token edge function calls a function that is gone or not executable by authenticated: ' || string_agg(n, ', ' ORDER BY n))
 FROM unnest(ARRAY[
   'search_customers','search_items_autocomplete','get_supervisors',
+  -- WH-810: read-grn-page reads the facility's rack lists (floor and chamber).
+  'get_rack_presets',
   'register_photo_check','register_photo_take']) AS n
 WHERE NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = n
   AND has_function_privilege('authenticated', p.oid, 'EXECUTE'));
