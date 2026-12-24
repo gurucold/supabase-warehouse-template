@@ -1800,14 +1800,14 @@ operator lock, requires a healthy database, and then:
 2. in one database transaction under advisory lock 71042: stores the new secret in `warehouse_security.auth_config`,
    deletes every refresh session and every unused break-glass code and voids pending OTP challenges and open pairing codes. The secret reaches `psql` only on standard input,
    never as an argument;
-3. renames the staged file over `config/compose.env` (mode 0600);
+3. renames the staged file over `config/compose.env` (mode 0600), and makes a new server key for the encrypted warehouse network
+   (`config/lan-encryption/private.key`). Phones that were told of the encryption are told the new key from then on (it says so), and learn it when they
+   sign in again over the internet; in a local-only facility each phone is paired again;
 4. recreates the running key consumers (`db gateway rest storage functions`, plus `supavisor` when the pooler is on (`POOLER_ENABLED=true` and
    running) with `--force-recreate --wait`; then, apart from them, the [LAN fallback](#lan-fallback-plain-http-on-the-warehouse-network)
    container `gateway-lan` when one exists, which holds the keys too (a failure there is a warning that names the repair: the rotation
-   itself stands); and runs `node scripts/doctor.mjs --local`. Before that container it makes a new server key for the encrypted warehouse
-   network (`config/lan-encryption/private.key`): phones learn it when they sign in again over the internet; in a local-only facility each phone
-   is paired again. Where the two containers do not exist or did not start, phones that were told of the encryption are told the new key all the
-   same (it says so), and the signer takes it at its next start (`bash scripts/lan.sh start`).
+   itself stands), and `lan-signer`, which takes the new server key: `The LAN signer runs with the new server key.` says that it did, and a warning
+   says what to do where it did not start, did not answer or has no container; and runs `node scripts/doctor.mjs --local`.
 
 Consequences: every signed-in device is logged out and must complete OTP login again; any copied anon key is invalid and
 `get-public-config` advertises the new one; the service key changes. A failure before step 3 leaves the file and database

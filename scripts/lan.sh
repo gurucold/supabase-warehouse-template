@@ -124,6 +124,7 @@ new_signer_alone() {
 }
 # Starts the listener, encrypted when it can be: lan_up <seconds to wait> <services>. Phones that were told of the encryption send nothing
 # readable here any more, so what they were told is only taken back when the signer itself says that it does not encrypt.
+# `publish` reads WAREHOUSE_LAN_NEW_KEY (rotate-keys.sh alone) from the environment and then also says that the signer runs with the new server key.
 lan_up() {
   local wait="$1" signer_state
   shift

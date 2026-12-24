@@ -59,6 +59,15 @@ secret="$(sed -n 's/^JWT_SECRET=//p' "$staged")"
 # rename below, rerunning the command stages and applies a newer secret again.
 mv -f "$staged" "$live"
 
+# The server key of the encrypted warehouse network (scripts/lan-encryption.mjs) is made new as well: whoever could read the old secrets could
+# read this one beside them. Every phone signs in again anyway, over the internet or by pairing, and learns the new key there. So phones that were
+# told a key are told the new one directly after it is made, before the public services start again below, and not only when the signer runs with it
+# (WH-824): that can take minutes, or not happen at all, and a phone that signed in meanwhile would keep the old key, which opens nothing here any more.
+renewed=yes
+told=yes
+node "$ROOT/scripts/lan-encryption.mjs" renew "$state" || { renewed=no; echo 'Warning: the server key of the encrypted warehouse network was not replaced (message above). The signing keys are rotated.' >&2; }
+node "$ROOT/scripts/lan-encryption.mjs" correct "$state" || { told=no; echo 'Warning: phones may still be told the old server key of the encrypted warehouse network (message above). Repair: bash scripts/lan.sh start' >&2; }
+
 # Recreate only the running key consumers so an intentionally stopped optional
 # service is not started. db is included so its environment matches on reruns.
 recreate=()
@@ -77,22 +86,20 @@ fi
 # request (the app must not end a session on a 401 from the LAN path), and doctor now sees that (scripts/lan.mjs, probeLanKeys).
 # Its signer (lan-signer, WH-133) holds the service key, which it uses to read the warehouse network keys; it is recreated with it, and
 # whenever gateway-lan is (the two always run together). The keys themselves went with the sessions above.
-# The server key of the encrypted warehouse network (scripts/lan-encryption.mjs) is made new as well: whoever could read the old secrets could
-# read this one beside them. Every phone signs in again anyway, over the internet or by pairing, and learns the new key there.
-node "$ROOT/scripts/lan-encryption.mjs" renew "$state" || echo 'Warning: the server key of the encrypted warehouse network was not replaced (message above). The signing keys are rotated.' >&2
+# In the end the operator reads one sentence on the new server key: that the signer runs with it, which `lan.sh start` says after the signer itself
+# has said so (WAREHOUSE_LAN_NEW_KEY), or else its warning, the one below for a missing container, or the last one of this script.
 lan_stale=false
 if [[ -n "$(compose --profile lan ps -a -q gateway-lan 2>/dev/null || true)" || -n "$(compose --profile lan ps -a -q lan-signer 2>/dev/null || true)" ]]; then
   if compose --profile lan up -d --force-recreate --no-deps --wait --wait-timeout 180 lan-signer gateway-lan; then
-    # Phones are told the new server key once the signer runs with it.
-    bash "$ROOT/scripts/lan.sh" start
+    WAREHOUSE_LAN_NEW_KEY="$renewed" bash "$ROOT/scripts/lan.sh" start
   else
     node "$ROOT/scripts/service-diagnostics.mjs" gateway-lan || true
     node "$ROOT/scripts/service-diagnostics.mjs" lan-signer || true
     lan_stale=true
   fi
+elif [[ "$renewed$told" == yesyes && -e "$state/public/network-encryption.json" ]]; then
+  echo 'Warning: phones are told the new server key of the encrypted warehouse network, but there is no container of the LAN signer that could use it. Start it: bash scripts/lan.sh start' >&2
 fi
-# Without a container of the two, or when they did not start, nobody told the phones the new key above, and they must not go on learning the old one.
-node "$ROOT/scripts/lan-encryption.mjs" correct "$state" || echo 'Warning: phones may still be told the old server key of the encrypted warehouse network (message above). Repair: bash scripts/lan.sh start' >&2
 node "$ROOT/scripts/doctor.mjs" --local
 if [[ "$lan_stale" == true ]]; then
   echo 'Warning: the LAN fallback (gateway-lan and lan-signer) was not recreated and still holds the OLD keys: every request over the LAN path is refused until it is. The rotation itself is complete. Repair: bash scripts/lan.sh on auto (or: bash scripts/compose.sh --profile lan up -d --force-recreate --no-deps lan-signer gateway-lan), then node scripts/doctor.mjs --lan.' >&2
