@@ -437,6 +437,12 @@ spent. The answer names the facility and, where they are set, the name, email an
 other person, and the server gives it to anybody who asks. No secret leaves the phone in it, and what it says about the encryption is not believed:
 the encrypted pairing answer says that.
 
+*The key proof on other Wi-Fi networks.* An app that uses the warehouse network first, and not only in an outage, asks the warehouse address for the
+key proof (`GET /lan/2/proof`) at every start, every return to the app and every change of network. The phone cannot tell a Wi-Fi with the same
+address range from the warehouse's without asking. So on a guest or home Wi-Fi with that range the id of its session and a random value may go to a
+device that has the address there. No token, name or data goes with them, and the id opens nothing without the session's key, but it lets somebody on
+that Wi-Fi recognise the same session again. On mobile data, or on a Wi-Fi with another range, nothing is sent.
+
 *Closed by signing (WH-133):*
 
 - **Changing a request.** A request changed on the way (its method, path, query, body or a signed header such as `Authorization`,

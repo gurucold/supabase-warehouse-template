@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The LAN fallback (Compose profile `lan`, service gateway-lan): a second, plain-http nginx listener on the host's own private
-# address, which the app uses only when the public address fails (an internet outage). It is on by default (WH-700): setup and upgrade
+# address, for when the public address fails (an internet outage); an app that uses the warehouse network first uses it while the internet works too.
+# It is on by default (WH-700): setup and upgrade
 # turn it on (`default` below) unless the operator turned it off with `lan.sh off`, the host is Windows (WSL2), or the host shows itself as
 # a rented cloud or VPS machine (scripts/cloud-host.mjs, read from the machine only); a fault only warns.
 # The fallback needs no certificate, no DNS record and no port forwarding (a DHCP reservation for the host is advised). Read
@@ -9,6 +10,7 @@
 # app's requests and answers are signed with the session's warehouse network key, so nothing can be changed on the way, but everything can be
 # read, tokens included. Of an encrypted phone the Wi-Fi still sees the addresses under /lan/2, sizes, times and the id of its session, and, while
 # it is being paired with a local-only facility, the server's public configuration (docs/CONTAINER_SECURITY.md, "The exposure the owner accepted").
+# An app that uses the warehouse network first may also show that id, with a random value and nothing else, on another Wi-Fi with the same address range.
 # Every start of the listener turns the encryption on when the server key, the database's migration and the signer are there, tells phones only
 # after the signer has said that it encrypts, and leaves everything signed as before, with a warning, when anything is missing
 # (scripts/lan-encryption.mjs).

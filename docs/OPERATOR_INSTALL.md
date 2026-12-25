@@ -1597,6 +1597,9 @@ bash scripts/lan.sh encryption on     # and on again
   server's public configuration: the facility's name and the grievance contact it publishes, no other person. And somebody on the Wi-Fi can still
   disturb: whoever has read the id of a phone's session, which every message shows, can keep the server busy with large messages, and every phone
   is then told that it is busy while that lasts. Nothing is read or changed by it. Keep the Wi-Fi password to the people who work there.
+  An app that uses the warehouse network first cannot tell a guest or home Wi-Fi with the same address range from yours, so it may send the id of its
+  session and a random value to a device there, but no token, name or data. The id opens nothing without the key; it only lets somebody on that Wi-Fi
+  recognise the same session again.
 
 `node scripts/doctor.mjs --lan` runs only the LAN checks: the address is on this host, the container is published on that address and
 nothing else, `http://<address>:<port>/functions/v1/get-public-config` answers from this host with this installation's `instanceId` and
