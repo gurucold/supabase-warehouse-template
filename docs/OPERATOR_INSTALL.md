@@ -992,10 +992,24 @@ internet and a phone with no open session and no code cannot sign in until the l
 [encrypted](#encryption-of-the-warehouse-network); an older app sends it across the Wi-Fi in clear (owner decision: no extra transport
 restriction). It is valid for 10 minutes and works once, so give it only to the worker who is standing there, and make it just before it is typed.
 
-**The QR code.** While the warehouse network is encrypted, the script also shows the code as a QR code (it needs `qrencode` and a window at least 61
+**The QR code.** For this sign-in it comes only from your own screen: the window of this script, at the facility. Staff scan no other one to sign in, and
+none that was sent or printed. Tell them so before the first outage.
+
+While the warehouse network is encrypted, the script also shows the code as a QR code (it needs `qrencode` and a window at least 61
 columns wide and 33 rows high; it says so when it cannot). In an outage it works on any phone, also one that has never used this facility: the worker taps
 **Scan facility code** and types nothing. It holds the code and the worker's number, so whoever scans or photographs it before it is used signs in as
 that worker, over the internet too. Do not photograph it or send it.
+
+**A false QR code: an accepted limit.** The QR code holds the server's key. During the outage a phone recognises your server by it only if it already
+has the same key, over the internet or from a pairing. Otherwise it cannot tell a false code from a real one. In a session from a code it could not
+check, only new GRNs are sure to stay on the phone too, and not even those where the server has `sync` off (the app's copy of the store's data on the
+phone; off by default). Dispatches, invoices, payments, customers, items, rates and changes that the app sends at once go straight to the server behind
+the code. If that was not yours, they are lost.
+
+**After the outage.** At that worker's next normal sign-in or pairing on that phone, an app that offers QR sign-in compares your server's key with the
+one in the QR code. If they differ, a notice comes by itself: what was saved in that session may not be at the facility. The worker looks in the app
+first and enters again only what is missing. If you gave the server a new key in between (`rotate-keys.sh`), everything that was sent to it is there,
+and the notice still comes: tell your staff so.
 
 Making the code also clears that number's own per-phone request counters (the same two statements as `reset_otp_limits`, [above](#authentication-and-otp-limits)),
 because they fill during an SMS outage: a request the provider refused is not given back, so an administrator who tried five times before
@@ -1593,6 +1607,9 @@ bash scripts/lan.sh encryption on     # and on again
 - **Install `qrencode`** (`sudo apt install qrencode`) while the internet works. `scripts/break-glass-admin.sh` then shows its code as a QR code
   too, which works on any phone in an outage; without it only a phone that has used this facility over the internet since the server's last upgrade can type the
   code. `doctor` and setup warn while it is missing.
+- **The QR code for that sign-in comes only from your own screen:** the window of `scripts/break-glass-admin.sh`, at the facility. Staff scan no other
+  one to sign in, and none that was sent or printed. What a false one can do, and the notice after the outage:
+  [Break-glass administrator sign-in](#break-glass-administrator-sign-in).
 - **What is not hidden:** that a phone talks to the server, when and how much. While a phone is being paired with a local-only facility, also the
   server's public configuration: the facility's name and the grievance contact it publishes, no other person. And somebody on the Wi-Fi can still
   disturb: whoever has read the id of a phone's session, which every message shows, can keep the server busy with large messages, and every phone

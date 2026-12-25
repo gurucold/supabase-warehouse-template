@@ -359,6 +359,15 @@ the fallback; `bash scripts/lan.sh encryption off` turns it off and `encryption 
   server over the internet, scans the QR code, or in a local-only facility is paired again. Whoever reads the private key, from the host or from a
   backup, can read the code sign-ins recorded on the Wi-Fi with it (code, and the tokens and key of that session, 24 hours at most) and pose as this
   server to a phone that signs in with a code; not the messages of other sessions, whose keys are in the database (and so in the same backup).
+- *An accepted risk (2026-12-25): a false QR code during an outage.* The QR code brings the server key with it. A phone that does not already hold that
+  key from this server, over https or from a pairing, has nothing to check it against and cannot tell a false code from a real one. The protection is
+  where the code comes from: only the operator's own screen, the window of `scripts/break-glass-admin.sh` at the facility; staff scan no other one to
+  sign in, and none that was sent or printed. In a session from a code the phone could not check, only new GRNs are sure to stay on the phone too, and
+  not even those where that server says that its `sync` is off (the default). Dispatches, invoices, payments, customers, items, rates and changes that
+  the app sends at once go straight to that server; if it was not this facility's, they are lost. At that worker's next normal sign-in or pairing on
+  that phone, an app that offers QR sign-in compares the keys. If they differ, a notice comes by itself: what was saved in that session may not be at
+  the facility, so look in the app first and enter again only what is missing. After a real change of the server's key in between (`rotate-keys.sh`),
+  everything that was sent to it is there, and the notice still comes.
 - *A known limit: the listener can be kept busy.* Somebody on the Wi-Fi who has read one live key id (the id is not secret: it stands in clear in
   front of every message) can send large bodies under it. They are refused once they have arrived, but until then they take the 120 MB for arriving
   bodies, and every phone is answered 503 `lan_busy` while it lasts. Nothing is read or changed by it, and the internet path is not touched. It was so
