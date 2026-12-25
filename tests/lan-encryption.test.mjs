@@ -236,7 +236,7 @@ test('restore: the state\'s own key is kept; the backup\'s is taken only where t
   } finally { clean(f); }
 });
 
-test('rotate-keys\' renew: a new key in place, and the settings name its public key, so the signer is recreated with it before phones hear of it', () => {
+test('rotate-keys\' renew: a new key in place and in the signer\'s settings, leaving what phones are told for correct (and refusing a signer still on the old key)', () => {
   const f = fixture();
   try {
     prepareEncryption(f.state, 'yes');
@@ -248,7 +248,7 @@ test('rotate-keys\' renew: a new key in place, and the settings name its public 
     assert.notEqual(f.key(), before);
     assert.equal(statSync(join(f.state, SERVER_KEY_FILE)).mode & 0o777, 0o640);
     assert.equal(f.settings().publicKey, f.publicKey());
-    assert.notEqual(f.said().publicKey, f.publicKey(), 'phones are told the new key only once the signer runs with it');
+    assert.notEqual(f.said().publicKey, f.publicKey(), 'renew itself leaves the statement for correct to update directly after it');
     // The signer recreated with the new key says so: phones are told the new key in place of the old.
     assert.equal(publishEncryption(f.state, healthOf(f.publicKey())), 'on');
     assert.equal(f.said().publicKey, f.publicKey());
@@ -257,6 +257,58 @@ test('rotate-keys\' renew: a new key in place, and the settings name its public 
     assert.equal(publishEncryption(f.state, healthOf(publicKeyOf(before))), 'off');
     assert.deepEqual([f.said(), f.settings()], [null, null]);
     for (const text of [run.stdout, run.stderr]) assert.equal(text.includes(before) || text.includes(f.key()), false);
+  } finally { clean(f); }
+});
+
+test('correct CLI tells phones the new key at once (leaving nothing when already current or told nothing); publish announces the new key only with WAREHOUSE_LAN_NEW_KEY=yes and an existing statement', () => {
+  const f = fixture();
+  try {
+    // Phones told nothing stay told nothing.
+    const nothing = f.run('correct', f.state);
+    assert.deepEqual([nothing.status, nothing.stdout, nothing.stderr, f.said()], [0, '', '', null]);
+    // With a statement naming the old key, correct updates it to the new key and prints the single sentence.
+    prepareEncryption(f.state, 'yes');
+    publishEncryption(f.state, healthOf(f.publicKey()));
+    const oldKey = f.key();
+    const before = f.said();
+    assert.equal(f.run('renew', f.state).status, 0);
+    const corrected = f.run('correct', f.state);
+    assert.deepEqual([corrected.status, corrected.stdout, corrected.stderr], [0, 'Phones are told the new server key from now on.\n', '']);
+    assert.deepEqual(f.said(), { instanceId: before.instanceId, publicKey: f.publicKey() });
+    assert.equal(statSync(join(f.state, STATEMENT_FILE)).mode & 0o777, 0o644);
+    assert.equal(corrected.stdout.includes(oldKey) || corrected.stdout.includes(f.key()), false);
+    // Running correct again is a quiet no-op and does not rewrite the file.
+    const ino = statSync(join(f.state, STATEMENT_FILE)).ino;
+    const again = f.run('correct', f.state);
+    assert.deepEqual([again.status, again.stdout, again.stderr], [0, '', '']);
+    assert.equal(statSync(join(f.state, STATEMENT_FILE)).ino, ino);
+    // publish CLI with an existing statement ('on'): announces the new key only when WAREHOUSE_LAN_NEW_KEY=yes.
+    const publishWith = (input, extraEnv = {}) => spawnSync(process.execPath, [cli, 'publish', f.state], {
+      input, encoding: 'utf8', timeout: 30000, env: { ...process.env, ...extraEnv },
+    });
+    const okNew = publishWith(healthOf(f.publicKey()), { WAREHOUSE_LAN_NEW_KEY: 'yes' });
+    assert.deepEqual([okNew.status, okNew.stdout, okNew.stderr], [0, 'The LAN signer runs with the new server key.\n', '']);
+    for (const extraEnv of [{ WAREHOUSE_LAN_NEW_KEY: 'no' }, { WAREHOUSE_LAN_NEW_KEY: '' }, {}]) {
+      const env = { ...process.env, ...extraEnv };
+      if (!('WAREHOUSE_LAN_NEW_KEY' in extraEnv)) delete env.WAREHOUSE_LAN_NEW_KEY;
+      const quiet = spawnSync(process.execPath, [cli, 'publish', f.state], { input: healthOf(f.publicKey()), encoding: 'utf8', timeout: 30000, env });
+      assert.deepEqual([quiet.status, quiet.stdout, quiet.stderr], [0, '', ''], JSON.stringify(extraEnv));
+    }
+    // Signer does not answer: 'unknown' warning, never the closing ok sentence.
+    const unknown = publishWith('', { WAREHOUSE_LAN_NEW_KEY: 'yes' });
+    assert.equal(unknown.status, 0);
+    assert.equal(unknown.stdout, '');
+    assert.match(unknown.stderr, /Warning: the LAN signer did not say whether it encrypts/);
+    // First-time statement ('new'): prints the new-encryption line, never the new-key closing line.
+    rmSync(join(f.state, STATEMENT_FILE));
+    const first = publishWith(healthOf(f.publicKey()), { WAREHOUSE_LAN_NEW_KEY: 'yes' });
+    assert.equal(first.status, 0);
+    assert.equal(first.stdout, 'The warehouse network is encrypted now, for every phone whose app supports it; an older app goes on as before (signed, readable). To turn that off: bash scripts/lan.sh encryption off\n');
+    // Signer says off ('off'): warning, never the closing ok sentence.
+    const off = publishWith('ok\n', { WAREHOUSE_LAN_NEW_KEY: 'yes' });
+    assert.equal(off.status, 0);
+    assert.equal(off.stdout, '');
+    assert.match(off.stderr, /Warning: the warehouse network is not encrypted: the LAN signer could not use the server key/);
   } finally { clean(f); }
 });
 

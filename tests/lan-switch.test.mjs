@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { configure } from '../scripts/configure.mjs';
 import { readEnv } from '../scripts/doctor-common.mjs';
 import {
-  autoInterface, cidrSize, cidrsOverlap, defaultRouteInterface, dockerUserExample, firewallNote, inCidr, ipv4Addresses, isPrivateIPv4, lanAddressLine,
+  LAN_START_PENDING_FILE, autoInterface, cidrSize, cidrsOverlap, defaultRouteInterface, dockerUserExample, firewallNote, inCidr, ipv4Addresses, isPrivateIPv4, lanAddressLine,
   lanAddressValue, lanCidrValue, lanChoice, lanOffText, lanOnText, lanOperatorOffText, lanPortValue, normalizeCidr, parseIPv4, probeLanKeys, probeLanSigner,
 } from '../scripts/lan-common.mjs';
 import {
@@ -1494,4 +1494,135 @@ test('setup.sh alone sets the variable, and every call of lan.sh in it is betwee
   const from = lines.indexOf('export WAREHOUSE_LAN_NEW_SIGNER=yes'), to = lines.indexOf('unset WAREHOUSE_LAN_NEW_SIGNER');
   const calls = lines.flatMap((line, at) => (/^(?!\s*#).*bash "\$ROOT\/scripts\/lan\.sh" /.test(line) ? [at] : []));
   assert.ok(calls.length > 0 && calls.every(at => at > from && at < to), `lan.sh is called at lines ${calls.map(at => at + 1)}, the variable is set at ${from + 1} and unset at ${to + 1}`);
+});
+
+// ---------------------------------------------------------------- WH-824 no. 3: config/lan-start-pending when a start finds no address
+const pendingFile = f => join(f.state, LAN_START_PENDING_FILE);
+const UP_LAN = / --profile lan up -d --no-deps --wait --wait-timeout 60 lan-signer gateway-lan$/m;
+
+test('WH-824: lan.sh start without the address leaves config/lan-start-pending (still exit 0), and follow replaces a running listener once it is back', () => {
+  assert.equal(LAN_START_PENDING_FILE, 'config/lan-start-pending');
+  const f = fixture();
+  try {
+    assert.equal(f.lan(['on', 'auto']).status, 0);
+    assert.equal(existsSync(pendingFile(f)), false);
+    // Address gone during setup or maintenance.sh off (both call lan.sh start): exit 0, pending file left.
+    const duringSetup = setupStartStep(f, { extra: { WAREHOUSE_LAN_INTERFACES: GONE } });
+    assert.equal(duringSetup.status, 0, duringSetup.stderr);
+    assert.match(duringSetup.stderr, /Warning: LAN fallback: this host no longer has 192\.168\.77\.5/);
+    assert.equal(existsSync(pendingFile(f)), true, 'setup start without address leaves pending file');
+    rmSync(pendingFile(f));
+    const duringStart = f.lan(['start'], { WAREHOUSE_LAN_INTERFACES: GONE });
+    assert.equal(duringStart.status, 0, duringStart.stderr);
+    assert.equal(existsSync(pendingFile(f)), true, 'lan.sh start without address leaves pending file');
+    // Address is back while gateway-lan is still running healthy: follow runs lan_up (without --force-recreate) and removes the pending file.
+    const from = f.calls().length;
+    const followed = f.lan(['follow'], { FAKE_LAN_STATE: 'running healthy' });
+    assert.equal(followed.status, 0, followed.stderr + followed.stdout);
+    assert.equal(lastLine(followed), 'LAN follow: started: gateway-lan is up on 192.168.77.5.');
+    const added = f.calls().slice(from);
+    assert.match(added, UP_LAN);
+    assert.deepEqual(forced(added), []);
+    assert.equal(existsSync(pendingFile(f)), false, 'successful follow removes pending file');
+    // Without the pending file and gateway-lan running healthy: follow does no up.
+    const fromQuiet = f.calls().length;
+    const quiet = f.lan(['follow'], { FAKE_LAN_STATE: 'running healthy' });
+    assert.equal(quiet.status, 0, quiet.stderr);
+    assert.equal(lastLine(quiet), 'LAN follow: none: gateway-lan is running healthy.');
+    assert.doesNotMatch(f.calls().slice(fromQuiet), /\bup -d\b/);
+    // compose.env lost the lan profile: exits before left_out, no pending file created.
+    const savedEnv = f.env();
+    writeFileSync(f.envPath, savedEnv.replace(/^COMPOSE_PROFILES=.*\n/m, ''), { mode: 0o600 });
+    assert.equal(f.lan(['start'], { WAREHOUSE_LAN_INTERFACES: GONE }).status, 0);
+    assert.equal(existsSync(pendingFile(f)), false);
+  } finally { clean(f); }
+});
+
+test('WH-824: a non-private address also leaves config/lan-start-pending, and follow refuses to start while left_out still objects', () => {
+  const f = fixture();
+  try {
+    assert.equal(f.lan(['on', 'auto']).status, 0);
+    const savedEnv = f.env();
+    writeFileSync(f.envPath, savedEnv.replace(/^LAN_BIND_IP=.*$/m, 'LAN_BIND_IP=203.0.113.7'), { mode: 0o600 });
+    const start = f.lan(['start'], moved([['ens33', '203.0.113.7']]));
+    assert.equal(start.status, 0, start.stderr);
+    assert.match(start.stderr, /not a private IPv4 address/);
+    assert.equal(existsSync(pendingFile(f)), true);
+    // hostHasAddress is true for 203.0.113.7 so followPlan returns start, but left_out refuses it and keeps the pending file.
+    const from = f.calls().length;
+    const held = f.lan(['follow'], { ...moved([['ens33', '203.0.113.7']]), FAKE_LAN_STATE: 'running healthy' });
+    assert.equal(held.status, 0, held.stderr);
+    assert.equal(lastLine(held), 'LAN follow: none: gateway-lan is running healthy.');
+    assert.doesNotMatch(f.calls().slice(from), /\bup -d\b/);
+    assert.equal(existsSync(pendingFile(f)), true);
+  } finally { clean(f); }
+});
+
+test('WH-824: lan.sh on, off and a succeeding start remove config/lan-start-pending; failed lan_up keeps it (including failed encryption fallback)', () => {
+  const f = fixture();
+  try {
+    assert.equal(f.lan(['on', 'auto']).status, 0);
+    // Failed follow keeps pending file.
+    writeFileSync(pendingFile(f), '');
+    const failFollow = f.lan(['follow'], { FAKE_LAN_STATE: 'running healthy', FAKE_FAIL_UP: 'yes' });
+    assert.equal(failFollow.status, 1);
+    assert.equal(lastLine(failFollow), 'LAN follow: failed: gateway-lan did not start.');
+    assert.equal(existsSync(pendingFile(f)), true, 'failed follow keeps pending file');
+    // Failed start keeps pending file (and still exits 0).
+    const failStart = f.lan(['start'], { FAKE_FAIL_UP: 'yes' });
+    assert.equal(failStart.status, 0);
+    assert.equal(existsSync(pendingFile(f)), true, 'failed start keeps pending file');
+    // Failed first up (unhealthy signer, no statement yet) + failed second up (without encryption): keeps pending file.
+    const failFallback = f.lan(['follow'], { ...ENCRYPTED, FAKE_LAN_STATE: 'restarting unhealthy', FAKE_FAIL_UP: 'yes' });
+    assert.equal(failFallback.status, 1);
+    assert.equal(existsSync(pendingFile(f)), true, 'failed encryption fallback keeps pending file');
+    // Failed first up (unhealthy signer, no statement yet) + succeeding second up (without encryption): removes pending file.
+    rmSync(`${join(f.scratch, 'docker.log')}.once`, { force: true });
+    const okFallback = f.lan(['follow'], { ...ENCRYPTED, FAKE_LAN_STATE: 'restarting unhealthy', FAKE_FAIL_UP_ONCE: 'yes' });
+    assert.equal(okFallback.status, 0, okFallback.stderr + okFallback.stdout);
+    assert.equal(lastLine(okFallback), 'LAN follow: started: gateway-lan is up on 192.168.77.5.');
+    assert.equal(existsSync(pendingFile(f)), false, 'succeeding encryption fallback removes pending file');
+    // Succeeding start removes pending file.
+    writeFileSync(pendingFile(f), '');
+    assert.equal(f.lan(['start']).status, 0);
+    assert.equal(existsSync(pendingFile(f)), false, 'lan.sh start removes pending file on success');
+    // lan.sh on removes pending file.
+    writeFileSync(pendingFile(f), '');
+    assert.equal(f.lan(['on', 'auto']).status, 0);
+    assert.equal(existsSync(pendingFile(f)), false, 'lan.sh on removes pending file');
+    // lan.sh off removes pending file.
+    writeFileSync(pendingFile(f), '');
+    assert.equal(f.lan(['off']).status, 0);
+    assert.equal(existsSync(pendingFile(f)), false, 'lan.sh off removes pending file');
+  } finally { clean(f); }
+});
+
+test('WH-824: config/lan-start-pending does not override the lock, upgrade-in-progress, maintenance or stopped-by-operator', () => {
+  const f = fixture();
+  try {
+    assert.equal(f.lan(['on', 'auto']).status, 0);
+    writeFileSync(pendingFile(f), '');
+    const from = f.calls().length;
+    const held = spawnSync('flock', [join(f.state, 'config/operator.lock'), 'bash', join(root, 'scripts/lan.sh'), 'follow'], {
+      encoding: 'utf8', timeout: 60000, env: { ...f.base, FAKE_LAN_STATE: 'running healthy' },
+    });
+    assert.equal(held.status, 75, held.stderr + held.stdout);
+    assert.equal(held.stdout.trim(), 'LAN follow: skipped: another operator command holds the lock.');
+    assert.equal(existsSync(pendingFile(f)), true);
+    for (const marker of ['upgrade-in-progress', 'maintenance', 'stopped-by-operator']) {
+      const file = join(f.state, 'config', marker);
+      writeFileSync(file, '');
+      const run = f.lan(['follow'], { FAKE_LAN_STATE: 'running healthy' });
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(lastLine(run), `LAN follow: skipped: config/${marker} exists.`);
+      assert.equal(existsSync(pendingFile(f)), true, marker);
+      rmSync(file);
+    }
+    assert.doesNotMatch(f.calls().slice(from), /\bup -d\b/);
+  } finally { clean(f); }
+});
+
+test('WH-824: maintenance.sh off invokes scripts/lan.sh start so a missing address leaves config/lan-start-pending', () => {
+  const text = readFileSync(join(root, 'scripts/maintenance.sh'), 'utf8');
+  assert.match(text, /bash "\$ROOT\/scripts\/lan\.sh" start/);
 });

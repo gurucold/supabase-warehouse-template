@@ -5002,6 +5002,40 @@ test('LAN follow: nothing is run while the lock is held, in maintenance, during 
   } finally { clean(h); }
 });
 
+test('LAN follow: config/lan-start-pending runs follow even while gateway-lan is running, unless blocked or off', () => {
+  const h = followHarness();
+  try {
+    const pending = join(h.state, 'config/lan-start-pending');
+    h.deps.interfaces = () => HOST_WITH_LAN;
+    // Absent pending file + running listener + host has address: nothing runs.
+    assert.deepEqual(W.lanFollow(h.ctx()), []);
+    assert.equal(followCalls(h), 0);
+    // Pending file alone while gateway-lan is running and host has address: follow runs.
+    writeFileSync(pending, '');
+    h.reply = ok('LAN follow: started: gateway-lan is up on 192.168.1.52.\n');
+    h.holdLock();
+    assert.deepEqual(W.lanFollow(h.ctx()), []);
+    h.releaseLock();
+    for (const marker of [W.maintenancePath(h.state), W.holdPath(h.state), join(h.state, RECORD_FILE)]) {
+      writeFileSync(marker, '');
+      assert.deepEqual(W.lanFollow(h.ctx()), [], marker);
+      rmSync(marker);
+    }
+    assert.equal(followCalls(h), 0, 'blocked even when lan-start-pending exists');
+    const data = W.freshState(h.clock.t);
+    assert.deepEqual(W.lanFollow(W.makeContext(h.deps, data)), []);
+    assert.equal(followCalls(h), 1, 'pending file alone triggers follow while gateway-lan is running');
+    // A failure while pending alerts lan_follow_failed and retries with backoff.
+    h.reply = { status: 1, stdout: 'LAN follow: failed: gateway-lan did not start.\n', stderr: 'fake: unhealthy\n' };
+    assert.deepEqual(W.lanFollow(W.makeContext(h.deps, data)).map(r => [r.id, r.ok]), [['lan_follow_failed', false]]);
+    assert.equal(followCalls(h), 2);
+    // With the fallback off, pending file triggers nothing.
+    writeFileSync(join(h.state, 'config/compose.env'), 'WAREHOUSE_PROJECT_NAME=warehouse-test\nLAN_ENABLED=false\nLAN_BIND_IP=192.168.1.52\n', { mode: 0o600 });
+    assert.deepEqual(W.lanFollow(h.ctx()), []);
+    assert.equal(followCalls(h), 2);
+  } finally { clean(h); }
+});
+
 test('LAN follow: a move is the alert lan_moved for an hour', () => {
   const h = followHarness();
   try {
