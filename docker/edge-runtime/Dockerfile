@@ -3,7 +3,7 @@
 # binary does not link either (ldd shows only libgcc_s, libm and libc).
 # Both FROM lines must move together: the final stage's Debian release must match
 # the upstream image's, because the binary needs that release's glibc.
-FROM supabase/edge-runtime:v1.79.3@sha256:55c8d5b432d7edf761bc1de7d28db9bc16e43de6254564be76f68c11a59c156e AS upstream
+FROM supabase/edge-runtime:v1.84.1@sha256:a2aaa904f7e51b98b5167dc7a5e7e07b60f19097fc35dfa817bced48d7a8da35 AS upstream
 
 # Same Debian release (bookworm) as the upstream image, so the binary's libc matches.
 FROM debian:bookworm-slim@sha256:7ff6ba31527b9e336162fa061746c366c4b2032f4d2cff2078bea43f78efe3f8
