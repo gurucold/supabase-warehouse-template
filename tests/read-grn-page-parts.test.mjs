@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { BadPhoto, cleanJpeg, MAX_SEGMENTS, MAX_SIDE } from '../functions/read-grn-page/jpeg.ts';
-import { buildReading, grnNumber, splitPlace, wholeNumber } from '../functions/read-grn-page/checks.ts';
+import { buildReading, grnNumber, wholeNumber } from '../functions/read-grn-page/checks.ts';
+import { placeDivider } from '../functions/read-grn-page/places.ts';
 import { matchName, MAX_CHOICES, plainDigits } from '../functions/read-grn-page/names.ts';
 import { HEADER_FIELDS, LINE_FIELDS, parseAnswer } from '../functions/read-grn-page/prompt.ts';
 
@@ -101,6 +102,8 @@ const SAMPLE_LISTS = {
     { id: 'sup-1', name: 'Arjun Mehta', also: 'A. Mehta' },
     { id: 'sup-2', name: 'Kiran Desai', also: null },
   ],
+  // The starting rack lists of migration 131, plus C3, which this fictional facility has added under "Rack buttons" (WH-810).
+  places: { floor: ['BASE', 'F1', 'F2', 'F3', 'F4'], chamber: ['C4', 'C7', 'C2', 'Anti-Ch', 'C3'] },
 };
 
 // ----- jpeg.ts --------------------------------------------------------------------------------------------------------------------------
@@ -222,8 +225,12 @@ test('buildReading leaves empty boxes empty with no marks or invented values (cr
 test('buildReading converts Gujarati digits and runs every server check (criterion 4)', () => {
   assert.equal(plainDigits('૧૨૩૪૫૬૭૮૯૦'), '1234567890');
   assert.equal(wholeNumber('૧,૨૫૦ kg'), 1250);
-  assert.deepEqual(splitPlace('12', 'BASE', 'C3'), { rack: '12', floor: 'BASE', chamber: 'C3' });
-  assert.equal(splitPlace('BAD/RACK/ZZZ'), null);
+  const divide = placeDivider(SAMPLE_LISTS.places);
+  assert.deepEqual(divide('12', 'BASE', 'C3'), { rack: '12', floor: 'BASE', chamber: 'C3', unsure: false });
+  // WH-810 (spec 3b step 3): no shape of a rack is written in the code any more, so what holds no label is the rack, joined.
+  assert.deepEqual(divide('BAD/RACK/ZZZ', '', ''), { rack: 'BADRACKZZZ', floor: '', chamber: '', unsure: false });
+  // Two floors still cannot be divided (step 5).
+  assert.equal(divide('12', 'BASE', 'F2'), null);
 
   // Today and yesterday pass without date mark; older or impossible date marks `date`.
   const todayPage = makePage({
@@ -275,9 +282,8 @@ test('buildReading converts Gujarati digits and runs every server check (criteri
   assert.equal(ok.lines[1].weight.value, null);
   assert.equal(ok.lines[1].weight.read, '25');
   assert.deepEqual(ok.lines[1].weight.marks, [{ reason: 'noWeight' }]);
-  assert.equal(ok.lines[1].rack.value, null);
-  assert.equal(ok.lines[1].rack.read, 'WEIRD!@#');
-  assert.deepEqual(ok.lines[1].rack.marks, [{ reason: 'rackParts' }]);
+  // WH-810 (spec 3b steps 3 and 8): a rack is free text; one the reader did not doubt is filled as read, without a mark.
+  assert.deepEqual(ok.lines[1].rack, { value: 'WEIRD!@#', read: null, marks: [] });
 
   // Old date, impossible date, bad vehicle, mismatched pageTotal, hardToRead, cutOff, struckOut.
   const badPage = makePage({
@@ -405,6 +411,85 @@ test('hasThrough is false without Through and true when Through is written (crit
   assert.deepEqual(withUnknownThrough.sender.marks, [{ reason: 'notInList' }]);
 });
 
+// WH-710 point 11, criterion 6a: a "Through" that is only cut off counts as empty, so the app takes the customer as the sender; the sender
+// keeps the cutOff mark. Any other doubt about the box keeps hasThrough true, as before.
+test('WH-710: a blank Through that is only cut off counts as empty and keeps cutOff on the sender (criterion 6a)', () => {
+  const read = (through, page = {}) => buildReading(makePage({ header: { from: 'Sample Farms', through }, page }), SAMPLE_LISTS, FACTS);
+  const blankSender = marks => ({ value: null, name: null, read: null, choices: [], marks });
+
+  for (const [label, through, page] of [
+    ['named in cut_off_fields', field(''), { cut_off: true, cut_off_fields: ['header.through'] }],
+    ['named without the header prefix', field(''), { cut_off: true, cut_off_fields: ['through'] }],
+    ['the reader says only that it is cut off', field('', true, 'cut off at the edge of the photo'), {}],
+    ['both', field('', true, 'Edge of photo'), { cut_off: true, cut_off_fields: ['header.through'] }],
+  ]) {
+    const reading = read(through, page);
+    assert.equal(reading.hasThrough, false, label);
+    assert.deepEqual(reading.sender, blankSender([{ reason: 'cutOff' }]), label);
+    assert.equal(reading.customer.value, 'cust-1', label);
+  }
+
+  // Any other doubt beside it, or instead of it: the box may hold something, so the sender is not taken from the customer.
+  for (const [label, through, page, marks] of [
+    ['hard to read', field('', true, 'hard to read'), {}, [{ reason: 'hardToRead' }]],
+    ['cut off and hard to read', field('', true, 'cut off, hard to read'), {}, [{ reason: 'cutOff' }]],
+    ['cut off and illegible', field('', true, 'illegible'), { cut_off_fields: ['header.through'] }, [{ reason: 'cutOff' }]],
+    ['cut off and overwritten', field('', true, 'cut off and overwritten'), {}, [{ reason: 'cutOff' }]],
+    ['cut off and struck out', field('', true, 'cut off, struck out'), {}, [{ reason: 'cutOff' }]],
+    ['from the notes', field('', true, 'from notes beside the box'), {}, [{ reason: 'fromNotes' }]],
+  ]) {
+    const reading = read(through, page);
+    assert.equal(reading.hasThrough, true, label);
+    assert.deepEqual(reading.sender, blankSender(marks), label);
+  }
+
+  // Cut off with a part of a name read: a Through, matched as any name (criterion 5).
+  const part = read(field('Alpha Trad'), { cut_off_fields: ['header.through'] });
+  assert.equal(part.hasThrough, true);
+  assert.equal(part.sender.read, 'Alpha Trad');
+  assert.ok(part.sender.marks.some(mark => mark.reason === 'cutOff'), JSON.stringify(part.sender.marks));
+  // Another box cut off says nothing about Through.
+  assert.equal(read(field(''), { cut_off_fields: ['header.remarks'] }).hasThrough, false);
+});
+
+// WH-710 point 11 with WH-817 no. 2 (spec section 3 step 8, criterion 6a): cut off and, in the same doubt, words that say something is
+// written there (faint, unclear, smudged, partly legible) is another doubt: the sender stays empty with its mark, the customer is not taken.
+test('WH-710: cut off with faint, unclear, smudged or partly legible keeps the sender empty with cutOff (criterion 6a)', () => {
+  const read = (through, page = {}) => buildReading(makePage({ header: { from: 'Sample Farms', through }, page }), SAMPLE_LISTS, FACTS);
+  const blankSender = marks => ({ value: null, name: null, read: null, choices: [], marks });
+
+  for (const [label, through, page] of [
+    ['cut off and faint', field('', true, 'cut off at the edge, faint'), {}],
+    ['cut off and unclear', field('', true, 'Cut off and unclear'), {}],
+    ['cut off and smudged', field('', true, 'edge of photo; smudged'), {}],
+    ['cut off and partly legible', field('', true, 'cut-off, partly legible'), {}],
+    ['named cut off, the doubt says faint', field('', true, 'faint'), { cut_off: true, cut_off_fields: ['header.through'] }],
+    ['named cut off, the doubt says smudged', field('', true, 'SMUDGED'), { cut_off: true, cut_off_fields: ['through'] }],
+  ]) {
+    const reading = read(through, page);
+    assert.equal(reading.hasThrough, true, label);
+    assert.deepEqual(reading.sender, blankSender([{ reason: 'cutOff' }]), label);
+    // The customer is still matched; it is only not put in as the sender.
+    assert.equal(reading.customer.value, 'cust-1', label);
+  }
+
+  // Cut off alone still counts as an empty Through (0b9d969), also as "partly cut off".
+  for (const [label, through, page] of [
+    ['cut off alone', field('', true, 'cut off'), {}],
+    ['partly cut off', field('', true, 'partly cut off at the edge of the photo'), {}],
+    ['named cut off, no doubt', field(''), { cut_off: true, cut_off_fields: ['header.through'] }],
+  ]) {
+    const reading = read(through, page);
+    assert.equal(reading.hasThrough, false, label);
+    assert.deepEqual(reading.sender, blankSender([{ reason: 'cutOff' }]), label);
+  }
+
+  // Not widened: "covered by another sheet" alone is not cut off; it is another doubt and the sender stays empty with it.
+  const covered = read(field('', true, 'covered by another sheet'));
+  assert.equal(covered.hasThrough, true);
+  assert.deepEqual(covered.sender, blankSender([{ reason: 'hardToRead' }]));
+});
+
 test('headingItem fills blank lines and keeps marks/choices ONLY on headingItem', () => {
   const page = makePage({
     lines: [
@@ -441,15 +526,22 @@ test('parseAnswer rejects malformed JSON and missing fields', () => {
 // ----- d60c03f delta rules --------------------------------------------------------------------------------------------------------------
 
 test('rackParts consolidates unsplittable place and hardToRead doubts on rack while preserving cutOff and fromNotes', () => {
-  // 1. Unsplittable string -> single rackParts mark on rack, none on floor/chamber, no hardToRead.
+  // 1. Unsplittable line -> single rackParts mark on rack, none on floor/chamber, no hardToRead. Since WH-810 (spec 3b steps 3 and 5) an
+  //    odd rack alone divides; two floors on one line are what cannot be divided.
   const unsplittable = buildReading(makePage({
-    lines: [{ particulars: 'Potato', quantity: '1', rack: 'WEIRD!@#', floor: 'F2', chamber: 'C3' }],
+    lines: [{ particulars: 'Potato', quantity: '1', rack: 'WEIRD!@#', floor: 'F2 F1', chamber: 'C3' }],
   }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
   assert.equal(unsplittable.lines[0].rack.value, null);
-  assert.equal(unsplittable.lines[0].rack.read, 'WEIRD!@# / F2 / C3');
+  assert.equal(unsplittable.lines[0].rack.read, 'WEIRD!@# / F2 F1 / C3');
   assert.deepEqual(unsplittable.lines[0].rack.marks, [{ reason: 'rackParts' }]);
-  assert.deepEqual(unsplittable.lines[0].floor.marks, []);
-  assert.deepEqual(unsplittable.lines[0].chamber.marks, []);
+  assert.deepEqual(unsplittable.lines[0].floor, { value: null, read: null, marks: [] });
+  assert.deepEqual(unsplittable.lines[0].chamber, { value: null, read: null, marks: [] });
+  const oddRack = buildReading(makePage({
+    lines: [{ particulars: 'Potato', quantity: '1', rack: 'WEIRD!@#', floor: 'F2', chamber: 'C3' }],
+  }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.deepEqual(oddRack.lines[0].rack, { value: 'WEIRD!@#', read: null, marks: [] });
+  assert.deepEqual(oddRack.lines[0].floor, { value: 'F2', read: null, marks: [] });
+  assert.deepEqual(oddRack.lines[0].chamber, { value: 'C3', read: null, marks: [] });
 
   // 2. Reader doubt on ANY of rack, floor, or chamber -> single rackParts on rack, NO hardToRead anywhere, values stay filled in.
   for (const key of ['rack', 'floor', 'chamber']) {
@@ -787,4 +879,358 @@ test('pure heading row stays as a line when covered is empty, may be struck out,
   assert.equal(cutColumn.lines[1].item.value, 'item-potato-25');
   assert.equal(cutColumn.lines[2].item.value, 'item-potato-50');
   assert.equal(cutColumn.lines[3].item.value, 'item-potato-50');
+});
+
+// ----- WH-710 points 6, 6b & 8 ----------------------------------------------------------------------------------------------------------
+
+test('WH-710 #6: individually cut-off boxes keep first line unless whole column is cut off', () => {
+  // 1a. Amount box (quantity) named for rows 0 and 1 of 3 -> 3 lines, cutOff on first, headingItem.lines [0, 1, 2].
+  const twoOfThreeQty = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[0].quantity', 'lines[1].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      { quantity: '10' },
+      { quantity: '20' },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(twoOfThreeQty.lines.length, 3);
+  assert.deepEqual(twoOfThreeQty.lines[0].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(twoOfThreeQty.lines[1].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(twoOfThreeQty.lines[2].quantity.marks, []);
+  assert.deepEqual(twoOfThreeQty.headingItem?.lines, [0, 1, 2]);
+
+  // 1b. Place box (rack) named for rows 0 and 1 of 3 -> 3 lines, cutOff on first rack, headingItem.lines [0, 1, 2].
+  const twoOfThreeRack = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[0].rack', 'lines[1].rack'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      { quantity: '10', rack: '1' },
+      { quantity: '20', rack: '2' },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(twoOfThreeRack.lines.length, 3);
+  assert.deepEqual(twoOfThreeRack.lines[0].rack.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(twoOfThreeRack.lines[1].rack.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(twoOfThreeRack.lines[2].rack.marks, []);
+  assert.deepEqual(twoOfThreeRack.headingItem?.lines, [0, 1, 2]);
+
+  // 2. Every row of 3 individually named -> treated as whole column -> 2 lines (row 0 stays heading).
+  const allThreeQty = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[0].quantity', 'lines[1].quantity', 'lines[2].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      { quantity: '10' },
+      { quantity: '20' },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(allThreeQty.lines.length, 2);
+  assert.deepEqual(allThreeQty.lines[0].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(allThreeQty.lines[1].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(allThreeQty.headingItem?.lines, [0, 1]);
+
+  // 3a. With a struck-out row NOT named -> not all listed rows named -> row 0 stays a line.
+  const struckNotNamed = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[0].quantity', 'lines[1].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      { quantity: '10' },
+      { quantity: '20', struck_out: true },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(struckNotNamed.lines.length, 2);
+  assert.deepEqual(struckNotNamed.lines[0].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(struckNotNamed.headingItem?.lines, [0, 1]);
+
+  // 3b. With the struck-out row named too -> all 3 listed rows named -> row 0 goes (heading).
+  const struckNamedToo = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[0].quantity', 'lines[1].quantity', 'lines[2].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      { quantity: '10' },
+      { quantity: '20', struck_out: true },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(struckNamedToo.lines.length, 1);
+  assert.deepEqual(struckNamedToo.lines[0].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(struckNamedToo.headingItem?.lines, [0]);
+
+  // 4. Two listed rows, both individually named -> does NOT count as whole column -> 2 lines (cut corner).
+  const twoListedBothNamed = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[0].quantity', 'lines[1].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      { quantity: '10' },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(twoListedBothNamed.lines.length, 2);
+  assert.deepEqual(twoListedBothNamed.lines[0].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(twoListedBothNamed.lines[1].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(twoListedBothNamed.headingItem?.lines, [0, 1]);
+
+  // 5. Whole-column name AND lines[0].quantity together -> row 0 stays a line.
+  const wholePlusFirst = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['quantity', 'lines[0].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      { quantity: '10' },
+      { quantity: '20' },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(wholePlusFirst.lines.length, 3);
+  assert.deepEqual(wholePlusFirst.lines[0].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(wholePlusFirst.headingItem?.lines, [0, 1, 2]);
+});
+
+test('WH-710 #6b: unread rows with individual cut-off box stay with marks; whole-column and struck-out stay dropped', () => {
+  // 6. Last of 3 rows empty with its quantity individually named -> 3 lines, cutOff on the last.
+  const lastUnreadQty = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[2].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { quantity: '20' },
+      {},
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(lastUnreadQty.lines.length, 3);
+  assert.equal(lastUnreadQty.lines[2].item.value, 'item-potato-50');
+  assert.deepEqual(lastUnreadQty.lines[2].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(lastUnreadQty.headingItem?.lines, [0, 1, 2]);
+
+  // 7a. Last of 3 rows empty and column named once ('quantity') -> 2 lines (dropped).
+  const lastUnreadWholeCol = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { quantity: '20' },
+      {},
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(lastUnreadWholeCol.lines.length, 2);
+
+  // 7b. Last of 3 rows empty and column named for every row of 3 -> 2 lines (dropped).
+  const lastUnreadAllRows = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[0].quantity', 'lines[1].quantity', 'lines[2].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { quantity: '20' },
+      {},
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(lastUnreadAllRows.lines.length, 2);
+
+  // 8. Empty struck-out row, individually named -> stays out (dropped).
+  const emptyStruckCut = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[2].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { quantity: '20' },
+      { struck_out: true },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(emptyStruckCut.lines.length, 2);
+
+  // 9. Empty row FIRST (with individual cut-off box) -> stays as line, item empty, heading still kept, headingItem.lines [1, 2].
+  const emptyFirst = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[0].quantity'] },
+    lines: [
+      {},
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { quantity: '20' },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(emptyFirst.lines.length, 3);
+  assert.equal(emptyFirst.lines[0].item.value, null);
+  assert.deepEqual(emptyFirst.lines[0].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.equal(emptyFirst.headingItem?.value, 'item-potato-50');
+  assert.deepEqual(emptyFirst.headingItem?.lines, [1, 2]);
+});
+
+test('WH-710 #6b: unread row item/packing cut-off, carried packing, after different item, alone+unread, and packing mark on content line', () => {
+  // 10. Empty row with its item box (particulars) individually cut off -> cutOff on item, NOT in headingItem.lines.
+  const unreadItemCut = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[2].particulars'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { quantity: '20' },
+      {},
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(unreadItemCut.lines.length, 3);
+  assert.equal(unreadItemCut.lines[2].item.value, null);
+  assert.deepEqual(unreadItemCut.lines[2].item.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(unreadItemCut.headingItem?.lines, [0, 1]);
+
+  // 11. Empty row with its packing box individually cut off -> cutOff on item, item empty, NOT in headingItem.lines.
+  const unreadPackingCut = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[2].packing'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { quantity: '20' },
+      {},
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(unreadPackingCut.lines.length, 3);
+  assert.equal(unreadPackingCut.lines[2].item.value, null);
+  assert.deepEqual(unreadPackingCut.lines[2].item.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(unreadPackingCut.headingItem?.lines, [0, 1]);
+
+  // 12. Empty row after a line with another packing -> carried packing gives notExact AND cutOff.
+  const unreadAfterOtherPacking = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[3].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      { quantity: '10' },
+      { packing: '25 kg Crate', quantity: '20' },
+      {},
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(unreadAfterOtherPacking.lines.length, 3);
+  assert.equal(unreadAfterOtherPacking.lines[2].item.value, 'item-potato-25');
+  assert.equal(unreadAfterOtherPacking.lines[2].item.read, null);
+  assert.deepEqual(unreadAfterOtherPacking.lines[2].item.marks, [{ reason: 'notExact' }]);
+  assert.deepEqual(unreadAfterOtherPacking.lines[2].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(unreadAfterOtherPacking.headingItem?.lines, [0]);
+
+  // 13. Empty row after a different item -> item empty, cutOff preserved.
+  const unreadAfterOtherItem = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[3].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { quantity: '20' },
+      { particulars: 'Onion', packing: '25 kg Crate', quantity: '5' },
+      {},
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(unreadAfterOtherItem.lines.length, 4);
+  assert.equal(unreadAfterOtherItem.lines[3].item.value, null);
+  assert.deepEqual(unreadAfterOtherItem.lines[3].quantity.marks, [{ reason: 'cutOff' }]);
+  assert.deepEqual(unreadAfterOtherItem.headingItem?.lines, [0, 1]);
+
+  // 14. An item alone in its row, then an empty cut-off row (2 rows) -> 2 lines, item empty on the second.
+  const aloneThenUnread = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[1].quantity'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      {},
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(aloneThenUnread.lines.length, 2);
+  assert.equal(aloneThenUnread.headingItem, null);
+  assert.equal(aloneThenUnread.lines[0].item.value, 'item-potato-50');
+  assert.equal(aloneThenUnread.lines[1].item.value, null);
+  assert.deepEqual(aloneThenUnread.lines[1].quantity.marks, [{ reason: 'cutOff' }]);
+
+  // 15. A line with content but no item whose packing box is individually cut off -> packing cutOff mark stands on item.
+  const contentNoItemPackingCut = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[1].packing'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { quantity: '20' },
+      { particulars: 'Onion', packing: '25 kg Crate', quantity: '5' },
+      { quantity: '8' },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(contentNoItemPackingCut.lines.length, 4);
+  assert.equal(contentNoItemPackingCut.headingItem?.value, 'item-potato-50');
+  assert.deepEqual(contentNoItemPackingCut.headingItem?.marks, [{ reason: 'cutOff' }]);
+
+  const afterOtherNoItemPackingCut = buildReading(makePage({
+    page: { cut_off: true, cut_off_fields: ['lines[2].packing'] },
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag', quantity: '10' },
+      { particulars: 'Onion', packing: '25 kg Crate', quantity: '5' },
+      { quantity: '8' },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(afterOtherNoItemPackingCut.lines.length, 3);
+  assert.equal(afterOtherNoItemPackingCut.headingItem, null);
+  assert.equal(afterOtherNoItemPackingCut.lines[2].item.value, null);
+  assert.deepEqual(afterOtherNoItemPackingCut.lines[2].item.marks, [{ reason: 'cutOff' }]);
+});
+
+test('WH-710 #8: exact match sets read to null and API_CONTRACT wording matches checks.ts rules', () => {
+  // Exact match on customer (only case/spaces/punctuation differ) -> read is null, no notExact mark.
+  const exactCustomer = buildReading(makePage({
+    header: { from: '  sample-farms!  ' },
+  }), SAMPLE_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(exactCustomer.customer.value, 'cust-1');
+  assert.equal(exactCustomer.customer.name, 'Sample Farms');
+  assert.equal(exactCustomer.customer.read, null);
+  assert.deepEqual(exactCustomer.customer.marks, []);
+
+  // Exact match on carried packing line -> read is null, notExact mark stands.
+  const exactCarried = buildReading(makePage({
+    lines: [
+      { particulars: 'Potato', packing: '50 kg Bag' },
+      { packing: '25 kg Crate', quantity: '10' },
+      { quantity: '20' },
+    ],
+  }), MULTI_PACK_LISTS, { today: '2026-12-22', numberUsed: false });
+  assert.equal(exactCarried.headingItem, null);
+  assert.equal(exactCarried.lines[2].item.value, 'item-potato-25');
+  assert.equal(exactCarried.lines[2].item.read, null);
+  assert.deepEqual(exactCarried.lines[2].item.marks, [{ reason: 'notExact' }]);
+});
+
+// ----- WH-809: the extra letter on the paper (spec register-number-letter.md, criteria 1, 2, 8, 9, 11, 12; server side) ---------------
+const FACTS = { today: '2026-12-22', numberUsed: false };
+const numberOf = (header, facts, page = {}) => buildReading(makePage({ header, page }), SAMPLE_LISTS, { ...FACTS, ...facts }).grnNumber;
+
+test('WH-809: with no fill (no letter, another scheme, a database before the rule) the number is exactly as before', () => {
+  for (const fill of [undefined, null]) {
+    const facts = fill === undefined ? {} : { fill };
+    assert.deepEqual(numberOf({ grn_prefix: 'AA', grn_number: '283' }, facts), { value: 'AA283', read: null, marks: [] });
+    assert.deepEqual(numberOf({ grn_prefix: 'AA', grn_number: '283' }, { ...facts, numberUsed: true }), { value: 'AA283', read: null, marks: [{ reason: 'numberUsed' }] });
+    assert.deepEqual(numberOf({ grn_prefix: 'AA', grn_number: field('283', true, 'faint ink') }, facts), { value: 'AA283', read: null, marks: [{ reason: 'hardToRead' }] });
+    assert.deepEqual(numberOf({ grn_prefix: 'AA', grn_number: '283' }, { ...facts, numberUsed: true }, { cut_off_fields: ['grn_number'] }),
+      { value: 'AA283', read: null, marks: [{ reason: 'numberUsed' }, { reason: 'cutOff' }] });
+    assert.deepEqual(numberOf({ grn_prefix: 'A A', grn_number: '૨૮૩' }, facts), { value: 'AA283', read: null, marks: [] });
+    assert.deepEqual(numberOf({}, facts), { value: null, read: null, marks: [] });
+    assert.deepEqual(numberOf({ grn_number: '28 3 ?' }, facts), { value: null, read: '28 3 ?', marks: [{ reason: 'hardToRead' }] });
+    assert.equal('onPage' in numberOf({ grn_prefix: 'AA', grn_number: '283' }, facts), false);
+  }
+});
+
+test('WH-809: a changed number without a mark carries what the page says as onPage, never as read', () => {
+  const number = numberOf({ grn_prefix: 'AA', grn_number: '283' }, { fill: { number: 'A0283', mark: false } });
+  assert.deepEqual(number, { value: 'A0283', read: null, marks: [], onPage: 'AA283' });
+});
+
+test('WH-809: with any mark the filled number carries what the page says as read and no onPage', () => {
+  const cases = [
+    // The rule's own mark (a letter that is not the current one, 0, above the numbers per letter, the extra letter missing, anything else).
+    [{ grn_prefix: 'AB', grn_number: '283' }, { fill: { number: 'B0283', mark: true } }, {}, { value: 'B0283', read: 'AB283', marks: [{ reason: 'hardToRead' }] }],
+    [{ grn_prefix: 'A', grn_number: '283' }, { fill: { number: 'A0283', mark: true } }, {}, { value: 'A0283', read: 'A283', marks: [{ reason: 'hardToRead' }] }],
+    // As read, marked: read is the same as value.
+    [{ grn_number: '283' }, { fill: { number: '283', mark: true } }, {}, { value: '283', read: '283', marks: [{ reason: 'hardToRead' }] }],
+    // "This GRN number is already used", about the number filled in.
+    [{ grn_prefix: 'AA', grn_number: '283' }, { numberUsed: true, fill: { number: 'A0283', mark: false } }, {}, { value: 'A0283', read: 'AA283', marks: [{ reason: 'numberUsed' }] }],
+    // The reader's own doubt, and a cut-off box: the number is changed the same way and keeps that mark.
+    [{ grn_prefix: 'AA', grn_number: field('283', true, 'faint ink') }, { fill: { number: 'A0283', mark: false } }, {}, { value: 'A0283', read: 'AA283', marks: [{ reason: 'hardToRead' }] }],
+    [{ grn_prefix: 'AA', grn_number: '283' }, { fill: { number: 'A0283', mark: false } }, { cut_off_fields: ['grn_number'] }, { value: 'A0283', read: 'AA283', marks: [{ reason: 'cutOff' }] }],
+    // Two reasons for hardToRead give one mark; every mark at once keeps its order.
+    [{ grn_prefix: 'AB', grn_number: field('283', true, 'smudged') }, { numberUsed: true, fill: { number: 'B0283', mark: true } }, { cut_off_fields: ['grn_number'] },
+      { value: 'B0283', read: 'AB283', marks: [{ reason: 'numberUsed' }, { reason: 'cutOff' }, { reason: 'hardToRead' }] }],
+  ];
+  for (const [header, facts, page, expected] of cases) {
+    const number = numberOf(header, facts, page);
+    assert.deepEqual(number, expected, JSON.stringify(header));
+    assert.equal('onPage' in number, false, JSON.stringify(header));
+  }
+});
+
+test('WH-809: a number that could not be read stays as today whatever fill says', () => {
+  assert.deepEqual(numberOf({ grn_number: '28 3 ?' }, { fill: { number: 'A0283', mark: false } }), { value: null, read: '28 3 ?', marks: [{ reason: 'hardToRead' }] });
+  assert.deepEqual(numberOf({}, { fill: { number: 'A0283', mark: false } }), { value: null, read: null, marks: [] });
+});
+
+test('WH-809: no new reason: every mark of a filled number is one an app of today knows', () => {
+  const known = new Set(['numberUsed', 'hardToRead', 'cutOff', 'fromNotes']);
+  for (const fill of [{ number: 'A0283', mark: false }, { number: 'B0283', mark: true }]) {
+    for (const numberUsed of [false, true]) {
+      const number = numberOf({ grn_prefix: 'AA', grn_number: field('283', true, 'from notes beside it') }, { numberUsed, fill });
+      for (const mark of number.marks) assert.ok(known.has(mark.reason), mark.reason);
+      assert.deepEqual(Object.keys(number).sort(), ['marks', 'read', 'value']);
+    }
+  }
 });

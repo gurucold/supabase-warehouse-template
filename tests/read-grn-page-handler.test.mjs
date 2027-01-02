@@ -88,6 +88,13 @@ function makeDeps({
       }
       if (name === 'search_items_autocomplete') return jsonResp({ items: [{ id: 'i-1', name: 'Potato', packaging: '50 kg Bag', track_weight: true }] });
       if (name === 'get_supervisors') return jsonResp({ success: true, data: [{ id: 's-1', name: 'Arjun Mehta', display_name: 'A. Mehta' }] });
+      // The rack lists as migration 131 starts them (docs/API_CONTRACT.md, "Rack presets"); WH-810 reads them at each reading.
+      if (name === 'get_rack_presets') {
+        return jsonResp({
+          success: true, floor: ['BASE', 'F1', 'F2', 'F3', 'F4'], chamber: ['C4', 'C7', 'C2', 'Anti-Ch'],
+          version: 1, updated_at: '2026-12-01T00:00:00Z', max_label_length: 12, max_per_list: 20,
+        });
+      }
       return jsonResp({ code: '404' }, 404);
     },
     log: line => logs.push(line),
@@ -328,6 +335,8 @@ test('ask sends ANTHROPIC_API_KEY only in header to api.anthropic.com with no cu
     assert.equal(seen[0].body.includes(FAKE_KEY), false);
     assert.equal(seen[0].body.includes('Sample Farms'), false);
     assert.equal(seen[0].body.includes('Alpha Traders'), false);
+    // WH-810 criterion 27: the question carries none of the rack lists' labels.
+    for (const label of ['Anti-Ch', 'BASE']) assert.equal(seen[0].body.includes(label), false, label);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -378,4 +387,154 @@ test('set-capability toggles registerPhoto on and off cleanly', () => {
   } finally {
     rmSync(stateDir, { recursive: true, force: true });
   }
+});
+
+// ----- WH-809: the extra letter on the paper, the function's side (spec register-number-letter.md, criteria 1, 5, 7, 12; upgrade order) ---
+// register_photo_check of a database with migration "register_number_letter" adds `fill` where the paper prints an extra letter; one before it,
+// or one without a letter, answers as before. The function sends what was read and fills in what comes back.
+async function readWith(checkData, header = { grn_prefix: 'AA', grn_number: '283' }) {
+  const order = [];
+  const sent = [];
+  const asked = [];
+  const res = await handle(makeReq(), makeDeps({
+    order,
+    askFn: async (...args) => { asked.push(args); return makePageJson({ header }); },
+    rpcHandlers: {
+      register_photo_check: args => {
+        sent.push(args);
+        if (!('p_gr_no' in args)) return jsonResp({ success: true, data: { limit: 60, used: 0, reached: false, number_used: null } });
+        return jsonResp({ success: true, data: { limit: 60, used: 0, reached: false, ...checkData(args.p_gr_no) } });
+      },
+    },
+  }));
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  return { number: body.reading.grnNumber, order, sent, asked };
+}
+
+test('WH-809: a database before the rule (no fill): the number is filled in as read and number_used is about it', async () => {
+  const before = await readWith(() => ({ number_used: false }));
+  assert.deepEqual(before.number, { value: 'AA283', read: null, marks: [] });
+  const used = await readWith(no => ({ number_used: no === 'AA283' }));
+  assert.deepEqual(used.number, { value: 'AA283', read: null, marks: [{ reason: 'numberUsed' }] });
+  assert.deepEqual(before.sent.map(a => a.p_gr_no ?? null), [null, 'AA283'], 'the number is sent as read');
+});
+
+test('WH-809: a database with the rule: the number of fill is filled in, onPage without a mark, read with one', async () => {
+  const plain = await readWith(() => ({ number_used: false, fill: { number: 'A0283', mark: false, number_used: false } }));
+  assert.deepEqual(plain.number, { value: 'A0283', read: null, marks: [], onPage: 'AA283' });
+  const marked = await readWith(() => ({ number_used: false, fill: { number: 'B0283', mark: true, number_used: false } }), { grn_prefix: 'AB', grn_number: '283' });
+  assert.deepEqual(marked.number, { value: 'B0283', read: 'AB283', marks: [{ reason: 'hardToRead' }] });
+  const hyphen = await readWith(() => ({ number_used: false, fill: { number: 'A0283', mark: false, number_used: false } }), { grn_prefix: 'AA-', grn_number: '283' });
+  assert.deepEqual(hyphen.sent.at(-1), { p_gr_no: 'AA-283' }, 'the hyphen goes to the database as read');
+  assert.deepEqual(hyphen.number, { value: 'A0283', read: null, marks: [], onPage: 'AA-283' });
+});
+
+test('WH-809: "already used" is about the number filled in, not about what was read', async () => {
+  const filledUsed = await readWith(() => ({ number_used: false, fill: { number: 'A0283', mark: false, number_used: true } }));
+  assert.deepEqual(filledUsed.number, { value: 'A0283', read: 'AA283', marks: [{ reason: 'numberUsed' }] });
+  const readUsed = await readWith(() => ({ number_used: true, fill: { number: 'A0283', mark: false, number_used: false } }));
+  assert.deepEqual(readUsed.number, { value: 'A0283', read: null, marks: [], onPage: 'AA283' });
+});
+
+test('WH-809: a fill that is not one (no text number) is passed over: the number as read', async () => {
+  for (const fill of [null, 'A0283', { number: 283, mark: false }, { mark: true }, []]) {
+    const odd = await readWith(() => ({ number_used: true, fill }));
+    assert.deepEqual(odd.number, { value: 'AA283', read: null, marks: [{ reason: 'numberUsed' }] }, JSON.stringify(fill));
+  }
+});
+
+test('WH-809: the letter never reaches the reader: the question is asked before the number is checked, with the photo and the key only', async () => {
+  const run = await readWith(() => ({ number_used: false, fill: { number: 'A0283', mark: false, number_used: false } }));
+  assert.equal(run.asked.length, 1);
+  assert.equal(run.asked[0].length, 3);
+  assert.ok(run.asked[0][0] instanceof Uint8Array);
+  assert.equal(run.asked[0][1], FAKE_KEY);
+  assert.ok(run.asked[0][2] instanceof AbortSignal);
+  assert.ok(run.order.indexOf('ask') < run.order.lastIndexOf('rpc:register_photo_check'), run.order.join(','));
+});
+
+// ----- WH-810: the facility's own rack lists (spec grn-register-photo.md 3b, steps 1 and 7, criteria 23 and 27) ------------------------
+
+const placePage = () => makePageJson({ lines: [{ particulars: 'Potato', quantity: '2', rack: 'R12', floor: 'upper', chamber: 'room 2' }] });
+
+test('WH-810: the lines are divided by the lists get_rack_presets answers, read with the caller\'s own token (criterion 23)', async () => {
+  const seen = [];
+  const res = await handle(makeReq(), makeDeps({
+    askFn: async () => placePage(),
+    rpcHandlers: {
+      get_rack_presets: (args, init) => {
+        seen.push({ args, authorization: new Headers(init.headers).get('Authorization') });
+        return jsonResp({ success: true, floor: ['Ground', 'Upper'], chamber: ['Room 1', 'Room 2'], version: 3 });
+      },
+    },
+  }));
+  assert.equal(res.status, 200);
+  const { reading } = await res.json();
+  assert.deepEqual(reading.lines[0].rack, { value: 'R12', read: null, marks: [] });
+  assert.deepEqual(reading.lines[0].floor, { value: 'Upper', read: null, marks: [] });
+  assert.deepEqual(reading.lines[0].chamber, { value: 'Room 2', read: null, marks: [] });
+  assert.deepEqual(seen, [{ args: {}, authorization: 'Bearer fictional-jwt' }], 'read once, with the caller\'s token and no arguments');
+});
+
+// What becomes of words in the floor or chamber box that match no label (rack, mark) is open: High review Medium M1, WH-810 rework 1. These
+// two tests pin only that such words are no floor or chamber.
+test('WH-810: with the starting lists the same line has no floor or chamber of its own', async () => {
+  const res = await handle(makeReq(), makeDeps({ askFn: async () => placePage() }));
+  assert.equal(res.status, 200);
+  const { reading } = await res.json();
+  assert.equal(reading.lines[0].floor.value, null);
+  assert.equal(reading.lines[0].chamber.value, null);
+});
+
+test('WH-810: lists that cannot be read fail the page as the customer list does (step 7)', async () => {
+  const cases = [
+    ['older backend, PGRST202', () => jsonResp({ code: 'PGRST202', message: 'not found' }, 404), 502, 'READ_FAILED'],
+    ['refused', () => jsonResp({ success: false, error: 'Customer access denied' }), 502, 'READ_FAILED'],
+    ['floor not a list', () => jsonResp({ success: true, floor: 'BASE', chamber: [] }), 502, 'READ_FAILED'],
+    ['chamber missing', () => jsonResp({ success: true, floor: ['F1'] }), 502, 'READ_FAILED'],
+    ['not JSON', () => new Response('<html>', { status: 200 }), 502, 'READ_FAILED'],
+    ['permission refused', () => jsonResp({ code: '42501', message: 'Staff access required' }, 403), 403, 'NOT_ALLOWED'],
+  ];
+  for (const [label, reply, status, code] of cases) {
+    // The customer list failing the same way gives the same answer: the lists are one step.
+    for (const failing of ['get_rack_presets', 'search_customers']) {
+      const res = await handle(makeReq(), makeDeps({ askFn: async () => placePage(), rpcHandlers: { [failing]: reply } }));
+      assert.equal(res.status, status, `${failing}: ${label}`);
+      const body = await res.json();
+      assert.equal(body.success, false, `${failing}: ${label}`);
+      assert.equal(body.code, code, `${failing}: ${label}`);
+      assert.equal('reading' in body, false, `${failing}: ${label}`);
+    }
+  }
+});
+
+test('WH-810: empty lists are read, not refused: no floor or chamber is found (both lists emptied)', async () => {
+  const res = await handle(makeReq(), makeDeps({
+    askFn: async () => placePage(),
+    rpcHandlers: { get_rack_presets: () => jsonResp({ success: true, floor: [], chamber: [] }) },
+  }));
+  assert.equal(res.status, 200);
+  const { reading } = await res.json();
+  assert.equal(reading.lines[0].floor.value, null);
+  assert.equal(reading.lines[0].chamber.value, null);
+});
+
+test('WH-810: the lists are never sent to the reader: it is asked with the photo and key only, before they are read (criterion 27)', async () => {
+  const order = [];
+  const asked = [];
+  const res = await handle(makeReq(), makeDeps({
+    order,
+    askFn: async (...args) => { asked.push(args); return placePage(); },
+    rpcHandlers: { get_rack_presets: () => jsonResp({ success: true, floor: ['Upper Deck Zq'], chamber: ['Room Zq 2'] }) },
+  }));
+  assert.equal(res.status, 200);
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].length, 3);
+  assert.ok(asked[0][0] instanceof Uint8Array);
+  assert.equal(asked[0][1], FAKE_KEY);
+  assert.ok(asked[0][2] instanceof AbortSignal);
+  assert.ok(order.indexOf('ask') >= 0 && order.indexOf('ask') < order.indexOf('rpc:get_rack_presets'), order.join(','));
+  const photoText = Buffer.from(asked[0][0]).toString('latin1');
+  assert.equal(photoText.includes('Zq'), false);
 });

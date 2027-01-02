@@ -592,6 +592,8 @@ test('WSL drive check: nothing off WSL; at exactly 20 GiB passes; below it an er
 
 // ---- the LAN fallback checks (scripts/lan.mjs, lanChecks), as doctor reports them ---------------------------------------------------
 import { lanDoctor, lanReport } from '../scripts/doctor.mjs';
+import { chooseEncryption, prepareEncryption, publishEncryption, withdrawEncryption } from '../scripts/lan-encryption.mjs';
+import { QRENCODE_MISSING } from '../scripts/lan.mjs';
 
 const LAN_HOST = [{ name: 'ens33', address: '192.168.1.52', prefix: 24, cidr: '192.168.1.0/24', defaultRoute: true }];
 const LAN_ENV = { LAN_ENABLED: 'true', LAN_BIND_IP: '192.168.1.52', LAN_HTTP_PORT: '8080', LAN_CIDR: '192.168.1.0/24', COMPOSE_PROFILES: 'lan', WAREHOUSE_PROJECT_NAME: 'warehouse-test', ANON_KEY: 'unit.anon.key' };
@@ -650,7 +652,36 @@ test('doctor --lan: the address and a closing line when it works; an error namin
     assert.match(await lanDoctor(lanOptions()), /^The LAN fallback is off: it was turned off on this server \(bash scripts\/lan\.sh off\)/);
     rmSync(join(scratch, 'sys'), { recursive: true });
     writeFileSync(envPath, `${base.replace(/^LAN_ENABLED=.*$/m, 'LAN_ENABLED=true').replace(/^LAN_BIND_IP=.*$/m, 'LAN_BIND_IP=192.168.1.52').replace(/^LAN_CIDR=.*$/m, 'LAN_CIDR=192.168.1.0/24')}COMPOSE_PROFILES=lan\n`, { mode: 0o600 });
-    assert.equal(await lanDoctor(lanOptions({ fetchImpl: async () => answer })), 'LAN address for the app: http://192.168.1.52:8080\nThe LAN fallback answers from this host as this installation.');
+    // WH-701 (91f6cd9): setup made the server key, but no signer has said yet that it encrypts, so phones are not told: a warning, never a failure.
+    const notEncrypted = 'Warning: The warehouse network is not encrypted: what phones send there is signed, and can be read on the Wi-Fi. Run: bash scripts/lan.sh start, which turns the encryption on or says why it cannot.';
+    assert.equal(await lanDoctor(lanOptions({ fetchImpl: async () => answer })), `LAN address for the app: http://192.168.1.52:8080\n${notEncrypted}\nThe LAN fallback answers from this host as this installation.`);
+    // Once phones are told, the signer's key proof is asked (without its headers, a 403 lan_malformed); qrencode is looked for.
+    const settings = prepareEncryption(state, 'yes');
+    assert.deepEqual(settings, { on: true, created: false, reason: null });
+    const publicKey = JSON.parse(readFileSync(join(state, 'config/lan-encryption/settings.json'), 'utf8')).publicKey;
+    assert.equal(publishEncryption(state, `ok encrypted ${publicKey}\n`), 'new');
+    const asked = [];
+    const proofAnswer = code => ({ ok: false, status: 403, headers: new Headers(), json: async () => ({ code }) });
+    const withProof = code => async url => {
+      if (new URL(url).pathname !== '/lan/2/proof') return answer;
+      asked.push('/lan/2/proof');
+      return proofAnswer(code);
+    };
+    const encryptedDoctor = code => lanDoctor(lanOptions({ fetchImpl: withProof(code) }));
+    assert.equal(await encryptedDoctor('lan_malformed'), 'LAN address for the app: http://192.168.1.52:8080\nThe LAN fallback answers from this host as this installation.');
+    assert.deepEqual(asked, ['/lan/2/proof']);
+    // A signer that does not encrypt while phones are told it does: a failure, with the command.
+    await assert.rejects(encryptedDoctor('lan_not_signed'), /LAN fallback: phones are told that the warehouse network is encrypted, but the LAN signer does not encrypt \(http:\/\/192\.168\.1\.52:8080\/lan\/2\/proof answered lan_not_signed\)[^]*Run: bash scripts\/lan\.sh start\./);
+    // qrencode missing: a warning naming it.
+    const noQr = lanOptions({ fetchImpl: withProof('lan_malformed'), run: (command, args) => ({ ok: !(command === 'bash' && args.join(' ') === '-c command -v qrencode'), output: '192.168.1.52:8080->8080/tcp\n' }) });
+    assert.equal(await lanDoctor(noQr), `LAN address for the app: http://192.168.1.52:8080\nWarning: ${QRENCODE_MISSING}\nThe LAN fallback answers from this host as this installation.`);
+    // Turned off by the operator: no warning, and the proof is not asked.
+    chooseEncryption(state, false);
+    asked.length = 0;
+    assert.equal(await encryptedDoctor('lan_not_signed'), 'LAN address for the app: http://192.168.1.52:8080\nThe LAN fallback answers from this host as this installation.');
+    assert.deepEqual(asked, []);
+    chooseEncryption(state, true);
+    withdrawEncryption(state);
     // The instance id of the manifest is the one compared.
     await assert.rejects(lanDoctor(lanOptions()), /LAN fallback: http:\/\/192\.168\.1\.52:8080 answers, but not as this installation \(instanceId differs\)\./);
     await assert.rejects(lanDoctor(lanOptions({ interfaces: [], fetchImpl: async () => answer })), /LAN fallback: LAN_BIND_IP 192\.168\.1\.52 is not an address of this host/);

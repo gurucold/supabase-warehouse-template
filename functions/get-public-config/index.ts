@@ -3,6 +3,7 @@ import { securityHeaders } from '../_shared/security-headers.ts';
 import { publicBaseUrl } from '../_shared/public-url.ts';
 import { advertisedCentralLogin } from '../_shared/https-address.ts';
 import { AppCompatError, parseMinimumClientVersion, parseRelease } from '../_shared/release-info.ts';
+import { EncryptionStatementError, publishedEncryption, serverKeyFor } from '../_shared/network-encryption.ts';
 
 type InstanceManifest = {
   schemaVersion: number;
@@ -30,6 +31,8 @@ async function readInstanceManifest(origin: string): Promise<InstanceManifest> {
   // An instance.json written before the payments or the sync capability (WH-297) has no such key: it is off, the default of a new
   // installation. Reading a register page (WH-706) is offered only when the server also has its key: the router says so.
   manifest.capabilities = { payments: false, sync: false, ...manifest.capabilities, registerPhoto: Deno.env.get('REGISTER_PHOTO_READY') === 'true' };
+  // Said below from what the server does, never from this file.
+  delete manifest.capabilities.lanEncryption;
   return manifest;
 }
 
@@ -59,6 +62,9 @@ Deno.serve(async (req: Request) => {
       jwksUrl: Deno.env.get('CENTRAL_JWKS_URL'), jwksFile: Deno.env.get('CENTRAL_JWKS_FILE'),
       localCode: Deno.env.get('CENTRAL_LOCAL_CODE'),
     });
+    // Encrypted messages on the warehouse network (WH-701): said only while they work, with the key a phone seals its code sign-in to.
+    const encryption = publishedEncryption(Deno.env.get('ENCRYPTION_JSON'));
+    if (encryption && encryption.instanceId !== instance.instanceId) throw new EncryptionStatementError('network-encryption.json names another facility');
     const anonKey = Deno.env.get('SUPABASE_ANON_KEY');
     if (!anonKey) throw new Error('Missing anon key');
     // The anon key only: get_public_config (migration 123) reads the two tables as its owner and returns just these fields.
@@ -70,7 +76,8 @@ Deno.serve(async (req: Request) => {
       instanceId: instance.instanceId, displayName: instance.displayName,
       companyName: instance.companyName, canonicalOrigin: instance.canonicalOrigin,
       // Migration 172: payments follow the facility's "Record payments" setting in the database (Charging screen), not instance.json.
-      capabilities: { ...instance.capabilities, payments: config.record_payments === true }, supportedApiVersions: instance.supportedApiVersions,
+      capabilities: { ...instance.capabilities, payments: config.record_payments === true, ...(encryption ? { lanEncryption: true } : {}) },
+      ...serverKeyFor(req, baseUrl, encryption), supportedApiVersions: instance.supportedApiVersions,
       minimumClientVersion, backendRelease: release.backendRelease, schemaHead: release.schemaHead,
       maintenanceMode: false, // fixed: apps before WH-28 reject a config without it; the "upgrading" 503 is the only signal
       centralLogin,
@@ -84,7 +91,8 @@ Deno.serve(async (req: Request) => {
   } catch (error) {
     console.error('Public configuration failed:', error instanceof Error ? error.message : 'unknown error');
     // Fails closed (a wrong minimum would mislead every phone), with the cause named: setup.sh writes the file on every run.
-    const reason = error instanceof AppCompatError ? 'app-compat.json is missing or invalid in the state\'s public directory; run setup.sh again' : 'finish migrations and seed first';
+    const reason = error instanceof AppCompatError ? 'app-compat.json is missing or invalid in the state\'s public directory; run setup.sh again'
+      : error instanceof EncryptionStatementError ? 'network-encryption.json is invalid in the state\'s public directory; run setup.sh again' : 'finish migrations and seed first';
     return new Response(JSON.stringify({ success: false, error: `Backend configuration unavailable; ${reason}` }), {
       status: 503, headers: { ...securityHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
     });

@@ -87,6 +87,7 @@ caught only by the live comparison of the release checklist, which runs against 
 | `backendRelease` | `public/release.json`: the tag (or `git describe --tags --always`) of the checkout `setup.sh` ran from, `unknown` for a source archive without `.git`. `null` when the file is absent. |
 | `schemaHead` | `public/release.json`: the name of the newest applied migration. `null` when the file is absent. |
 | `version` | `api_configurations.app_version`, seeded `0.2.0` and not updated by releases. Do not use it as the backend's version. |
+| `capabilities.lanEncryption`, `lanServerKey` | Only while the warehouse network is encrypted: `true`, and the server's public key ([Encryption on the LAN path](#encryption-on-the-lan-path-wh-701-migration-323), item 7). |
 | `maintenanceMode` | Always `false` (WH-28). The "upgrading" 503 from the gateway is the only upgrade signal; the key stays only because apps before WH-28 reject a configuration without it. `get-config` carries the same fixed `features.maintenanceMode`. The `api_configurations.maintenance_mode` column and the `maintenance_mode` key of `get_public_config` are no longer read by any function. |
 
 `get-config` (signed in) reports the same `backendRelease` as `data.environment.backendRelease`. `release.json` holds, besides those two,
@@ -444,7 +445,7 @@ For a worker whose session has ended while neither the association's sign-in nor
 facility's server (`scripts/break-glass-admin.sh <number>`: administrator, supervisor or staff, never a customer); the app's Sign in screen
 has the link "Sign in with a code from your facility", which asks for the facility, the mobile number and the code.
 
-- **Request.** `POST {facility}/functions/v1/operator-otp/break-glass`, no session needed (public like `verify`), JSON `{"phone_number": "9XXXXXXXXX" (10 digits, `91` or `+91` allowed), "code": "NNNNNN" (six digits)}`. It may go over the LAN path (plain HTTP): the code is single use and valid 10 minutes, and nothing else restricts the transport.
+- **Request.** `POST {facility}/functions/v1/operator-otp/break-glass`, no session needed (public like `verify`), JSON `{"phone_number": "9XXXXXXXXX" (10 digits, `91` or `+91` allowed), "code": "NNNNNN" (six digits)}`. It may go over the LAN path (plain HTTP): the code is single use and valid 10 minutes, and nothing else restricts the transport. To a server that says it encrypts, an app sends it there only sealed ([Encryption on the LAN path](#encryption-on-the-lan-path-wh-701-migration-323), item 6).
 - **Success, 200.** The shape of `verify`: `{"success": true, "data": {"action": "login", "user": {...the user_profiles row...}, "session": {"access_token", "expires_at", "expires_in", "token_type", "refresh_token", "session_ends_at"}}}`. The app stores it as after any facility sign-in.
 - **Session length the app must respect.** The session ends **24 hours** after this sign-in (`session.session_ends_at`, an ISO timestamp), whatever the use. `refresh_jwt_token` keeps working until then and never extends the end; afterwards a refresh is refused (the data answer `{success:false, message:'Invalid refresh token'}` or the raised `Session expired`, both already "sign in again"), and signed-in calls answer 42501 "Session expired or revoked". The app signs the worker out at `session_ends_at` (or on that refusal) and shows the Sign in screen.
 - **Refusals.** `{"success": false, "error": "<text>", "code": "<code>"}`: `invalid_code` 400 (wrong code, no code open, an unknown number, or the number of a customer or other non-worker, all answered alike so that a probe learns nothing; "Invalid facility code"), `code_used` 400, `code_expired` 400, `code_locked` 400 (five wrong tries ended it; all three: ask the operator for a new code; these three are answered only to someone who presents the code that was issued, a wrong code always gets `invalid_code`). There is no `customer_not_allowed`: a customer can never sign in with a code, and gets `invalid_code`. `rate_limited` 429 (the per-address failed-verification limit, as `verify`: "Too many OTP requests. Try again later."), `invalid_request` 400 (the number or code is malformed), 503 when the facility is not in operator mode or the database does not answer. Every refusal except `rate_limited` and `invalid_request` counts as a failed verification of the caller's address.
@@ -642,12 +643,12 @@ unchanged. It replaces rule 2 of the hand-off below (the `instanceId` probe) wit
    | 403 | `lan_key_unknown` | no | the key id is not a live session's |
    | 403 | `lan_signature` | no | the signature does not match |
    | 413 | `lan_body_too_large` | no | body over 50 MB (or over the limit of an unsigned request) |
-   | 503 | `lan_key_lookup`, `lan_busy` | no | the key could not be read; too much in memory |
+   | 503 | `lan_key_lookup`, `lan_busy` | no | the key could not be read; no room in memory for the body (after up to 10 s of waiting), or the upload was too slow (over 2 minutes in all) |
    | 403 | `lan_time` | yes | `X-Lan-Time` more than 300 s from the server's clock, or before the signer started (never after the latest time it accepted before a restart) |
    | 403 | `lan_request_target` | yes | the target is not in canonical form |
    | 403 | `lan_replayed` | yes | the key id and request id were used in the last 10 minutes |
    | 403 | `lan_session_mismatch` | yes | the bearer token is another session's |
-   | 503 | `lan_busy` | yes | too many request ids remembered |
+   | 503 | `lan_busy` | yes | too many request ids remembered, or no room in memory to pass the request on or for its answer. In the last case the request has run: `lan_busy` never says that nothing was done |
    | 503 | `lan_state` | yes | the signer could not record the request's time (its replay mark); nothing was passed on |
    | 502, 504 | `lan_upstream`, `lan_answer_too_large`, `lan_timeout` | yes | the inner server failed |
 
@@ -659,7 +660,79 @@ unchanged. It replaces rule 2 of the hand-off below (the `instanceId` probe) wit
    `POST /functions/v1/operator-otp/break-glass` (at most 4 KB; no key exists yet), `POST /functions/v1/pairing-redeem` (at most 1 KB;
    local-only facilities, WH-146: its answer has its own proof and encryption), and `GET /app` and `GET /app/warehouse.apk` (the download
    page; no credential is passed on; the package is checked against `X-Apk-Sha256`). Their answers are not signed, except the proof.
-   The break-glass answer carries the new session's key in clear over the Wi-Fi (accepted; that session lasts 24 hours at most).
+   This break-glass answer carries the new session's key in clear over the Wi-Fi (accepted for older apps; that session lasts 24 hours at
+   most). An app that knows the server encrypts uses the sealed sign-in instead (item 6 of the next section).
+
+### Encryption on the LAN path (WH-701, migration 323)
+
+The signer also takes a request, and gives its answer, as one encrypted message ("version 2"). It is on by default and said by the server
+(item 7). An app that holds a session's key may ask any server for the key proof, `GET /lan/2/proof` (item 3): a phone that was paired
+before its server encrypted learns it that way. It sends nothing to `POST /lan/2` or `POST /lan/2/code` before the server has said that
+it encrypts: over https, in a pairing answer or by a passed proof; for `/lan/2/code` the QR code of item 8 counts too. Where the
+encryption is off, and on an older server that signs (migration 163), all three addresses get the unsigned 403 `lan_not_signed` of any
+address the signer does not know; a server from before the signing answers the gateway's 404. Neither is proof of anything: it does not
+make a phone that knows the server as encrypting go back (item 7). The signed requests above stay as they are for every session that sends
+no encrypted one (item 5). The code is `docker/lan-signer/envelope.ts`, `server-key.ts` and `signer.ts`:
+
+1. **Request and answer.** `POST <lan>/lan/2`, the body an envelope. A sealed answer is HTTP 200, `application/octet-stream`; the real
+   status and headers are inside.
+   ```
+   header = "WHL2" | type (1 byte: 1 request, 2 answer) | key id (16) | time (8, Unix seconds) | rid (16)  [| sid (16), answers only]
+   plain  = length of meta (4) | meta (JSON, at most 16,384 bytes) | the HTTP body
+   body   = plain in chunks of 1,048,576 bytes (only the last may be shorter), each AES-256-GCM ciphertext | tag (16)
+   ```
+   Numbers are big-endian. `rid` is 16 fresh random bytes per request and takes the place of the request id, `sid` 16 per answer.
+   Request meta is `{"m": method, "t": target, "h": {...}}` with all ten headers of item 4 above, answer meta `{"s": status, "h": {...}}`
+   with all eight of item 5; an absent header is an empty string, and any other or missing name is refused.
+2. **Keys.** From the session's warehouse network key `K`, one key per message: HKDF-SHA256 with salt `rid` and info `WH-LAN-2 req` for
+   a request, salt `rid | sid` and info `WH-LAN-2 ans` for an answer. The nonce of chunk i is 7 zero bytes, i (4 bytes), and 1 for the
+   last chunk or 0; the additional data of every chunk is the header.
+3. **Key proof.** `GET <lan>/lan/2/proof` with `X-Lan-Key-Id` and `X-Lan-Challenge` as in item 3 above; the answer is 200 with no body,
+   `X-Lan-Server-Time` and `X-Lan-Proof` =
+   `HMAC(K, "WH-LAN-PROOF-2\n<key id>\n<challenge>\n<X-Lan-Server-Time>\n<instance id>")`, the instance id exactly as
+   `get-public-config` gives it (a UUID in lower case).
+4. **Checks and refusals.** The time window, the memory of request ids, the replay mark and the rules for the target and the token are
+   those of the signed requests, with one memory for both. Time and replay are checked once chunk 0 has opened, before the other
+   chunks, and nothing is passed on before the last chunk has opened. The limits (50 MB, 52 MB) count the HTTP body, not the envelope.
+   The codes are those of item 6 above, sealed where item 6 says signed, plus an unsealed 403 `lan_seal` (a chunk does not open).
+   `lan_malformed`, `lan_key_unknown`, `lan_key_lookup` and 413 are never sealed; `lan_busy` is sealed once chunk 0 has opened. A
+   `Content-Length` that is not the real length, and a GET or HEAD with a body, are `lan_malformed`.
+5. **No way back to the readable format.** The session is marked in the database (migration 323) when its first sealed request is
+   accepted, before that request is passed on. From then on a signed request of that session, and the proof of item 3 above for its key,
+   get an unsigned 403 `lan_sealed_only`; nothing clears the mark while the session lives. A signed request that was passed on before
+   that still gets its answer. When the mark cannot be written, the sealed request is refused (sealed 503 `lan_state`) and not passed on.
+   A session that never sends a sealed request is not affected.
+6. **Sign-in with a code, sealed.** `POST <lan>/lan/2/code`, for a phone that has no session. It is sealed to the server's X25519 public
+   key `P`, which the phone has from item 7 or from a QR code (item 8). For each attempt the phone makes a new key pair, with the public
+   half `E`:
+   ```
+   header = "WHL2" | type (17 request, 18 answer) | name (16: the start of sha256(P)) | time (8) | rid (16)  [| sid (16), answers only]
+   body   = request: header | E (32) | one chunk        answer: header | one chunk
+   S      = HKDF(X25519(own private key, the other public key), salt E | P, info "WH-LAN-2 code")
+   key    = request: HKDF(S, salt rid, info "WH-LAN-2 code req")   answer: HKDF(S, salt rid | sid, info "WH-LAN-2 code ans")
+   ```
+   The chunk is that of items 1 and 2 (it is the only and last one); its additional data is `header | E` for a request and the header for
+   an answer. A shared secret of only zeros is refused, on both sides. Inside, the meta is `POST /functions/v1/operator-otp/break-glass`
+   and the body the JSON of [Break-glass sign-in](#break-glass-sign-in-operator-otpbreak-glass-migration-132); any other address is a sealed 403
+   `lan_request_target`. At most 4,096 bytes of plaintext in a request and 65,536 in an answer. The answer is that function's own, a refusal
+   included, and a successful one has the facility beside the session: `data.facility: { "origin": "https://...", "name": "...",
+   "instance_id": "<uuid>" }`. Unsealed refusals: 403 `lan_malformed`, `lan_key_unknown` (sealed to another key than this server's),
+   `lan_seal` (it does not open), 413, 503 `lan_busy`, and gateway-lan's 429 (4 at once from one address, then one every 10 seconds).
+   A refusal of the signer or the gateway leaves the code unused. The readable way of "Requests without a signature" stays for older apps.
+7. **What the server says.** Only while the signer encrypts:
+   - `capabilities.lanEncryption: true` in `get-public-config` and in `get-config` (there the only entry of `data.capabilities`). It is
+     absent, not false, otherwise.
+   - `lanServerKey`: `P`, 64 lowercase hex characters, in the `data` of both, only when the answer goes over https through the public
+     address, never over the LAN path or a plain-http address. A phone takes the key from nowhere else than https, a pairing answer or a QR code.
+   - In a local-only facility, in the encrypted session of a [pairing answer](#local-only-facility-pairing-and-server-alerts-wh-146):
+     `lan_encryption: true`, `instance_id` and `lan_server_key`.
+
+   An app that was told so sends this server no signed (readable) request and no readable sign-in code any more. It goes back only after an
+   https answer without `lanEncryption` or, in a local-only facility, which has no https, after the encrypted answer of a new pairing without
+   `lan_encryption`; nothing it receives in clear on the LAN path changes that. `rotate-keys.sh` makes a new `P`.
+8. **The QR code of a sign-in code.** `scripts/break-glass-admin.sh` shows it while the encryption is on. JSON, exactly these fields:
+   `{"v":1,"kind":"signin","addr":"http://<lan address>:<port>","instance_id":"<uuid>","code":"<six digits>","phone":"<ten digits>","key":"<P>"}`.
+   A phone refuses an answer whose `data.facility.instance_id` is not the `instance_id` of the QR code.
 
 ## Writes: refusals, version tokens, request codes and locks
 
@@ -872,6 +945,16 @@ every change is kept in `document_numbering_history`). A rule is `{scheme, prefi
 | `sequence` | `I0001`, or `1001` with no prefix. For an invoice: a whole number that keeps counting across years | `prefix`, `width`, `start` |
 | `free` | any text of up to 20 characters, typed by hand (GRN and dispatch) | nothing |
 
+**The extra letter on the paper (WH-809, migration 324 `register_number_letter`).** The GRN rule also has `paper_letter`: the letter the facility's paper register
+prints before the app's own number (`A`: AA283 on the paper is A0283). It changes one thing, the GRN number of a [register page read from its photo](#a-grn-register-page-read-from-its-photo-wh-706-migration-288-register_photo_count),
+and only while the scheme is `letters`. Every facility starts without one. An app knows that a server has it by `schemaHead` (324 or later) in `get-public-config`.
+- Read: the rule has the key `paper_letter` (one capital letter) only while a letter is stored, whatever the scheme is; without the key there is none. So in `get_document_numbering`, in `rule` and
+  `previous_rule`, in the history and in the phones' copy (`settings`, `numbering`, for staff too).
+- Set: `set_document_numbering('grn', {scheme:'letters', ..., paper_letter})` with one capital letter `A` to `Z`, or `null` or `''` for none. Anything else is refused with `22023` and
+  `The extra letter on the paper must be one capital letter, or empty.`; so is the key in a rule of another scheme, or for dispatch or invoice (`paper_letter does not belong to a <scheme> rule for <type>.`).
+- Unlike the other fields it has no default: left out, the stored letter stays, also when the scheme changes. An app or a `setup.sh --grn-numbering` that does not know it never empties it.
+- A change of it alone is a change (`changed` true, a row in the history, the new rule on the phones). No number changes, and `next_number` stays.
+
 Defaults, all with `check` true except where the migration found a number of the type that does not follow the rule it starts with (then that type starts with `check` false and the migration prints how many): GRN `letters` (from `W` where the facility held both W and X numbers when the migration ran, from `X` where it held X, Y or Z numbers), dispatch `sequence` with prefix `I`,
 invoice `year`. Numbers have at most 20 characters (`gr_no` and `disp_no` are `varchar(20)`), and at most 7 digits after the prefix; a sequence ends at 9999999.
 
@@ -903,7 +986,7 @@ invoice `year`. Numbers have at most 20 characters (`gr_no` and `disp_no` are `v
 ### Rack presets (migration 131)
 
 The Floor and Chamber buttons of the GRN item form: one list per facility, the same on every phone. A rack is still typed text; the presets only fill it,
-and racks already saved never change. The rows start as BASE, F1, F2, F3, F4 (floor) and C4, C7, C2, Anti-Ch (chamber), version 1.
+and racks already saved never change. They also divide the rack, floor and chamber of a register page read from its photo (WH-810). The rows start as BASE, F1, F2, F3, F4 (floor) and C4, C7, C2, Anti-Ch (chamber), version 1.
 
 - `get_rack_presets()`: administrators, supervisors and staff (a customer: `Customer access denied`). `{success:true, floor:[label,...], chamber:[label,...], version, updated_at, max_label_length:12, max_per_list:20}`,
   each list in the order to show. An older backend answers PGRST202 (the app falls back to its built-in buttons and hides the settings row).
@@ -2176,7 +2259,8 @@ the app builds it from its own server address, `instanceId`, and this answer (`s
 - 200 `{ success: true, data: { proof, iv, ciphertext } }`, all hex. Check `proof` **first**, in constant time:
   `proof = HMAC-SHA256(secret, "WH-PAIR-PROOF-1\n" + code + "\n" + nonce)`. A wrong proof means another device answered: stop, send nothing else.
   Then `key = HKDF-SHA256(ikm = secret, salt = the 32 nonce bytes, info = "WH-PAIR-KEY-1")` (32 bytes) and decrypt `ciphertext` (AES-256-GCM, 12-byte `iv`, the 16-byte tag at the end,
-  additional data = `"WH-PAIR-1\n" + code + "\n" + nonce`). The plaintext is the JSON of a sign-in answer's session: `access_token`, `refresh_token`, `lan_key_id`, `lan_key` and the rest of `issue_session`.
+  additional data = `"WH-PAIR-1\n" + code + "\n" + nonce`). The plaintext is the JSON of a sign-in answer's session: `access_token`, `refresh_token`, `lan_key_id`, `lan_key` and the rest of `issue_session`;
+  while the server encrypts the warehouse network also `lan_encryption: true`, `instance_id` and `lan_server_key` ([Encryption on the LAN path](#encryption-on-the-lan-path-wh-701-migration-323), item 7).
   Keep the key with that facility's tokens and sign every later request with it (WH-133).
 - 409 `{ success: false, code: "PAIRING_CODE_INVALID" }`: unknown, used, replaced or expired. The app says "This code was used or has expired. Ask for a new one."
 - 429 `rate_limited` (more than 10 tries from one address in 10 minutes), 400 for a malformed body, 404 when the facility is not local-only, 503 when the database cannot be reached.
@@ -2440,8 +2524,9 @@ server. The app offers the camera only when it is true.
 6 MB and 8000 pixels a side. Administrators, supervisors and staff. The answer comes within 55 seconds of the request, or `TOOK_TOO_LONG`.
 
 **What happens to the photo.** Its metadata (place, time, phone, comments, a second picture) is removed, only a turned orientation stays;
-then it goes to the Claude API (`claude-haiku-5-5`), once, without a second try. The customers, items and supervisors it is compared with
-are read with the caller's own token after the answer has come, and are not sent anywhere.
+then it goes to the Claude API (`claude-haiku-5-5`), once, without a second try. The customers, items and supervisors it is compared with,
+and the two [rack lists](#rack-presets-migration-131), are read with the caller's own token after the answer has come, and are not sent
+anywhere. If one of them cannot be read, the answer is `READ_FAILED`.
 
 **Refusals.** `{success:false, code, error}`; `error` is English, for operators, and never Anthropic's text.
 
@@ -2453,7 +2538,7 @@ are read with the caller's own token after the answer has come, and are not sent
 | `PHOTO_REFUSED` | 400, 413 | Not a JPEG, damaged, or too large; or the Claude API refuses the picture | only when the Claude API refused it |
 | `NOT_A_PAGE`, `UNREADABLE`, `SEVERAL_GRNS` | 422 | Not a register page; not readable; more than one GRN on the photo | yes |
 | `LIMIT_FACILITY` | 503 | The credit or a spend limit of the facility's Anthropic account is used up | yes |
-| `SERVER_NO_INTERNET` | 503 | The Claude API cannot be reached | yes |
+| `SERVER_NO_INTERNET` | 503 | The Claude API cannot be reached, or its address answers with a redirect, which is not followed | yes |
 | `TOOK_TOO_LONG` | 504 | Not finished in 55 seconds | once the photo was sent |
 | `READ_FAILED` | 502 | Anything else: an answer that is malformed or cut short, a refused key, a rate limit | once the photo was sent |
 
@@ -2462,9 +2547,10 @@ A missing or expired token answers 401, and an ended session or a deactivated ac
 **Answer.** `{success:true, reading}`:
 
 ```
-reading = { grnNumber, date, vehicle, remarks : Value,          // date "YYYY-MM-DD"
+reading = { grnNumber                         : Value & { onPage?: string },
+            date, vehicle, remarks            : Value,           // date "YYYY-MM-DD"
             customer, sender, supervisor      : Named,
-            hasThrough  : boolean,                               // false: nothing is written on "Through", so sender is empty
+            hasThrough  : boolean,                               // false: nothing is written on "Through", so sender is empty (see below)
             headingItem : null | Named & { lines: number[] },    // an item written once for several lines, and those lines (from 0)
             lines       : [{ item: Named, quantity, weight, rack, floor, chamber, mark : Value, marks: Mark[] }],
             pageTotal   : null | { total, sum, matches } }       // the total written on the page, and the sum of the lines read
@@ -2474,23 +2560,69 @@ Mark  = { reason, readings?: [{ label: "From" | "Name", text }] }
 ```
 
 - A box that is empty on the paper: `value` and `read` null, no mark. `read` is what stands on the page, given when it differs from what is
-  filled in or when nothing could be filled in.
+  filled in or when nothing could be filled in. For a name found exactly (only case, spaces and punctuation differ) it is null.
 - `reason`: `hardToRead`, `cutOff`, `fromNotes` (stands only in the remarks), `struckOut` (a line that may be struck out; one that clearly
   is, is left out), `date` (not a date, or not today or yesterday), `vehicle` (not an Indian registration), `numberUsed`, `noWeight` (a weight on an
   item without one), `wholeKg` (a weight with decimals, such as 52.5: not filled in, `read` has it), `rackParts` (check rack, floor and
-  chamber: they cannot be divided, or one of them is hard to read; once, on `rack`, in place of `hardToRead` on the three), `notExact`, `severalMatches`, `notInList`,
+  chamber: see below, or one of them is hard to read; once, on `rack`, in place of `hardToRead` on the three), `notExact`, `severalMatches`, `notInList`,
   `twoNames` ("From" and "Name" name different customers; `readings` has both).
+- With `hasThrough` false the sender is the customer. `sender` then has no mark, or the mark `cutOff` alone: nothing was read on "Through",
+  and the box is cut off at the edge of the photo, so the hidden part may hold a name. With any other doubt about a box in which nothing was
+  read (hard to read, struck out), also beside `cutOff`, `hasThrough` is true: something is written there, and the sender stays empty.
+- `grnNumber` is the printed prefix and the written number joined, in capitals and without spaces, as read. Where the facility's rule has an
+  [extra letter on the paper](#document-numbering-migration-127-2026-10-27) (`paper_letter`, scheme `letters`), `value` is the app's own number for it. With a
+  mark on it, whichever it is, `read` has what the page says, also when that is the same as `value`. Without a mark `read` is null and the optional key `onPage`
+  has it ("On the page: AA283"); `onPage` is there in this case only, never beside a mark, and an app that does not know it passes over it.
+  `numberUsed` is about `value`. No `reason` is new: a number that does not fit has `hardToRead`. For the letter A, 4 digits and 1000 numbers per letter
+  (a hyphen is left out for the rule and stays in what the page says; at most 7 digits):
+
+  | On the page | `value` | Mark |
+  |---|---|---|
+  | `A`, the letter in use (or, when that one is full, the next), 1 to 1000: AA283, AA-283, AA1000; AB1 when A is full | A0283, A0283, A1000; B0001 | none, `onPage` |
+  | the same with another second letter: AB283 while A is not full | B0283 | `hardToRead` |
+  | the same with 0 or a number above 1000: AA0, AA4283 | A0000, A4283 | `hardToRead` |
+  | one letter and digits, the extra letter is missing: A283, B283 | A0283, B0283 | `hardToRead` |
+  | anything else: 283, BA283, AAB283 | as read | `hardToRead` |
+- `rack`, `floor` and `chamber` are divided by the facility's own floors and chambers (`get_rack_presets`), whichever of the three parts of
+  the paper's box they stand in, also when they are written together with the rack (`24CF1`). What is left is `rack`: joined, in capitals,
+  without a hyphen at its end, not checked against any shape. A facility that has emptied both lists gets everything in `rack`, without a
+  mark. For floors BASE and F1 to F4 and chambers
+  C4, C7, C2 and Anti-Ch:
+
+  | On the page | Filled in | Mark |
+  |---|---|---|
+  | a label, whatever its capitals, spaces and hyphens: `anti ch` | as the list has it: Anti-Ch | none |
+  | a label with another number: `F5`, `C9` | F5, C9 | `rackParts`, with `read` |
+  | a label with one wrong letter, when no other label is as near: `BASC` | BASE | `rackParts`, with `read` |
+  | as near to two labels: `BASC` where the floors are BASE and BASS | neither; it stays in `rack` | `rackParts`, with `read` |
+  | a label cut out of a word: two or more letters touch it, and no number stands before them in the same piece: `SHELF 3` | rack SHEL, floor F3 | `rackParts`, with `read` |
+  | only a number left in the floor's or the chamber's own part: `31C`, `Base`, `4` | rack 31C4, floor BASE | `rackParts`, with `read` |
+  | letters left there: `24`, `F1`, `A` | rack 24A, floor F1 | none |
+  | two floors, or two chambers | nothing in the three | `rackParts`, with `read` |
+
+  A label of one character, or of digits only, counts as a piece of its own only, never at the end of a longer one (`24A`) or alone in the
+  rack's part. `read` is all that stands in the three parts; it is null when the only doubt is that one of them is hard to read.
 - A name is filled in only when one entry of the list clearly leads: at least 0.80 alike and 0.10 ahead of the next
   (`NAME_MATCH_MIN` and `NAME_MATCH_LEAD`, `functions/read-grn-page/names.ts`). Otherwise `value` is null and `choices` has the nearest.
-  An item is compared with its packing. Deactivated customers are left out.
+  An item is compared with its packing. Deactivated customers are left out. `notExact` stands only on a name that is filled in, never beside
+  `severalMatches` or `notInList`.
 - `headingItem` is the item of the first line when lines under it leave their own box blank. It reaches down to the first line that names a
   different item. Its lines have the item filled in; its marks and choices stand on `headingItem` only. A line in between that writes another
-  packing has the item with that packing, and so have the lines right under it that write no packing: these are marked `notExact`. None
-  of them is in `headingItem.lines`.
+  packing has the item with that packing, and so have the lines right under it that write no packing: these are marked `notExact` when the
+  item is found (with `read` null when it is found exactly), else `severalMatches` or `notInList`. None of them is in `headingItem.lines`.
+  They take that packing also when `headingItem` is null because no blank line has the packing of the first line.
+- A row of the page in which nothing was read is not in `lines`, unless one of its boxes (item, packing, place or amount) is cut off for that
+  row by itself, not with its whole column. Then it is a line with `cutOff` on that box, on `item` for the packing. It has the item of the line
+  above, as a blank line has, only where other lines with a blank box have it too, and only when its own item and packing are not cut off.
+  Otherwise its item is empty.
 
 **The count.** Two functions, for administrators, supervisors and staff; both count for the caller only, by the facility's day.
 - `register_photo_check(p_gr_no text DEFAULT NULL)`: `{success:true, data:{limit, used, reached, number_used}}`. Changes nothing.
   `number_used` answers whether `save_grn` would refuse the number, so the number of a deleted GRN counts as used; null without `p_gr_no`.
+  From migration 324, with a `p_gr_no` and a letter in effect, `data` also has `fill: {number, mark, number_used}`: the number to fill in for what was read,
+  whether it gets `hardToRead`, and whether a GRN has **that** number (the outer `number_used` stays about `p_gr_no`). Which letter is in use and
+  when it is full is what `suggest_document_number` goes by. A `read-grn-page` from before migration 324 passes over `fill`, and the new one fills
+  in the number as read while a database does not answer it, so an upgrade may restart the functions before or after the migration.
 - `register_photo_take()`: counts one reading in one step, `{success:true, data:{taken, limit, used}}`; `taken` is false, and nothing is
   counted, when the limit is reached. `read-grn-page` calls it before the photo is sent; the app does not call it.
 

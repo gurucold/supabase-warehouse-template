@@ -325,7 +325,7 @@ export function checkStatePlacement(state, checkoutRoot = root) {
 export async function lanReport(env, instanceId, options = {}) {
   const lan = lanSettings(env);
   if (!lan.enabled) return { failures: [], warnings: [], address: '' };
-  const checks = await lanChecks(env, { instanceId, ...options });
+  const checks = await lanChecks(env, { instanceId, state: process.env.WAREHOUSE_STATE_DIR, ...options });
   return {
     failures: checks.filter(check => check.level === 'fail').map(check => check.text),
     warnings: checks.filter(check => check.level === 'warn').map(check => check.text),

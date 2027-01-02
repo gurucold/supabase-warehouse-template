@@ -87,6 +87,10 @@ configuration, `_shared/rest-url.ts` for `operator-otp`, `central-exchange`, `in
 `_shared/auth-helpers.ts`), so none of them is under the gateway's per-client limits; only the client to gateway path remains. The calls carry either the caller's own token (document functions, so the RPC
 guard and row policies decide) or the service key (sign-in, configuration, sensor ingest and PDF upload).
 
+A call to a server outside the installation (MSG91, the association's key address, the Claude API, a print bridge with an `https:`
+address) goes through `outsideFetch` (`functions/_shared/outside-fetch.ts`): over HTTP/1.1, and a redirect is refused
+([CONTAINER_SECURITY.md](CONTAINER_SECURITY.md#edge-function-modules-and-image)).
+
 The gateway compresses JSON and text answers with gzip (nginx `gzip`, set in
 `docker/nginx/nginx.conf`; the routes, key check, limits and buffers are in
 `docker/nginx/api-locations.conf`). Only answers of 1,024 bytes

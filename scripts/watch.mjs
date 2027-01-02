@@ -56,8 +56,9 @@ import { isMain } from './is-main.mjs';
 import { RECORD_FILE, interruptedUpgradeWarning, readUpgradeRecord } from './upgrade-record.mjs';
 import { centralKeyFault, gatewayPortText, letterheadProblem, readEnv, root as checkoutRoot } from './doctor-common.mjs';
 import {
-  LAN_DEFAULT_FAILED_FILE, LAN_SERVICE, describeAddresses, hostHasAddress, lanDefaultFailure, lanOrigin, lanSettings, probeLanKeys, probeLanSigner, readHostInterfaces,
+  LAN_DEFAULT_FAILED_FILE, LAN_SERVICE, LAN_START_PENDING_FILE, describeAddresses, hostHasAddress, lanDefaultFailure, lanOrigin, lanSettings, probeLanEncryption, probeLanKeys, probeLanSigner, readHostInterfaces,
 } from './lan-common.mjs';
+import { STATEMENT_FILE } from './lan-encryption.mjs';
 import { redactServiceLog } from './service-diagnostics.mjs';
 import { MIN_VHDX_DRIVE_FREE_BYTES, MIN_VHDX_DRIVE_FREE_PERCENT, driveSpace, isWsl, statfsWithTimeout, vhdxDrive } from './wsl-host.mjs';
 import { usbBackupWarning, usbRotationNote, offsiteStatus } from './usb-backup-status.mjs';
@@ -867,6 +868,11 @@ export async function checkApiLan(ctx) {
     // WH-133: the probes above need no signature; every phone's request does, and the signer must be able to read keys for it.
     const signer = await probeLanSigner(lan, (url, options) => ctx.fetch(url, options));
     if (!signer.ok) return down('The LAN signer cannot check phones\' requests', signer.text);
+    // WH-701: while phones are told that the network is encrypted, the signer has to encrypt.
+    if (ctx.readText(join(ctx.state, STATEMENT_FILE)) !== null) {
+      const sealed = await probeLanEncryption(lan, (url, options) => ctx.fetch(url, options));
+      if (!sealed.ok) return down('The LAN signer does not encrypt', sealed.text);
+    }
     return [result('api_lan', 'lan_ip_changed', true, `The host still has ${lan.ip}`), result('api_lan', 'lan_http_down', true, `LAN fallback answers on ${lanOrigin(lan)}`)];
   } catch (error) { return down(`The LAN fallback does not answer on ${lanOrigin(lan)}`, `${error.cause?.code ?? error.message} (bash scripts/lan.sh status)`); }
 }
@@ -1176,17 +1182,32 @@ export function checkAuditWrites(ctx) {
 // (`otp_daily_provider_attempt_cap`, none when unset). While either is reached, every code request is refused (429) until older
 // requests leave the window, so the operator is told once a day (repeatHours 24, at once the first time). Read-only; the counters
 // are the ones operator_prepare_otp keeps.
+//
+// The share of unknown numbers (WH-771) is a part of both ceilings: while it is used up, a number the facility does not know is refused and
+// a known one still gets its code. The rule is that of public.operator_prepare_otp (migrations/definitions/operator_prepare_otp.sql,
+// WH-728), and the two change together: `unknown_cap` with `unknown_count` for the hour, `provider_unknown` for the 24 hours. The
+// database offers the share nowhere else. Its hour and its 24 hours are two alerts, so that the second is told while the first stands. A
+// window whose whole ceiling is reached is left to sms_ceiling_reached. The last column says whether the function in the database has the
+// rule (its source holds the variable `provider_unknown`); without it only the ceilings are judged. Only sums are read, no phone number.
+// A stored figure that is not a whole number counts as not stored, as in the function.
 const SMS_CEILING_SQL = `SELECT COALESCE((SELECT g.hourly_count FROM warehouse_security.operator_otp_global_limit g
-    WHERE g.id AND g.window_started > now() - interval '1 hour'), 0),
-  COALESCE((SELECT c.value FROM warehouse_security.auth_config c WHERE c.key = 'otp_global_hourly_cap'), ''),
+    WHERE g.id AND g.window_started >= now() - interval '1 hour'), 0),
+  COALESCE((SELECT c.value FROM warehouse_security.auth_config c WHERE c.key = 'otp_global_hourly_cap' AND c.value ~ '^[0-9]{1,6}$'), ''),
   COALESCE((SELECT sum(a.attempts) FROM warehouse_security.otp_provider_attempts a WHERE a.created_at > now() - interval '24 hours'), 0),
-  COALESCE((SELECT c.value FROM warehouse_security.auth_config c WHERE c.key = 'otp_daily_provider_attempt_cap'), '')`;
+  COALESCE((SELECT c.value FROM warehouse_security.auth_config c WHERE c.key = 'otp_daily_provider_attempt_cap' AND c.value ~ '^[0-9]{1,7}$'), ''),
+  COALESCE((SELECT g.unknown_count FROM warehouse_security.operator_otp_global_limit g
+    WHERE g.id AND g.window_started >= now() - interval '1 hour'), 0),
+  COALESCE((SELECT c.value FROM warehouse_security.auth_config c WHERE c.key = 'otp_unknown_hourly_cap' AND c.value ~ '^[0-9]{1,6}$'), ''),
+  COALESCE((SELECT sum(a.attempts) FILTER (WHERE v.quota_known IS NOT TRUE) FROM warehouse_security.otp_provider_attempts a
+    LEFT JOIN public.otp_verifications v ON v.id = a.request_id WHERE a.created_at > now() - interval '24 hours'), 0),
+  (SELECT count(*) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.operator_prepare_otp(text,inet)')
+    AND strpos(p.prosrc, 'provider_unknown') > 0)`;
 export function checkSmsCeiling(ctx) {
   if (!databaseReady(ctx)) return null;   // postgres_down says so
   const q = ctx.compose(['exec', '-T', '-e', 'PGOPTIONS=-c statement_timeout=10000', 'db', 'psql', '-X', '-qAt', '-F', '|',
     '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-d', 'postgres', '-c', SMS_CEILING_SQL]);
   if (q.status !== 0) throw new Error(`SMS ceiling query failed: ${clip(q.stderr.trim(), 200)}`);
-  const [hourUsedText, hourCapText = '', dayUsedText, dayCapText = ''] = q.stdout.trim().split('\n').pop().split('|');
+  const [hourUsedText, hourCapText = '', dayUsedText, dayCapText = '', hourUnknownText, hourShareText = '', dayUnknownText, hasShare] = q.stdout.trim().split('\n').pop().split('|');
   if (!/^\d+$/.test(hourUsedText ?? '') || !/^\d+$/.test(dayUsedText ?? '')) throw new Error('unexpected SMS ceiling query output');
   const hourUsed = Number(hourUsedText);
   const dayUsed = Number(dayUsedText);
@@ -1195,11 +1216,31 @@ export function checkSmsCeiling(ctx) {
   const hourHit = hourUsed >= hourCap;
   const dayHit = dayCap !== null && dayUsed >= dayCap;
   const which = [hourHit && `${hourUsed} of ${hourCap} SMS sends this hour`, dayHit && `${dayUsed} of ${dayCap} SMS sends in 24 hours`].filter(Boolean);
-  return [result('sms_ceiling', 'sms_ceiling_reached', !(hourHit || dayHit),
+  const results = [result('sms_ceiling', 'sms_ceiling_reached', !(hourHit || dayHit),
     which.length ? `The SMS spending ceiling is reached: ${which.join('; ')}. Sign-in code requests are refused until it frees up.`
       : 'The SMS spending ceilings are not reached',
     'People cannot get a sign-in code until the hour or the 24 hours pass. If the traffic is real, raise the ceiling; if not, look for abuse: docs/OPERATOR_INSTALL.md, "SMS spending ceiling".',
     { repeatHours: 24 })];
+  if (hasShare !== '1') return results;   // a database from before WH-728: unknown numbers have no share of their own to judge
+  if (!/^\d+$/.test(hourUnknownText) || !/^\d+$/.test(dayUnknownText)) throw new Error('unexpected SMS ceiling query output');
+  const half = cap => Math.floor((cap + 1) / 2);
+  const storedShare = /^[0-9]{1,6}$/.test(hourShareText) ? Number(hourShareText) : null;
+  const hourShare = storedShare === null || storedShare >= hourCap ? half(hourCap) : storedShare;
+  const shareResult = (id, windowName, used, share, ceilingHit, until) => {
+    const usedUp = share !== null && !ceilingHit && used >= share;
+    // The ceiling of the other window may be reached: then nobody gets a code, and this alert must not say otherwise. (A detail is cut at 300.)
+    const advice = hourHit || dayHit
+      ? `The SMS spending ceiling is reached too, so nobody gets a code now. Once it frees up, people the facility knows can sign in again; new people get no code until ${until}: docs/OPERATOR_INSTALL.md, "SMS spending ceiling".`
+      : `People the facility knows can still sign in; new people get no code until ${until}. Many new people today? Raise the ceilings. If not, look for abuse: docs/OPERATOR_INSTALL.md, "SMS spending ceiling".`;
+    return result('sms_ceiling', id, !usedUp,
+      usedUp ? `Unknown numbers have used up their share of the sign-in SMS ${windowName}: ${used} of ${share} SMS sends`
+        : `Unknown numbers have not used up their share of the sign-in SMS ${windowName}`,
+      advice, { repeatHours: 24 });
+  };
+  results.push(
+    shareResult('sms_unknown_share_hour', 'for this hour', Number(hourUnknownText), hourShare, hourHit, 'the hour passes'),
+    shareResult('sms_unknown_share_day', 'for the last 24 hours', Number(dayUnknownText), dayCap === null ? null : half(dayCap), dayHit, 'older sends leave the 24 hours'));
+  return results;
 }
 
 // The host clock: systemd's own verdict (NTPSynchronized) and, when the public address answers, the difference from the
@@ -1752,7 +1793,8 @@ export function selfHeal(ctx) {
 
 // ---------------------------------------------------------------- the LAN fallback follows the host's address (WH-700)
 // While the fallback is on and the host no longer has its address (the router gave it another), or has it but gateway-lan is not running
-// (the router answered late after a power cut, so the boot's `up` left the lan profile out), the checker runs `bash scripts/lan.sh follow`,
+// (the router answered late after a power cut, so the boot's `up` left the lan profile out), or has it again after a start that was put off
+// because it was missing (LAN_START_PENDING_FILE; gateway-lan may still run, as the upgrade found it), the checker runs `bash scripts/lan.sh follow`,
 // which moves the listener to the new private address of the same interface (never a guessed or public one) or starts it. A move recreates
 // the function runtime (a pause of seconds) so that signed-in phones are offered the new address. Each move is the alert lan_moved, held for
 // an hour; a move or start that failed is lan_follow_failed, tried again at the next run, then after 10, 20 and at most 30 minutes. Only while
@@ -1769,7 +1811,10 @@ export function lanFollow(ctx) {
   if (!blocked) {
     needed = !hostHasAddress((ctx.interfaces ?? (() => readHostInterfaces()))(), lan.ip);
     if (!needed) {
-      try { needed = !ctx.containers().some(c => c.service === LAN_SERVICE && c.status === 'running'); } catch { needed = false; }   // checkServices says why
+      try {
+        needed = !ctx.containers().some(c => c.service === LAN_SERVICE && c.status === 'running')
+          || lstatSync(join(ctx.state, LAN_START_PENDING_FILE), { throwIfNoEntry: false }) !== undefined;
+      } catch { needed = false; }   // checkServices says why
     }
   }
   const failures = f?.failures ?? 0;

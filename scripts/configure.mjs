@@ -12,6 +12,7 @@ import { isFixtureAddress, isProviderPlaceholder } from './provider-placeholder.
 import { LETTERHEAD_NAMES, readLetterhead } from './letterhead.mjs';
 import { ingressLines, localOnlyOrigin, storedIngress } from './ingress.mjs';
 import { placeSupportLink, readSupportLinkFile } from './support-link.mjs';
+import { SERVER_KEY_FILE, createServerKey } from './lan-encryption.mjs';
 import { HEARTBEAT_FILE, LEGACY_WEBHOOK_FILE, SENSOR_WEBHOOK_FILE, WEBHOOK_FILE, assertSensorWebhookPlaceable, placeHeartbeatUrl, placeSensorWebhook, placeWebhook, readAlertWebhook, readHeartbeatUrl, readSensorWebhook } from './alert-webhook.mjs';
 
 export function canonicalOrigin(value, name = 'URL') {
@@ -496,6 +497,10 @@ export function configure(root, { stateDir, apiUrl, appUrl, company, providerEnv
       // An installation made before signed backups gets its backup key here;
       // an existing key is never replaced.
       const backupKeyCreated = createBackupKey(join(state, 'config'));
+      // The server key of the encrypted warehouse network (WH-701), the same way. A damaged one is said and left as it is: it stops nothing but
+      // the encryption, and never a setup or an upgrade.
+      let serverKeyCreated = false, serverKeyFault = null;
+      try { serverKeyCreated = createServerKey(state); } catch (error) { serverKeyFault = error.message; }
       // The Slack webhook (docs/MONITORING.md). One stored at the old path under config/monitoring moves to config/slack-webhook-url.
       assertSensorWebhookPlaceable(state);   // refused before the facility webhook changes: no half-applied change
       const placed = placeWebhook(state, webhook);
@@ -515,7 +520,7 @@ export function configure(root, { stateDir, apiUrl, appUrl, company, providerEnv
         replaceFileAtomically(envPath, setEnvLines(readFileSync(envPath, 'utf8'), newMemory));
         dbMemoryChanged = true;
       }
-      return { created: false, ingressChanged, dbMemoryChanged, state, manifest, providerUpdated, centralUpdated, letterheadUpdated, letterhead: letterhead === undefined ? undefined : letterhead.bytes ? letterhead.name : letterheadUpdated ? null : undefined, gatewayPortChanged, gatewayPortRenamed, restSchemasUpdated, graphqlSchemaKept, retiredKeysRemoved, dbValuesAdded: withDbValues.added, printValuesAdded: withPrintValues.added, backupKeyCreated, monitoringUpdated: placed.moved, monitoringCleaned: placed.cleaned, webhook: webhookReport, sensorWebhook: sensorWebhookReport, heartbeatUrl: heartbeatReport, supportLink: supportLinkReport };
+      return { created: false, ingressChanged, dbMemoryChanged, state, manifest, providerUpdated, centralUpdated, letterheadUpdated, letterhead: letterhead === undefined ? undefined : letterhead.bytes ? letterhead.name : letterheadUpdated ? null : undefined, gatewayPortChanged, gatewayPortRenamed, restSchemasUpdated, graphqlSchemaKept, retiredKeysRemoved, dbValuesAdded: withDbValues.added, printValuesAdded: withPrintValues.added, backupKeyCreated, serverKeyCreated, serverKeyFault, monitoringUpdated: placed.moved, monitoringCleaned: placed.cleaned, webhook: webhookReport, sensorWebhook: sensorWebhookReport, heartbeatUrl: heartbeatReport, supportLink: supportLinkReport };
     }
     if (readdirSync(state).length) throw new Error('State directory is partially initialized; inspect it before retrying.');
   }
@@ -559,13 +564,14 @@ export function configure(root, { stateDir, apiUrl, appUrl, company, providerEnv
     if (letterhead?.bytes) placeLetterhead(join(stage, 'public'), letterhead);
     writeFileSync(join(stage, 'config/compose.env'), template, { mode: 0o600, flag: 'wx' });
     createBackupKey(join(stage, 'config'));
+    createServerKey(stage);
     placeWebhook(stage, webhook);
     placeSensorWebhook(stage, sensorWebhook);
     placeHeartbeatUrl(stage, heartbeatUrl);
     supportLinkReport = placeSupportLink(stage, supportLink);
     renameSync(stage, state);
   } catch (error) { rmSync(stage, { recursive: true, force: true }); throw error; }
-  return { created: true, state, manifest, letterhead: letterhead?.bytes ? letterhead.name : undefined, gatewayPortChanged: port !== null, dbValuesAdded: [], backupKeyCreated: true, monitoringUpdated: true, webhook: webhookReport, sensorWebhook: sensorWebhookReport, heartbeatUrl: heartbeatReport, supportLink: supportLinkReport };
+  return { created: true, state, manifest, letterhead: letterhead?.bytes ? letterhead.name : undefined, gatewayPortChanged: port !== null, dbValuesAdded: [], backupKeyCreated: true, serverKeyCreated: true, serverKeyFault: null, monitoringUpdated: true, webhook: webhookReport, sensorWebhook: sensorWebhookReport, heartbeatUrl: heartbeatReport, supportLink: supportLinkReport };
 }
 
 export function parseConfigureArgs(args) {
@@ -623,6 +629,8 @@ if (isMain(import.meta.url)) {
     }
     if (result.dbMemoryChanged || (result.created && options.dbMemory !== undefined)) console.log(`Database memory is ${options.dbMemory} GiB (shared_buffers ${options.dbMemory * 256} MB). It applies when the database container is created: start.sh (or setup.sh) does that. Make sure the host has the memory.`);
     if (result.backupKeyCreated) console.log(`Created the backup key ${join(result.state, 'config', 'backup.key')}. Backups are signed with it and a lost-host restore needs it: keep a copy away from this machine and from the backup drive.`);
+    if (result.serverKeyCreated) console.log(`Created the server key of the encrypted warehouse network, ${join(result.state, SERVER_KEY_FILE)}. It is in every backup; phones that know this server by it type a sign-in code during an outage only while it stays the same.`);
+    if (result.serverKeyFault) console.error(`Warning: ${result.serverKeyFault}`);
     // After the state is written, so a refused command prints no warning; the warning never fails setup.
     if (options.centralJwksUrl !== undefined && options.centralIssuer !== 'off') {
       const warning = await centralKeysWarning(options.centralJwksUrl);

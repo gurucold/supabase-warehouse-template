@@ -76,7 +76,7 @@ An alert fires after two failing runs in a row (10 minutes), except the event al
 | `db_dead_tuples_high` | More than 100,000 dead tuples (consider `VACUUM`) |
 | `service_down:<name>` | A service of the default profile is not running, or is unhealthy, or has been "starting" for more than 4 minutes. The 5-minute checker does not judge a container whose health is "starting" within 4 minutes of its start (so a run right after a host restart does not alert), unless that container restarted in the last hour (a crash loop gets no grace); `health`, `doctor --local` and the daily gate always count "starting" as failing. The optional `supavisor`, `cups` and `sensor-bridge` only while their container exists (`supavisor` only after `pooler.sh on`); `service_down:gateway-lan` only while the LAN fallback is on (`COMPOSE_PROFILES` lists `lan`). A bridge that runs but delivers nothing (hubs moved to new addresses) is `sensors_stale` below, not this alert |
 | `sensors_stale` | Only while the `sensors` capability is on. Readings do not reach the database: no hub row, a hub offline or silent, no reading newer than the limit (16 minutes by default; 3 x the larger of `SENSOR_BRIDGE_HEARTBEAT_SECONDS` and `_POLL_SECONDS`, plus one minute), or `SENSOR_BRIDGE_HUBS` set with no `sensor-bridge` container. The summary names each fault, for example "Sensors: hub 192.0.2.10 offline for 5 days" (a reading fault adds "(readings limit 16 minutes)"). A query that fails or times out is also this alert ("the sensor tables could not be read"), not `check_error`. Not judged for the first 16 minutes after the database or the bridge container started (readings need that long to arrive; a container that restarted in the last hour gets no such grace); during those minutes a standing alert is kept, not cleared. The same holds after a start of the gateway, the functions or REST, which take the readings in, and while the daily backup keeps them stopped (see "During the nightly run"). Not judged while PostgreSQL is down (`postgres_down` says that). A stopped or unhealthy bridge is also `service_down:sensor-bridge`. What to do: `node scripts/doctor.mjs --local` names the fault and the command to read the bridge log; usually a hub got a new address (`docs/SENSORS.md`, Troubleshooting; `docs/TROUBLESHOOTING.md`, "Sensors show no data") |
-| `sensor_range:<sensor id>` | Only while the `sensors` capability is on. A sensor with temperature limits stayed outside them for 15 minutes (`WAREHOUSE_SENSOR_OUT_OF_RANGE_MINUTES` in `config/compose.env`). The summary names the sensor, its location and the reading; the detail the limits and times. Fires at once, posts once, and clears (one recovery post) after 15 minutes back inside. An excursion that was over before a check could see it is posted once afterwards, under `[CLEARED]` (see "An excursion nobody was told of") |
+| `sensor_range:<sensor id>` | Only while the `sensors` capability is on. A sensor with temperature limits stayed outside them for 15 minutes (`WAREHOUSE_SENSOR_OUT_OF_RANGE_MINUTES` in `config/compose.env`). The summary names the sensor, its location and the reading; the detail the limits and times. Fires at once, posts once, and clears (one recovery post) after 15 minutes back inside. An excursion that was over before a check could see it is posted once afterwards, under `[CLEARED]` (see "An excursion nobody was told of"). The times in this and the next alert are India time, whatever time zone the host is set to, written as in the temperature report: "Outside its limits since 23-12-2026 02:40 India time" |
 | `sensor_silent:<sensor id>` | A sensor that has reported before sent no reading for 30 minutes (`WAREHOUSE_SENSOR_SILENT_MINUTES`) while its hub is online and posting. A hub that is down is `sensors_stale`'s alone, not one alert per sensor. Fires at once, posts once, clears when the sensor reports again. A sensor taken away is set inactive in the app |
 | `sensor_dropped` | The sensor bridge log of the last 24 hours holds `event=readings_dropped` (a batch refused three times, readings older than 29 days, or more than 200,000 queued rows). Repeats every 24 hours while the log shows one; read only while `SENSOR_BRIDGE_HUBS` is set here (a bridge run as its own Compose project is not read) |
 | `service_healed:<name>` | The checker started or restarted that service itself, or has done so 6 times in 24 hours and stopped (see "Self-healing"; at once; stays for an hour, or while it is stopped trying) |
@@ -87,7 +87,7 @@ An alert fires after two failing runs in a row (10 minutes), except the event al
 | `api_down` | The gateway does not answer `get-public-config` on this host |
 | `rest_down` | The REST service (PostgREST) does not answer through the gateway on this host: an anonymous `POST /rest/v1/rpc/get_public_config` with this installation's anon key is refused, times out (15 s) or gets a 5xx (two failing runs). Any other answer, a 4xx such as 429 included, means REST is up and does not raise it |
 | `public_https_down` | The public HTTPS address does not answer, or answers as another installation |
-| `lan_http_down` | The LAN fallback is on (`LAN_ENABLED=true`) and `http://<LAN address>:<port>/functions/v1/get-public-config` does not answer from this host, answers as another installation, or answers without `X-Warehouse-Path: lan`; or a REST request to `/rest/v1/` with this installation's anon key is refused by the LAN gateway's key check (HTTP 401: the container was not recreated after `rotate-keys.sh`) or does not reach the REST service (5xx) (two failing runs; silent while the fallback is off; see "LAN fallback") |
+| `lan_http_down` | The LAN fallback is on (`LAN_ENABLED=true`) and `http://<LAN address>:<port>/functions/v1/get-public-config` does not answer from this host, answers as another installation, or answers without `X-Warehouse-Path: lan`; or a REST request to `/rest/v1/` with this installation's anon key is refused by the LAN gateway's key check (HTTP 401: the container was not recreated after `rotate-keys.sh`) or does not reach the REST service (5xx); or phones are told that the network is encrypted and the LAN signer does not encrypt (run `bash scripts/lan.sh start`) (two failing runs; silent while the fallback is off; see "LAN fallback") |
 | `lan_ip_changed` | The LAN fallback is on and the host no longer has the address `LAN_BIND_IP` (the router gave it another one): phones cannot reach the fallback and the `gateway-lan` service is not started; the public path is not affected. The checker moves the fallback to the new address by itself when it can tell which one it is (`lan_moved`, see "LAN fallback"); if this alert stays, run `bash scripts/lan.sh on auto` |
 | `lan_moved` | The checker moved the LAN fallback to the host's new address (at once; held for an hour; see "LAN fallback"). Phones that use the internet learn the new address within minutes. Reserve the address in the router |
 | `lan_follow_failed` | The checker could not move the LAN fallback to the host's new address, or could not start it once the address was there (at once; tried again at the next run, then after 10, 20 and at most 30 minutes; the earlier settings stay; the public path is not affected) |
@@ -98,6 +98,8 @@ An alert fires after two failing runs in a row (10 minutes), except the event al
 | `pdf_renderer_down` | The function runtime cannot reach the PDF renderer |
 | `sms_delivery` | Checked every hour: more than 20% of the last 24 hours' sign-in code requests (judged from 10 requests up), or more than 10, or at least half of the last hour's (from 5 requests up), were not accepted by the SMS provider (at once; see "SMS delivery") |
 | `sms_ceiling_reached` | The SMS spending ceiling is reached: this hour's SMS sends are at `otp_global_hourly_cap`, or the last 24 hours' SMS sends at `otp_daily_provider_attempt_cap`; code requests are refused until it frees up (at once, then once a day while it lasts) |
+| `sms_unknown_share_hour` | Numbers the facility does not know have used up their share of this hour's sign-in SMS (`otp_unknown_hourly_cap` while it is below `otp_global_hourly_cap`, otherwise half of that). People the facility knows can still sign in; new people get no code until the hour passes (posted and repeated like `sms_ceiling_reached`; see "SMS delivery and the clock") |
+| `sms_unknown_share_day` | The same for the last 24 hours: unknown numbers have used up half of `otp_daily_provider_attempt_cap` (never without a daily ceiling) |
 | `break_glass_used` | A break-glass sign-in code (any worker's) was made or used in the last 24 hours (at once; see "Break-glass sign-in") |
 | `audit_write_failed` | An audit row could not be written in the last 24 hours; the save went through (once a day while it lasts; see "audit_write_failed") |
 | `clock_unsynced` | `timedatectl` says the clock is not synchronised, or the host clock is more than 10 s from the clock of the public address's Cloudflare edge |
@@ -151,6 +153,16 @@ on the stretch, which holds when that file is lost. At most 20 go into one messa
 posted for a sensor that is muted or inactive then, or when it ended more than 31 days ago. The first run after an upgrade from a version without
 this looks back to the last check before the upgrade (a day at most), so older ones are not posted.
 
+**Which alert the temperature report shows at a time out of range.** The alert that was posted for it, also when it turns out longer or shorter, or to
+have begun earlier, once more readings arrive. A later part of the same excursion (back inside for less than 15 minutes in between) is shown as covered
+by that alert. Readings that arrive together after a stop do not hand the alert on to a later excursion: that one is posted by itself, as above
+(one that a check sees while the earlier alert still stands goes on under that alert, without a post). "The alert
+could not be posted" and "no alert channel set up" follow the same rule, and so does the alert of a silent sensor: a later time without readings does not take it
+over. Before migration 322 every later stretch in such a delivery got the alert of the one that was still open. The upgrade takes these times away
+where the posting time lies before the stretch began and the earlier excursion was surely over by then; where that cannot be told they stay. The report
+then says "No alert was posted" there. Nothing old is posted because of it: an excursion that was over still counts as told
+(`alert_state` 'posted' without `alert_posted_at` in `warehouse_security.sensor_stretches`).
+
 The gateway rates (`api_error_rate_high`, `api_latency_p95_high`, `api_429_rate_high`) are read from the last 5000 lines of the gateway
 log with their time stamps, cut to the last 5 minutes (`docker logs --since` is not used: on one Docker 29 host it returned nothing for
 any window up to an hour). While the LAN fallback is on, the `gateway-lan` log (the same format) is read the same way and its requests
@@ -165,7 +177,7 @@ bring the public services up), `service_down:gateway-lan` is not raised (the ser
 says what happened.
 
 **The fallback follows the host's address.** At each 5-minute run, while the fallback is on, the checker runs `bash scripts/lan.sh follow`
-when the host no longer has `LAN_BIND_IP`, or has it but `gateway-lan` is not running:
+when the host no longer has `LAN_BIND_IP`, has it but `gateway-lan` is not running, or has it back after a start that was put off without it:
 
 - The router gave the host another address: the fallback moves to the new private address of the same interface (`config/lan-interface`,
   which `bash scripts/lan.sh on` records), with `bash scripts/lan.sh on <address>`. The port stays, and so does `LAN_CIDR` when the new address is
@@ -177,6 +189,9 @@ when the host no longer has `LAN_BIND_IP`, or has it but `gateway-lan` is not ru
   ever taken.
 - The host has the address but `gateway-lan` is not running (after a power cut, the router answered after the boot unit had started the
   services): it is started.
+- The host has its address back, and a setup, an upgrade or `bash scripts/lan.sh start` in between could not start the listener without it
+  (`config/lan-start-pending` says so): it is started now. A `gateway-lan` that ran on meanwhile is replaced when it is of the earlier version
+  or still answers 503 "upgrading", and left alone when nothing changed.
 - A move or a start that fails leaves the earlier settings and raises `lan_follow_failed`; the checker tries again (next run, then after
   10, 20 and at most 30 minutes).
 
@@ -213,6 +228,19 @@ Audit rows cannot be changed or deleted by any API role or the service role (mig
 
 `sms_ceiling_reached` is read every 5 minutes from the counters that `operator_prepare_otp` keeps and posts once a day while a ceiling stays
 reached (set them as OPERATOR_INSTALL.md, "SMS spending ceiling", says). It says the ceiling is reached, not how many people were turned away.
+
+`sms_unknown_share_hour` and `sms_unknown_share_day` come from the same reading. Numbers the facility does not know get only a part of each
+ceiling, and one of these alerts says that this part is used up, for the hour or for the last 24 hours. People the facility knows still get
+their codes; only new people are refused. Like `sms_ceiling_reached`, each repeats once a day while it lasts and clears by itself. When the
+whole ceiling of the same hour or 24 hours is reached too, only `sms_ceiling_reached` stands for it, and the share's alert is posted as
+cleared. When the ceiling of the other one is reached, the text says that nobody gets a code for now. What to do:
+
+- **Many new people are signing in today:** raise the ceilings (OPERATOR_INSTALL.md, "Before a day on which many new people sign in for the first time").
+- **Nobody new is expected:** somebody is probably asking for codes for made-up numbers. Do not raise anything: the share is doing its work, and the
+  rest is kept for your people. OPERATOR_INSTALL.md, "SMS spending ceiling", shows how to see where the requests come from.
+- **A stored `otp_unknown_hourly_cap` of `0`** means that no unknown number ever gets a code, so `sms_unknown_share_hour` stays.
+
+A database whose `operator_prepare_otp` is from before WH-728 has no such share, and neither alert is judged there.
 
 `clock_unsynced` compares two things: systemd's own verdict (`timedatectl show -p NTPSynchronized`) and the difference between
 the host clock and the clock of the facility's public address. The reference is the `ts=` line of `<public address>/cdn-cgi/trace`,

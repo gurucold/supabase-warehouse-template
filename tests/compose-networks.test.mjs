@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { configure } from '../scripts/configure.mjs';
 import { composeAvailable, renderCompose, renderedCompose, renderedComposeEnv } from './compose-render.mjs';
 
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
@@ -345,4 +347,61 @@ test('the LAN signer is in profile lan, on the default and lan-hop networks, rea
   assert.deepEqual(services['gateway-lan'].networks['lan-hop'].aliases, ['gateway-lan-back']);
   assert.equal(services['lan-signer'].environment.LAN_SIGNER_UPSTREAM, 'http://gateway-lan-back:8081');
   assert.equal(services['lan-signer'].ports, undefined, 'the signer publishes nothing');
+});
+
+// WH-819: Compose does not compare what a mounted file holds, so the checksum of the one settings file of the pooler and of the printing service
+// is part of the service's definition.
+const SETTINGS_FILES = { supavisor: 'docker/volumes/pooler/pooler.exs', cups: 'docker/cups/config/cupsd.conf' };
+const sha256 = text => createHash('sha256').update(text).digest('hex');
+
+test('the pooler and the printing service carry the checksum of their settings file as a label, and no other service does', { skip }, () => {
+  const { services } = renderedCompose();
+  const labelled = Object.fromEntries(Object.entries(services).flatMap(([name, definition]) => {
+    const value = definition.labels?.['warehouse.settings-file.sha256'];
+    return value === undefined ? [] : [[name, value]];
+  }));
+  assert.deepEqual(labelled, { supavisor: sha256(read(SETTINGS_FILES.supavisor)), cups: sha256(read(SETTINGS_FILES.cups)) });
+  for (const [service, path] of Object.entries(SETTINGS_FILES)) {
+    assert.ok(services[service].volumes.some(volume => volume.source.endsWith(path.slice('docker'.length))), `${service} mounts ${path}`);
+  }
+});
+
+test('each checksum follows its own file: a change moves that one value only, the same file gives the same value, a missing file does not stop compose.sh', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'warehouse-settings-sum-'));
+  try {
+    // A copy of what compose.sh reads, so that the files can be changed; docker is a stand-in that prints the two values it was given.
+    const checkout = join(scratch, 'checkout');
+    cpSync(new URL('../scripts', import.meta.url).pathname, join(checkout, 'scripts'), { recursive: true });
+    for (const path of Object.values(SETTINGS_FILES)) {
+      mkdirSync(join(checkout, path, '..'), { recursive: true });
+      writeFileSync(join(checkout, path), read(path));
+    }
+    const state = join(scratch, 'state');
+    writeFileSync(join(scratch, 'provider.env'), 'SMS_PROVIDER=msg91\nMSG91_AUTH_KEY=isolated-no-delivery-key\nMSG91_TEMPLATE_ID=000000000000000000000001\nMSG91_PE_ID=1\nMSG91_SENDER_ID=CHECK\n', { mode: 0o600 });
+    configure(new URL('..', import.meta.url).pathname, { stateDir: state, apiUrl: 'https://api.example.test', company: 'Acme', providerEnv: join(scratch, 'provider.env') });
+    const bin = join(scratch, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'docker'), '#!/bin/sh\n[ "$1" = compose ] || exit 0\nprintf \'%s\\n\' "supavisor=$WAREHOUSE_POOLER_SETTINGS_SUM" "cups=$WAREHOUSE_CUPS_SETTINGS_SUM"\n', { mode: 0o700 });
+    const sums = () => {
+      const run = spawnSync('bash', [join(checkout, 'scripts/compose.sh'), 'config'], { encoding: 'utf8', timeout: 30000,
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, WAREHOUSE_STATE_DIR: state, WAREHOUSE_POOLER_SETTINGS_SUM: 'from-the-shell', WAREHOUSE_CUPS_SETTINGS_SUM: 'from-the-shell' } });
+      assert.equal(run.status, 0, run.stderr);
+      return Object.fromEntries(run.stdout.trim().split('\n').map(line => line.split('=')));
+    };
+    const first = sums();
+    assert.deepEqual(first, { supavisor: sha256(read(SETTINGS_FILES.supavisor)), cups: sha256(read(SETTINGS_FILES.cups)) });
+    assert.deepEqual(sums(), first, 'the same files, the same values');
+    appendFileSync(join(checkout, SETTINGS_FILES.supavisor), '# changed\n');
+    const pooler = sums();
+    assert.deepEqual(pooler, { supavisor: sha256(readFileSync(join(checkout, SETTINGS_FILES.supavisor))), cups: first.cups });
+    assert.notEqual(pooler.supavisor, first.supavisor);
+    appendFileSync(join(checkout, SETTINGS_FILES.cups), '# changed\n');
+    const cups = sums();
+    assert.deepEqual(cups, { supavisor: pooler.supavisor, cups: sha256(readFileSync(join(checkout, SETTINGS_FILES.cups))) });
+    assert.notEqual(cups.cups, first.cups);
+    rmSync(join(checkout, SETTINGS_FILES.supavisor));
+    assert.deepEqual(sums(), { supavisor: '', cups: cups.cups });
+    rmSync(join(checkout, SETTINGS_FILES.cups));
+    assert.deepEqual(sums(), { supavisor: '', cups: '' });
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
 });

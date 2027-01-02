@@ -799,6 +799,43 @@ test('LAN fallback: a listener that does not sign, a signer that cannot read the
   } finally { clean(h); }
 });
 
+test('LAN fallback, WH-701: while phones are told the network is encrypted, a signer that does not encrypt raises lan_http_down; untold, the proof is not asked', async () => {
+  const h = harness();
+  try {
+    lanOn(h);
+    h.deps.interfaces = () => HOST_WITH_LAN;
+    const ids = results => results.map(r => [r.id, r.ok]);
+    const asked = [];
+    const proof = code => async (url, options) => {
+      if (new URL(url).pathname !== '/lan/2/proof') return lanAnswer()(url, options);
+      asked.push(url);
+      return { ok: false, status: 403, headers: new Headers({ 'x-warehouse-path': 'lan' }), json: async () => ({ code }) };
+    };
+    // Not told (no public/network-encryption.json): today's checks only.
+    h.deps.fetch = proof('lan_not_signed');
+    assert.deepEqual(ids(await W.checkApiLan(h.ctx())), [['lan_ip_changed', true], ['lan_http_down', true]]);
+    assert.deepEqual(asked, []);
+    // Told: the signer's key proof without its headers must be refused lan_malformed, as only an encrypting signer does.
+    writeFileSync(join(h.state, 'public/network-encryption.json'), `${JSON.stringify({ instanceId: 'iid-1', publicKey: 'd'.repeat(64) })}\n`);
+    h.deps.fetch = proof('lan_malformed');
+    assert.deepEqual(ids(await W.checkApiLan(h.ctx())), [['lan_ip_changed', true], ['lan_http_down', true]]);
+    assert.deepEqual(asked, ['http://192.168.1.52:8080/lan/2/proof']);
+    for (const code of ['lan_not_signed', undefined]) {
+      h.deps.fetch = proof(code);
+      const down = await W.checkApiLan(h.ctx());
+      assert.deepEqual(ids(down), [['lan_ip_changed', true], ['lan_http_down', false]], String(code));
+      assert.equal(down[1].summary, 'The LAN signer does not encrypt');
+      assert.match(down[1].detail, new RegExp(`^phones are told that the warehouse network is encrypted, but the LAN signer does not encrypt \\(http://192\\.168\\.1\\.52:8080/lan/2/proof answered ${code ?? 'without a code'}\\): .*Run: bash scripts/lan\\.sh start$`));
+    }
+    // Two runs in a row alert, like the other API checks.
+    h.deps.fetch = proof('lan_not_signed');
+    const data = W.freshState(h.clock.t);
+    const run = async n => { const ctx = W.makeContext(h.deps, data); const { results, ran } = await W.runChecks(ctx, [['api_lan', W.checkApiLan]]); return W.evaluate(data, results, ran, h.clock.t + n * 5 * 60000); };
+    assert.deepEqual((await run(0)).start, []);
+    assert.deepEqual((await run(1)).start.map(item => item.id), ['lan_http_down']);
+  } finally { clean(h); }
+});
+
 test('LAN fallback: a host that no longer has the address alerts lan_ip_changed with the command, and the listener is not probed', async () => {
   const h = harness();
   try {
@@ -4962,6 +4999,40 @@ test('LAN follow: nothing is run while the lock is held, in maintenance, during 
     assert.equal(followCalls(h), 0);
     W.lanFollow(h.ctx());
     assert.equal(followCalls(h), 1);
+  } finally { clean(h); }
+});
+
+test('LAN follow: config/lan-start-pending runs follow even while gateway-lan is running, unless blocked or off', () => {
+  const h = followHarness();
+  try {
+    const pending = join(h.state, 'config/lan-start-pending');
+    h.deps.interfaces = () => HOST_WITH_LAN;
+    // Absent pending file + running listener + host has address: nothing runs.
+    assert.deepEqual(W.lanFollow(h.ctx()), []);
+    assert.equal(followCalls(h), 0);
+    // Pending file alone while gateway-lan is running and host has address: follow runs.
+    writeFileSync(pending, '');
+    h.reply = ok('LAN follow: started: gateway-lan is up on 192.168.1.52.\n');
+    h.holdLock();
+    assert.deepEqual(W.lanFollow(h.ctx()), []);
+    h.releaseLock();
+    for (const marker of [W.maintenancePath(h.state), W.holdPath(h.state), join(h.state, RECORD_FILE)]) {
+      writeFileSync(marker, '');
+      assert.deepEqual(W.lanFollow(h.ctx()), [], marker);
+      rmSync(marker);
+    }
+    assert.equal(followCalls(h), 0, 'blocked even when lan-start-pending exists');
+    const data = W.freshState(h.clock.t);
+    assert.deepEqual(W.lanFollow(W.makeContext(h.deps, data)), []);
+    assert.equal(followCalls(h), 1, 'pending file alone triggers follow while gateway-lan is running');
+    // A failure while pending alerts lan_follow_failed and retries with backoff.
+    h.reply = { status: 1, stdout: 'LAN follow: failed: gateway-lan did not start.\n', stderr: 'fake: unhealthy\n' };
+    assert.deepEqual(W.lanFollow(W.makeContext(h.deps, data)).map(r => [r.id, r.ok]), [['lan_follow_failed', false]]);
+    assert.equal(followCalls(h), 2);
+    // With the fallback off, pending file triggers nothing.
+    writeFileSync(join(h.state, 'config/compose.env'), 'WAREHOUSE_PROJECT_NAME=warehouse-test\nLAN_ENABLED=false\nLAN_BIND_IP=192.168.1.52\n', { mode: 0o600 });
+    assert.deepEqual(W.lanFollow(h.ctx()), []);
+    assert.equal(followCalls(h), 2);
   } finally { clean(h); }
 });
 

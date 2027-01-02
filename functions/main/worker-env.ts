@@ -16,14 +16,14 @@ const documentLetterhead = [...documentPdf, 'LETTERHEAD_DATA_URI'];
 
 export const workerEnvNames: Record<string, readonly string[]> = {
   'hello': [],
-  // INSTANCE_MANIFEST_JSON, RELEASE_JSON and APP_COMPAT_JSON are not in the container environment: the router
+  // INSTANCE_MANIFEST_JSON, RELEASE_JSON, APP_COMPAT_JSON and ENCRYPTION_JSON are not in the container environment: the router
   // reads the files and passes their text. REGISTER_PHOTO_READY is the router's yes or no (never the key).
   'get-public-config': ['APP_ENV', 'AUTH_MODE', 'SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_PUBLIC_URL', 'INSTANCE_MANIFEST_JSON',
-    'RELEASE_JSON', 'APP_COMPAT_JSON', 'REGISTER_PHOTO_READY',
+    'RELEASE_JSON', 'APP_COMPAT_JSON', 'ENCRYPTION_JSON', 'REGISTER_PHOTO_READY',
     'CENTRAL_ISSUER', 'CENTRAL_JWKS_URL', 'CENTRAL_JWKS_FILE', 'CENTRAL_LOCAL_CODE', 'SUPABASE_REST_URL', ...storageApi],
   'operator-otp': ['APP_ENV', 'AUTH_MODE', 'INGRESS', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_REST_URL'],
   // WH-146: a local-only facility signs in with pairing codes; only these two functions know INGRESS. app-download reads the APK from the public directory.
-  'pairing-redeem': ['INGRESS', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_REST_URL'],
+  'pairing-redeem': ['INGRESS', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_REST_URL', 'ENCRYPTION_JSON'],
   'app-download': ['INGRESS', 'PUBLIC_DIR'],
   // Central sign-in: the trusted issuer, its public keys (an address, or a
   // file whose text the router passes as CENTRAL_JWKS_JSON, which is not in
@@ -35,7 +35,7 @@ export const workerEnvNames: Record<string, readonly string[]> = {
   // ingest key is checked by the database, not here.
   'ingest-sensor-readings': ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_REST_URL'],
   // The LAN fallback address (scripts/lan.sh) is offered in urls.lan to signed-in phones only: get-public-config has no LAN name.
-  'get-config': [...signedIn, ...storageApi, 'APP_ENV', 'SUPABASE_ANON_KEY', 'SUPABASE_PUBLIC_URL', 'LAN_ENABLED', 'LAN_BIND_IP', 'LAN_HTTP_PORT', 'RELEASE_JSON'],
+  'get-config': [...signedIn, ...storageApi, 'APP_ENV', 'SUPABASE_ANON_KEY', 'SUPABASE_PUBLIC_URL', 'LAN_ENABLED', 'LAN_BIND_IP', 'LAN_HTTP_PORT', 'RELEASE_JSON', 'ENCRYPTION_JSON'],
   'generate-grn-pdf': documentLetterhead,
   'generate-dispatch-pdf': documentLetterhead,
   'generate-invoice-pdf': documentLetterhead,

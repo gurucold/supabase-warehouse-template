@@ -41,3 +41,49 @@ condition = "AND"
 paths = ['''(^|/)tests/wh752_765_766_767_sql\.sql$''']
 regexes = ['''^wh766-grn-adel$''']
 targetRules = ["generic-api-key"]
+
+# tests/fixtures/lan-v2-vectors.json holds the fixed vectors of the encrypted messages on the warehouse network. Every key in it is invented: the
+# session key is the SHA-256 of the text "WH-701 example session key", and the keys of the single messages are derived from it as the file says.
+# The values are listed, so that any other key in that file is still found: a new vector needs its value here.
+[[allowlists]]
+description = "the invented session key and the message keys derived from it in the fixed vectors of the encrypted messages"
+condition = "AND"
+paths = ['''(^|/)tests/fixtures/lan-v2-vectors\.json$''']
+regexes = [
+  '''^9501fabf2aecc3acdf964118e8ba4ec148d34c0e6ab98cb812c92769ff8b3d25$''',
+  '''^aaef80b989c2d080be127b1c0eeb842e69fa5b772c1b12dd4376f86b941e5f47$''',
+  '''^ff6dd7eeb795a0f0472045cbb80b3a7616e185a7115c32edbd7a1c39be353309$''',
+  '''^c26e5eeab388242023497cbe531e1e1212e4d6fb43d108cb97ff32faed6db5c1$''',
+  '''^5654b9ec7d0d7daa27080fbdcd34b0e2e0440474300dca1578d515a39b688645$''',
+  '''^81c3dcd2c2847569b275003d89f87e6ffc0dcffac54ce408dbf9438a451109b3$''',
+  '''^ef94e1a4dfab304cef97bc769621f1ebc9e92f021b0019a506578f1eaf40e662$''',
+  '''^f415ece40db04dc0ba1919a8da358bebc181f0f64653bf2f8f355f3e67771661$''',
+  '''^4f3d8897ce50e02b384a2370c3a1191294473edc248296de422d1f7f201dc5f3$''',
+  '''^e835dcae657b5c7c4ca5c427138efd9f891da49f73dc74be1ccdb0e85e33398f$''',
+  '''^39809f11b69da4822fb1222a090e8603c3f272dc439ad3053ea091e2f85c8cbd$''',
+  '''^e784b8e8d37f28b09db7e1a157b36e684000af6867a222ef489ac4923cc0e06c$''',
+]
+targetRules = ["generic-api-key"]
+
+# The one token in the same file: its subject and its signature are the word "example". Inside a quoted text the rule takes a backslash with it.
+[[allowlists]]
+description = "the invented token in the fixed vectors of the encrypted messages"
+condition = "AND"
+paths = ['''(^|/)tests/fixtures/lan-v2-vectors\.json$''']
+regexes = ['''^eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJzdWIiOiJleGFtcGxlIiwic2Vzc2lvbl9pZCI6IjdhMWMyZTkwLTViM2QtNGY2OC05YTA3LWMxZDJlM2Y0MDUxNiJ9\.ZXhhbXBsZQ\\?$''']
+targetRules = ["jwt"]
+
+# Two tests give the server's key for the warehouse network an invented value, a counted-up pattern.
+[[allowlists]]
+description = "the invented server key in the backup test"
+condition = "AND"
+paths = ['''(^|/)tests/backup-operator\.test\.mjs$''']
+regexes = ['''^3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b$''']
+targetRules = ["generic-api-key"]
+
+[[allowlists]]
+description = "the invented server key in the encryption test"
+condition = "AND"
+paths = ['''(^|/)tests/lan-encryption\.test\.mjs$''']
+regexes = ['''^5f0e1d2c3b4a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0$''']
+targetRules = ["generic-api-key"]

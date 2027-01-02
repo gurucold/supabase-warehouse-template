@@ -3,7 +3,7 @@ import { restBaseUrl } from '../_shared/rest-url.ts';
 import { securityHeaders } from '../_shared/security-headers.ts';
 import { ReadFailure } from './errors.ts';
 import { BadPhoto, cleanJpeg } from './jpeg.ts';
-import { buildReading, grnNumber, type Lists } from './checks.ts';
+import { buildReading, type Facts, grnNumber, type Lists } from './checks.ts';
 import type { Entry } from './names.ts';
 import { type Page, parseAnswer } from './prompt.ts';
 
@@ -110,20 +110,38 @@ function entries(rows: unknown, name: string, extra: (row: Record<string, unknow
   });
 }
 
-// The lists are short (a warehouse's customers, items and staff), so they are read whole, once each: every name of the page is then
-// compared with the same rows. A deactivated or deleted customer cannot get a new GRN and is left out.
+// One of the two lists of labels; a facility may have emptied it.
+function labels(list: unknown): string[] {
+  if (!Array.isArray(list)) throw new ReadFailure('READ_FAILED', 'get_rack_presets malformed');
+  return list.flatMap(label => text(label) ?? []);
+}
+
+// The lists are short (a warehouse's customers, items and staff, its floors and chambers), so they are read whole, once each: every name of
+// the page is then compared with the same rows. A deactivated or deleted customer cannot get a new GRN and is left out.
 async function facilityLists(rpc: Rpc): Promise<Lists> {
-  const [customers, items, supervisors] = await Promise.all([
+  const [customers, items, supervisors, presets] = await Promise.all([
     dataOf(rpc('search_customers', { p_search_query: '', p_limit: 100000, p_include_inactive: true }), 'search_customers'),
     rpc('search_items_autocomplete', { p_search_query: '', p_active_only: true }),
     dataOf(rpc('get_supervisors', { search_query: '' }), 'get_supervisors'),
+    rpc('get_rack_presets'),
   ]);
+  const { floor, chamber } = isObject(presets) ? presets : {};
   const active = Array.isArray(customers) ? customers.filter(row => isObject(row) && row.active === true && row.deleted !== true) : customers;
   return {
     customers: entries(active, 'search_customers', () => ({})),
     items: entries(isObject(items) ? items.items : null, 'search_items_autocomplete', row => ({ packing: text(row.packaging), weighed: row.track_weight !== false })),
     supervisors: entries(supervisors, 'get_supervisors', row => ({ also: text(row.display_name) })),
+    places: { floor: labels(floor), chamber: labels(chamber) },
   };
+}
+
+// What the database says about the number read: `fill` is the facility's own number for it, where its paper prints an extra letter (WH-809). A
+// database from before that rule answers without `fill`, as one without such a letter does: the number is then filled in as read.
+function numberFacts(data: unknown): Omit<Facts, 'today'> {
+  if (!isObject(data)) return { numberUsed: false };
+  const { fill } = data;
+  if (!isObject(fill) || typeof fill.number !== 'string') return { numberUsed: data.number_used === true };
+  return { numberUsed: fill.number_used === true, fill: { number: fill.number, mark: fill.mark === true } };
 }
 
 function readablePage(reply: string): Page {
@@ -158,11 +176,11 @@ async function readPage(req: Request, deps: HandlerDeps, signal: AbortSignal): P
 
   const page = readablePage(await deps.ask(photo, apiKey, signal));
   const number = grnNumber(page).value;
-  const [lists, used] = await Promise.all([
+  const [lists, checked] = await Promise.all([
     facilityLists(rpc),
     number === null ? null : dataOf(rpc('register_photo_check', { p_gr_no: number }), 'register_photo_check'),
   ]);
-  const reading = buildReading(page, lists, { today: today(deps.now()), numberUsed: isObject(used) && used.number_used === true });
+  const reading = buildReading(page, lists, { today: today(deps.now()), ...numberFacts(checked) });
   return answer({ success: true, reading }, 200);
 }
 

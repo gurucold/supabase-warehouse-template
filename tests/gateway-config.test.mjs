@@ -596,7 +596,13 @@ test('the LAN server: plain http on 8080 only, every request through the signer,
   assert.match(CODE.cors, /^add_header X-Warehouse-Path \$warehouse_path always;$/m);
   assert.match(server, /^\s*proxy_hide_header X-Warehouse-Path;\n\s*add_header X-Warehouse-Path lan always;$/m);
   // Everything the outer server does not refuse goes to the signer, with nothing else in between.
-  assert.deepEqual([...server.matchAll(/^\s*proxy_pass (\S+);$/gm)].map(match => match[1]), ['http://lan_signer_up']);
+  // WH-701 (91f6cd9): the two encrypted addresses are nested locations of that one location, each also to the signer, so everything the outer server
+  // does holds for them too; /lan/2/code is an exact match with its own rate and a small body, /lan/2 a little room above the 50 MB of a photo.
+  assert.deepEqual([...server.matchAll(/^\s*proxy_pass (\S+);$/gm)].map(match => match[1]), ['http://lan_signer_up', 'http://lan_signer_up', 'http://lan_signer_up']);
+  assert.match(server, /^\s*location = \/lan\/2 \{\n\s*client_max_body_size 51m;\n\s*proxy_pass http:\/\/lan_signer_up;\n\s*\}$/m);
+  assert.match(server, /^\s*location = \/lan\/2\/code \{\n\s*limit_req zone=lan_code burst=3 nodelay;\n\s*client_max_body_size 8k;\n\s*proxy_pass http:\/\/lan_signer_up;\n\s*\}$/m);
+  assert.match(server, /^limit_req_zone \$binary_remote_addr zone=lan_code:1m rate=6r\/m;$/m);
+  assert.equal((template.match(/^\s*location [^\n]*\/lan\/2/gm) || []).length, 2, 'no other location for the encrypted addresses, none in the inner server');
   assert.match(server, /^upstream lan_signer_up \{[^}]*server lan-signer:9000 resolve;/m);
   assert.match(server, /error_page 502 @lan_502;/);
   assert.match(server, /"code":"lan_signer_down"/, 'a signer that does not answer is said, not a bare 502');
@@ -679,4 +685,29 @@ test('the rendered Compose project: the LAN port is loopback until lan.sh gives 
   assert.deepEqual(old.ports['gateway-lan'], ['127.0.0.1:8080->8080']);
   // The function runtime offers the address to signed-in phones only: get-public-config never reads these names.
   assert.doesNotMatch(read('functions/get-public-config/index.ts'), /LAN_|lan-url|lanOrigin/);
+});
+
+test('WH-701: lan-signer is the only service that mounts the server key\'s directory, read-only, and the only one given its group and public key', () => {
+  // Every service of the file, by its block (two spaces, a name, a colon), comments left out.
+  const services = new Map();
+  const body = code(compose.slice(compose.indexOf('\nservices:\n')));
+  const starts = [...body.matchAll(/^ {2}([a-z0-9-]+):$/gm)];
+  starts.forEach((match, i) => services.set(match[1], body.slice(match.index, starts[i + 1]?.index ?? body.length)));
+  assert.ok(services.size > 10 && services.has('lan-signer') && services.has('functions') && services.has('gateway-lan'), [...services.keys()].join());
+  const holders = name => [...services].filter(([, text]) => text.includes(name)).map(([service]) => service);
+  assert.deepEqual(holders('WAREHOUSE_LAN_KEY_PATH'), ['lan-signer']);
+  assert.deepEqual(holders('lan-encryption'), ['lan-signer'], 'no other service mounts or names the directory');
+  assert.deepEqual(holders('WAREHOUSE_LAN_KEY_GID'), ['lan-signer']);
+  assert.deepEqual(holders('WAREHOUSE_LAN_SERVER_KEY'), ['lan-signer']);
+  const signer = services.get('lan-signer');
+  assert.deepEqual(signer.match(/^\s+- .*lan-encryption.*$/gm).map(line => line.trim()), ['- ${WAREHOUSE_LAN_KEY_PATH:?Run through scripts/compose.sh}:/etc/warehouse/lan-encryption:ro,Z']);
+  assert.match(signer, /^ {4}group_add: \["\$\{WAREHOUSE_LAN_KEY_GID:\?Run through scripts\/compose\.sh\}"\]$/m);
+  assert.match(signer, /^ {6}LAN_SIGNER_SERVER_KEY: \$\{WAREHOUSE_LAN_SERVER_KEY:-\}$/m, 'the public key, empty while the encryption is off');
+  // The state's public directory, which the functions read the statement from, does not hold the key: the key directory is under config/.
+  assert.doesNotMatch(compose, /config\/lan-encryption/);
+  const wrapper = read('scripts/compose.sh');
+  assert.match(wrapper, /^lan_key_dir="\$STATE\/config\/lan-encryption"$/m);
+  assert.match(wrapper, /WAREHOUSE_LAN_KEY_PATH="\$lan_key_dir" WAREHOUSE_LAN_KEY_GID="\$lan_key_gid" WAREHOUSE_LAN_SERVER_KEY="\$lan_server_key" docker compose/);
+  assert.deepEqual(code(wrapper).split('\n').filter(line => line.includes('private.key')), ['lan_key_gid="$(stat -c %g "$lan_key_dir/private.key" 2>/dev/null || id -g)"'],
+    'the wrapper reads the key file\'s group only, never what it holds');
 });

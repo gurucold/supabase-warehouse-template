@@ -1,5 +1,6 @@
 import { type Field, type Line, type Page, FROM_NOTES } from './prompt.ts';
 import { type Choice, type Entry, type Match, matchName, MAX_CHOICES, plainDigits, sameText } from './names.ts';
+import { type DividePlace, placeDivider, type PlaceLabels } from './places.ts';
 
 // From what the reader answered to what the app fills in: which box of the paper fills which field (product spec 3a), the server's own
 // checks, and the marks. Pure functions: nothing here reads the database or the clock.
@@ -15,16 +16,19 @@ export type Named = Value & { name: string | null; choices: Choice[] };
 export type ReadLine = {
   item: Named; quantity: Value<number>; weight: Value<number>; rack: Value; floor: Value; chamber: Value; mark: Value; marks: Mark[];
 };
+/** `onPage`: what the page says, for a number that was changed on purpose and has no mark (see filledNumber). Not there otherwise. */
+export type GrnNumber = Value & { onPage?: string };
 export type Reading = {
-  grnNumber: Value; date: Value; vehicle: Value; remarks: Value;
+  grnNumber: GrnNumber; date: Value; vehicle: Value; remarks: Value;
   customer: Named; sender: Named; supervisor: Named;
   hasThrough: boolean;
   headingItem: null | (Named & { lines: number[] });
   lines: ReadLine[];
   pageTotal: null | { total: number; sum: number; matches: boolean };
 };
-export type Lists = { customers: Entry[]; items: Entry[]; supervisors: Entry[] };
-export type Facts = { today: string; numberUsed: boolean };
+export type Lists = { customers: Entry[]; items: Entry[]; supervisors: Entry[]; places: PlaceLabels };
+/** `fill`: the facility's own number for the one read, where its paper prints an extra letter (WH-809). `numberUsed` is about the number filled in. */
+export type Facts = { today: string; numberUsed: boolean; fill?: { number: string; mark: boolean } | null };
 
 const textOf = (field: Field): string => field.value.replace(/\s+/g, ' ').trim();
 const isBlank = (field: Field): boolean => textOf(field) === '';
@@ -40,6 +44,12 @@ function doubt(field: Field, isCut: boolean, lineStruck = false): Reason | false
   if (isCut || (field.doubt && CUT.test(field.reason))) return 'cutOff';
   return field.doubt && !(lineStruck && isStruck(field)) && 'hardToRead';
 }
+
+// The box is cut off and nothing else is said about it: a doubt of the reader's, if there is one, is about that alone. Words about how the
+// writing looks, or how much of it can be read, say that something is written there; "partly cut off" does not.
+const WRITTEN = /(?:hard|difficult) to read|legible|readable|overwritten|ambiguous|faint|faded|unclear|not clear|smudg|smear|blur|scribbl|part(?:ial| of (?:a|the)) (?:name|word|text|letter|writing)/i;
+const isOnlyCut = (field: Field, isCut: boolean): boolean => doubt(field, isCut) === 'cutOff'
+  && (!field.doubt || (CUT.test(field.reason) && !STRUCK.test(field.reason) && !WRITTEN.test(field.reason)));
 
 // The boxes the reader named as cut off: a header key, a line's column for every line, or one line's box ("lines[2].rack").
 function cutBoxes(keys: string[]): (key: string, line?: number) => boolean {
@@ -68,7 +78,7 @@ function numberValue(field: Field, isCut: boolean, lineStruck: boolean, decimals
 }
 
 // ----- the header -----------------------------------------------------------------------------------------------------------------------
-/** The number as it is saved: the printed prefix and the written number, in capitals, without spaces. */
+/** The number as it stands on the page: the printed prefix and the written number, in capitals, without spaces. */
 export function grnNumber({ header, page }: Page): Value {
   const cut = cutBoxes(page.cut_off_fields);
   const plain = (field: Field) => plainDigits(field.value).toUpperCase().replace(/\s+/g, '');
@@ -80,6 +90,15 @@ export function grnNumber({ header, page }: Page): Value {
   const value = /[^0-9]/.test(prefix) && number.startsWith(prefix) ? number : prefix + number;
   if (/^[A-Z0-9/-]{1,20}$/.test(value)) return { value, read: null, marks: marksOf(...marks) };
   return { value: null, read: `${textOf(header.grn_prefix)} ${textOf(header.grn_number)}`.trim(), marks: marksOf(...marks, 'hardToRead') };
+}
+
+// The number as it is filled in. Where the paper prints an extra letter before the facility's numbers the database has worked out the number
+// (warehouse_security.grn_number_from_paper), and what the page says goes with it: as `read` with any mark, as `onPage` without one.
+function filledNumber(asRead: Value, { numberUsed, fill }: Facts): GrnNumber {
+  const marks = marksOf(numberUsed && 'numberUsed', ...asRead.marks.map(mark => mark.reason), fill?.mark === true && 'hardToRead');
+  if (!fill || asRead.value === null) return { ...asRead, marks };
+  if (marks.length > 0) return { value: fill.number, read: asRead.value, marks };
+  return { value: fill.number, read: null, marks, onPage: asRead.value };
 }
 
 const dayBefore = (day: string): string => new Date(Date.parse(`${day}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
@@ -149,34 +168,23 @@ function customerValue({ header, page }: Page, customers: Entry[]): Named {
 }
 
 // ----- the lines ------------------------------------------------------------------------------------------------------------------------
-type Row = { line: Line; cut: (key: string) => boolean; struck: boolean };
+// `cutHere`: the box is named as cut off for this row by itself, not with its whole column. `unread`: nothing was read in the row, it is
+// here only because such a box may have something in it.
+type Row = { line: Line; cut: (key: string) => boolean; cutHere: (key: string) => boolean; struck: boolean; unread: boolean };
 
-/** The three parts of "Rank/Room No." as rack, floor and chamber, by the one fixed rule; null when they cannot be divided. */
-export function splitPlace(...parts: string[]): { rack: string; floor: string; chamber: string } | null {
-  const floors: string[] = [], chambers: string[] = [], rest: string[] = [];
-  for (const part of parts) {
-    const pieces = plainDigits(part).toUpperCase().replace(/[\s/.,]+/g, '|')
-      .replace(/BAS[EC]|F\d/g, floor => `|${floor.startsWith('B') ? 'BASE' : floor}|`).split('|').filter(piece => piece !== '');
-    for (const piece of pieces) (/^(?:BASE|F\d)$/.test(piece) ? floors : /^C\d+$/.test(piece) ? chambers : rest).push(piece);
-  }
-  const rack = rest.join('');
-  if (floors.length > 1 || chambers.length > 1 || !/^(?:\d+(?:-\d+)?-?[A-D]*-?(?:GAL)?)?$/.test(rack)) return null;
-  return { rack, floor: floors.join(''), chamber: chambers.join('') };
-}
-
-function placeValues({ line, cut, struck }: Row): Pick<ReadLine, 'rack' | 'floor' | 'chamber'> {
+function placeValues({ line, cut, struck }: Row, divide: DividePlace): Pick<ReadLine, 'rack' | 'floor' | 'chamber'> {
   const doubts = {
     rack: doubt(line.rack, cut('rack'), struck), floor: doubt(line.floor, cut('floor'), struck), chamber: doubt(line.chamber, cut('chamber'), struck),
   };
-  const written = [line.rack, line.floor, line.chamber].map(textOf);
-  const parts = splitPlace(...written);
+  const written = [textOf(line.rack), textOf(line.floor), textOf(line.chamber)] as const;
+  const place = divide(...written);
   // The three stand in one box of the paper: a line gets one mark for them, on the rack, whichever of them is doubtful. What is cut off or
-  // stands in the remarks is said where it is.
-  const unsure = !parts || Object.values(doubts).includes('hardToRead');
+  // stands in the remarks is said where it is. What was read is given with it, unless the only doubt is the reader's own.
+  const divided = place !== null && !place.unsure;
   const part = (key: 'rack' | 'floor' | 'chamber', together: Reason | false = false): Value => (
-    { value: parts?.[key] || null, read: null, marks: marksOf(together, doubts[key] !== 'hardToRead' && doubts[key]) });
-  const rack = part('rack', unsure && 'rackParts');
-  return { rack: parts ? rack : { ...rack, read: written.filter(text => text !== '').join(' / ') }, floor: part('floor'), chamber: part('chamber') };
+    { value: place?.[key] || null, read: null, marks: marksOf(together, doubts[key] !== 'hardToRead' && doubts[key]) });
+  const rack = part('rack', (!divided || Object.values(doubts).includes('hardToRead')) && 'rackParts');
+  return { rack: divided ? rack : { ...rack, read: written.filter(text => text !== '').join(' / ') }, floor: part('floor'), chamber: part('chamber') };
 }
 
 const PLACE_AND_AMOUNT = ['quantity', 'approx_wt_kg', 'rack', 'floor', 'chamber', 'party_mark'] as const;
@@ -213,7 +221,10 @@ function itemValue(rows: Row[], name: string, packing: string, find: FindItem, c
 // the group. A packing makes another item of the list, so a line with another packing is matched on its own; the lines under it that write no
 // packing have that same item, with a mark, until another packing is written (product spec, step 10). There is no heading item when no
 // blank line has the item of the top.
-function linesAndHeading(all: Row[], items: Entry[]): Pick<Reading, 'lines' | 'headingItem'> {
+// An unread row says nothing about the others: all this is found without it. It then has the item of the row above it, as a blank line has,
+// but only where other blank lines show that the item of the top holds for them, and not when its own item or packing box is cut off.
+function linesAndHeading(page: Row[], items: Entry[], divide: DividePlace): Pick<Reading, 'lines' | 'headingItem'> {
+  const all = page.filter(row => !row.unread);
   const find = itemFinder(items);
   const nameOf = (row: Row) => textOf(row.line.particulars);
   const packingOf = (row: Row) => textOf(row.line.packing);
@@ -221,9 +232,9 @@ function linesAndHeading(all: Row[], items: Entry[]): Pick<Reading, 'lines' | 'h
   const other = all.findIndex(row => nameOf(row) !== '' && !sameText(nameOf(row), name));
   const group = name === '' ? [] : all.slice(0, other === -1 ? all.length : other);
   const under = group.some(row => nameOf(row) === '') ? group.length : 0;
-  // The item alone in its row. A box that could not be read, or is cut off in this row and not in the next, may have something in it.
+  // The item alone in its row. A box that could not be read, or is cut off in this row by itself, may have something in it.
   const alone = under > 0 && !all[0].struck && PLACE_AND_AMOUNT.every(key => (
-    isBlank(all[0].line[key]) && !all[0].line[key].doubt && (!all[0].cut(key) || all[1].cut(key))));
+    isBlank(all[0].line[key]) && !all[0].line[key].doubt && !all[0].cutHere(key)));
   // The heading's packing is the first one written, before a further line names the item with its own.
   const again = group.findIndex((row, index) => index > (alone ? 1 : 0) && nameOf(row) !== '');
   const packing = firstText(group.slice(0, again === -1 ? under : again).map(packingOf));
@@ -237,55 +248,68 @@ function linesAndHeading(all: Row[], items: Entry[]): Pick<Reading, 'lines' | 'h
   const covered = group.flatMap((_, index) => (index === 0 || sameText(packings[index], packing) ? [index] : []));
   const heading = covered.some(index => nameOf(all[index]) === '') ? itemValue(covered.map(index => all[index]), name, packing, find) : null;
   // The item alone in its row is not a line of its own when it is the heading of others. Otherwise it stays, so that nothing written is lost.
-  const first = heading && alone ? 1 : 0;
+  const left = heading && alone ? all[0] : null;
 
-  const lines = all.map((row, index): ReadLine => {
-    const { line, cut, struck } = row;
-    let item = noName(marksOf(doubt(line.particulars, cut('particulars'), struck)));
+  const lines: ReadLine[] = [], underHeading: number[] = [];
+  let index = -1; // in `all`: the row itself, for an unread row the one above it
+  for (const row of page) {
+    const { line, cut, cutHere, struck, unread } = row;
+    if (!unread) index++;
+    if (row === left) continue;
+    const known = !unread || (index >= 0 && index < under && !cut('particulars') && !cut('packing'));
+    let item = noName(marksOf(doubt(line.particulars, cut('particulars'), struck), cutHere('packing') && 'cutOff'));
     let entry: Entry | null = null;
-    if (heading && covered.includes(index)) {
+    if (heading && known && covered.includes(index)) {
       entry = heading.entry;
       item = { ...noName(), value: heading.item.value, name: heading.item.name };
-    } else {
+      underHeading.push(lines.length);
+    } else if (known) {
       const own = nameOf(row) || (index < under ? name : '');
-      const carried = !covered.includes(index) && packings[index] !== packingOf(row);
+      const carried = unread || (!covered.includes(index) && packings[index] !== packingOf(row));
       if (own !== '') ({ item, entry } = itemValue([row], own, packings[index], find, carried));
     }
     let weight = numberValue(line.approx_wt_kg, cut('approx_wt_kg'), struck, 'wholeKg');
     if (entry?.weighed === false && !isBlank(line.approx_wt_kg)) {
       weight = { value: null, read: textOf(line.approx_wt_kg), marks: marksOf('noWeight', doubt(line.approx_wt_kg, cut('approx_wt_kg'), struck)) };
     }
-    return {
-      item, quantity: numberValue(line.quantity, cut('quantity'), struck), weight, ...placeValues(row),
+    lines.push({
+      item, quantity: numberValue(line.quantity, cut('quantity'), struck), weight, ...placeValues(row, divide),
       mark: asWritten(line.party_mark, cut('party_mark'), struck),
       marks: marksOf(struck && 'struckOut'),
-    };
-  });
-  return { lines: lines.slice(first), headingItem: heading && { ...heading.item, lines: covered.filter(index => index >= first).map(index => index - first) } };
+    });
+  }
+  return { lines, headingItem: heading && { ...heading.item, lines: underHeading } };
 }
 
 // ----- the whole page -------------------------------------------------------------------------------------------------------------------
 export function buildReading(answer: Page, lists: Lists, facts: Facts): Reading {
   const { header, page } = answer;
   const cut = cutBoxes(page.cut_off_fields);
-  const number = grnNumber(answer);
-  // Struck-out rows and rows with nothing in them are left out. A row's place on the page is kept for the boxes named as cut off.
-  const rows: Row[] = answer.lines.map((line, index) => ({ line, cut: (key: string) => cut(key, index), struck: mayBeStruck(line) }))
-    .filter(({ line }) => !line.struck_out && FILLING.some(key => !isBlank(line[key]) || line[key].doubt));
-  const { lines, headingItem } = linesAndHeading(rows, lists.items);
+  // A column named row by row is cut off as a whole only when every row of the page is named, those left out below too. Two rows are not
+  // enough: a corner that is cut off looks the same.
+  const named = (key: string, index: number) => cut(`lines[${index}].${key}`);
+  const wholeColumn = (key: string) => answer.lines.length > 2 && answer.lines.every((_, index) => named(key, index));
+  // Struck-out rows and rows with nothing in them are left out, but not a row with a box cut off by itself. A row's place on the page is
+  // kept for the boxes named as cut off.
+  const rows: Row[] = answer.lines.map((line, index) => ({
+    line, cut: (key: string) => cut(key, index), cutHere: (key: string) => named(key, index) && !wholeColumn(key), struck: mayBeStruck(line),
+    unread: FILLING.every(key => isBlank(line[key]) && !line[key].doubt),
+  })).filter(({ line, unread, cutHere }) => !line.struck_out && (!unread || FILLING.some(cutHere)));
+  const { lines, headingItem } = linesAndHeading(rows, lists.items, placeDivider(lists.places));
   const total = wholeNumber(textOf(header.page_total));
   const sender = person(header.through, cut('through'), lists.customers);
   const sum = lines.reduce((all, line) => all + (line.quantity.value ?? 0), 0);
   return {
-    grnNumber: facts.numberUsed ? { ...number, marks: [...marksOf('numberUsed'), ...number.marks] } : number,
+    grnNumber: filledNumber(grnNumber(answer), facts),
     date: dateValue(answer, facts.today),
     vehicle: vehicleValue(header.truck_no, cut('truck_no')),
     remarks: asWritten(header.remarks, cut('remarks')),
     customer: customerValue(answer, lists.customers),
     sender,
     supervisor: person(header.supervised_by, cut('supervised_by'), lists.supervisors),
-    // Something may stand there that could not be read: then the sender is not taken from the customer either.
-    hasThrough: !isBlank(header.through) || sender.marks.length > 0,
+    // Something may stand there that could not be read: then the sender is not taken from the customer either. A blank box that is only cut
+    // off is taken as blank; the mark on the sender says that the hidden part may hold a name (product spec, step 8).
+    hasThrough: !isBlank(header.through) || (sender.marks.length > 0 && !isOnlyCut(header.through, cut('through'))),
     headingItem,
     lines,
     pageTotal: total === null ? null : { total, sum, matches: total === sum },

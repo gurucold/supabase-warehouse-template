@@ -184,6 +184,10 @@ export function lanOnText(text, { ip, port, cidr }, current = {}) {
 export const LAN_INTERFACE_FILE = 'config/lan-interface';
 export const INTERFACE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,31}$/;
 export const lanInterfaceName = text => { const name = String(text ?? '').trim(); return INTERFACE_NAME.test(name) ? name : ''; };
+// `lan.sh start` leaves this file when it did not start the listener because the host does not have the address: a gateway-lan that still runs then
+// keeps the version it was made of, and the word "upgrading" if the API was closed at that moment. The checker and `lan.sh follow` start the
+// listener when the file is there and the address is back (WH-824); the next start that succeeds, or `lan.sh off`, removes it.
+export const LAN_START_PENDING_FILE = 'config/lan-start-pending';
 // Turned off: the values go back to the defaults of .env.example (a line the file does not have is not added, but LAN_ENABLED is
 // always written, so the state is explicit), and `lan` leaves COMPOSE_PROFILES, which is removed when nothing else is in it.
 export function lanOffText(text, current = {}) {
@@ -252,6 +256,19 @@ export async function probeLanSigner(lan, fetchImpl = fetch) {
   if (code === 'lan_key_lookup') return { ok: false, text: `the LAN signer (lan-signer) cannot read the warehouse network keys, usually because it holds the service key from before a key rotation, or the REST service is down: every phone's request on the LAN path is refused. ${repair}` };
   if (response.status === 502) return { ok: false, text: `the LAN signer (lan-signer) does not answer behind ${origin} (HTTP 502): every phone's request on the LAN path fails. Check: bash scripts/lan.sh status. ${repair}` };
   return { ok: false, text: `${origin} answered HTTP ${response.status}${code ? ` (${String(code)})` : ''} to the identity check instead of the signer's 403 lan_key_unknown: the listener does not check signatures as this release does. ${repair}` };
+}
+
+// WH-701: a phone that was told the network is encrypted sends nothing readable here any more, so while phones are told so the signer has to
+// encrypt. Its key proof, asked without the two headers, is a 403 `lan_malformed`; a signer without the encryption does not know the address
+// (`lan_not_signed`). Returns { ok: true } or { ok: false, text }.
+export async function probeLanEncryption(lan, fetchImpl = fetch) {
+  let code;
+  try {
+    const response = await fetchImpl(`${lanOrigin(lan)}/lan/2/proof`, { signal: AbortSignal.timeout(15000), redirect: 'error' });
+    code = (await response.json().catch(() => null))?.code;
+  } catch (error) { code = error.cause?.code ?? error.message; }
+  if (code === 'lan_malformed') return { ok: true };
+  return { ok: false, text: `phones are told that the warehouse network is encrypted, but the LAN signer does not encrypt (${lanOrigin(lan)}/lan/2/proof answered ${String(code ?? 'without a code')}): a phone that uses the encryption cannot work here while the internet is down. Run: bash scripts/lan.sh start` };
 }
 
 // ---------------------------------------------------------------- the probe of the key check

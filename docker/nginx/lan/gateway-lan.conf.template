@@ -5,9 +5,10 @@
 # this container and there is no second build to keep in step with the gateway.
 #
 # Owner decision of 2026-10-26: plain http, no certificate. The container publishes only on the host's own private address
-# (LAN_BIND_IP) and this server answers only the warehouse network. Access tokens cross the Wi-Fi unencrypted while this path is in
-# use, but since WH-133 nothing on it can be changed unnoticed: every request is signed by the phone and every answer by the server
-# (docs/CONTAINER_SECURITY.md, "LAN fallback (gateway-lan)"; docs/API_CONTRACT.md, "Signing on the LAN path").
+# (LAN_BIND_IP) and this server answers only the warehouse network. An app that supports it encrypts what it sends here (WH-701, the
+# address /lan/2). An older app's access tokens cross the Wi-Fi unencrypted, but since WH-133 nothing can be changed unnoticed: every
+# request is signed by the phone and every answer by the server (docs/CONTAINER_SECURITY.md, "LAN fallback (gateway-lan)";
+# docs/API_CONTRACT.md, "Signing on the LAN path" and "Encryption on the LAN path").
 #
 # Two servers (WH-133):
 #  - the OUTER server (:8080, published): the Host pin, the allow list and the body limit, and nothing else. It passes every request
@@ -60,6 +61,10 @@ upstream lan_signer_up {
 # A bucket per phone in front of the signer, so that requests with made-up keys cannot make it look keys up without limit. The same
 # rate as the REST route of the inner server (api-http.conf), which every real phone already stays within.
 limit_req_zone $binary_remote_addr zone=lan_front:10m rate=30r/s;
+
+# The sealed sign-in with a code (/lan/2/code, WH-701): a person does it once, and anybody who knows the server's public key can write a
+# message that costs the signer a key agreement. Beside this the function counts wrong codes per address, as on every way to it.
+limit_req_zone $binary_remote_addr zone=lan_code:1m rate=6r/m;
 
 # --- The outer server ----------------------------------------------------------------------------------------------------
 server {
@@ -164,6 +169,19 @@ server {
         proxy_hide_header Cache-Control;
         add_header Cache-Control $lan_cache_control always;
         proxy_pass http://lan_signer_up;
+
+        # Encrypted messages (WH-701). Both are inside this location so that everything above holds for them too, except what they say
+        # themselves. A sealed message is longer than what is in it, so a photo of 50 MB needs a little more.
+        location = /lan/2 {
+            client_max_body_size 51m;
+            proxy_pass http://lan_signer_up;
+        }
+        # An exact match: the signer takes the code sign-in at this address only as it is written here, so none comes in under the general limit.
+        location = /lan/2/code {
+            limit_req zone=lan_code burst=3 nodelay;
+            client_max_body_size 8k;
+            proxy_pass http://lan_signer_up;
+        }
     }
 
     # The Host pin (map above): a rewrite-phase answer of the server, so it comes before the location is chosen, before the allow list,
