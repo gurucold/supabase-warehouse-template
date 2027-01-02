@@ -27,9 +27,19 @@ ROLLBACK;
 
 -- 1. Creation ahead; a row of a coming month sitting in the default partition is moved; nothing older than 8 years survives.
 BEGIN;
--- Rows the migrations wrote (migration 174 writes one audit_log row on a database that never changed invoicing goods as they leave) sit in the
--- partition of the day the database was built and are counted too; the fixture below is added to them.
-SELECT count(*) AS pre_rows FROM public.audit_log \gset
+-- Rows the migrations and setup wrote (migration 174 and tests/migrations.sh) have created_at = now(): in 2026 they sit in a monthly
+-- partition (2025_12 .. 2026_12), from 2027-01-01 onward they land in audit_log_default. Measure each bucket before inserting the fixture so
+-- every count stays exact across all calendar years.
+SELECT count(*) AS pre_rows,
+       count(*) FILTER (WHERE tableoid <> 'public.audit_log_default'::regclass) AS pre_part_rows,
+       count(*) FILTER (WHERE tableoid = 'public.audit_log_default'::regclass
+                          AND created_at < '2035-03-15T10:00:00Z'::timestamptz - interval '2920 days') AS pre_def_deleted,
+       count(*) FILTER (WHERE tableoid = 'public.audit_log_default'::regclass
+                          AND created_at >= '2035-03-01T00:00:00Z'::timestamptz
+                          AND created_at < '2035-07-01T00:00:00Z'::timestamptz) AS pre_def_moved,
+       count(*) FILTER (WHERE tableoid = 'public.audit_log_default'::regclass
+                          AND created_at < '2029-03-15T10:00:00Z'::timestamptz - interval '2920 days') AS pre_def_deleted_2029
+  FROM public.audit_log \gset
 CREATE FUNCTION pg_temp.ar_assert(ok boolean, label text) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN IF NOT COALESCE(ok, false) THEN RAISE EXCEPTION 'audit_log retention: %', label; END IF; END $$;
 CREATE FUNCTION pg_temp.ar_parts() RETURNS text LANGUAGE sql AS $$
@@ -57,17 +67,19 @@ SELECT pg_temp.ar_assert((:'preview'::jsonb->>'applied')::boolean = false
   AND :'preview'::jsonb#>'{audit_log,partitions_created}' = '["audit_log_2035_03","audit_log_2035_04","audit_log_2035_05","audit_log_2035_06"]'::jsonb
   AND jsonb_array_length(:'preview'::jsonb#>'{audit_log,partitions_dropped}') = 13
   AND :'preview'::jsonb#>>'{audit_log,partitions_dropped,0}' = 'audit_log_2025_12' AND :'preview'::jsonb#>>'{audit_log,partitions_dropped,12}' = 'audit_log_2026_12'
-  AND (:'preview'::jsonb#>>'{audit_log,default_rows_moved}')::int = 3 AND (:'preview'::jsonb#>>'{audit_log,default_rows_deleted}')::int = 1
-  AND (:'preview'::jsonb#>>'{rows,audit_log}')::int = 3 + 1 + :pre_rows,
- 'preview: creates 4, drops 13, moves 3, deletes 1, counts 4 rows: ' || :'preview');
+  AND (:'preview'::jsonb#>>'{audit_log,default_rows_moved}')::int = 3 + :pre_def_moved
+  AND (:'preview'::jsonb#>>'{audit_log,default_rows_deleted}')::int = 1 + :pre_def_deleted
+  AND (:'preview'::jsonb#>>'{rows,audit_log}')::int = 3 + 1 + :pre_part_rows + :pre_def_deleted,
+ 'preview: creates 4, drops 13, moves 3 + pre_def_moved, deletes 1 + pre_def_deleted, counts 4 + pre_part_rows + pre_def_deleted: ' || :'preview');
 SELECT pg_temp.ar_assert(to_regclass('public.audit_log_2035_03') IS NULL AND to_regclass('public.audit_log_2026_12') IS NOT NULL
   AND (SELECT count(*) = 5 FROM public.audit_log_default WHERE table_name = 'ar_test')
   AND (SELECT count(*) = 4 FROM public.audit_log WHERE table_name = 'ar_test' AND created_at < '2027-01-01'), 'the preview changed nothing');
 
 -- Migration 134: at the date the 24-month policy used (2029-03-15) the same fixture drops nothing and deletes nothing: 2920 days, not 730.
 SELECT warehouse_maintenance.run_database_retention('2029-03-15T10:00:00Z', false) AS old_date_preview \gset
-SELECT pg_temp.ar_assert(:'old_date_preview'::jsonb#>'{audit_log,partitions_dropped}' = '[]'::jsonb AND (:'old_date_preview'::jsonb#>>'{audit_log,default_rows_deleted}')::int = 0
-  AND (:'old_date_preview'::jsonb#>>'{rows,audit_log}')::int = 0, 'at 2029-03-15 nothing is dropped or deleted under the 2920-day policy: ' || :'old_date_preview');
+SELECT pg_temp.ar_assert(:'old_date_preview'::jsonb#>'{audit_log,partitions_dropped}' = '[]'::jsonb
+  AND (:'old_date_preview'::jsonb#>>'{audit_log,default_rows_deleted}')::int = :pre_def_deleted_2029
+  AND (:'old_date_preview'::jsonb#>>'{rows,audit_log}')::int = :pre_def_deleted_2029, 'at 2029-03-15 nothing is dropped or deleted under the 2920-day policy: ' || :'old_date_preview');
 SELECT warehouse_maintenance.run_database_retention('2029-03-15T10:00:00Z', true) AS old_date_applied \gset
 SELECT pg_temp.ar_assert(:'old_date_applied'::jsonb#>'{audit_log,partitions_dropped}' = '[]'::jsonb AND (SELECT count(*) = 3 FROM public.audit_log WHERE id IN ('00000000-0000-4000-8000-0000000000e1', '00000000-0000-4000-8000-0000000000e2',
   '00000000-0000-4000-8000-0000000000e3')) AND (SELECT count(*) = 1 FROM public.audit_log WHERE id = '00000000-0000-4000-8000-0000000000d4'),
@@ -93,8 +105,9 @@ SELECT warehouse_maintenance.run_database_retention('2035-03-15T10:00:00Z', true
 SELECT pg_temp.ar_assert((:'applied'::jsonb->>'applied')::boolean
   AND :'applied'::jsonb#>'{audit_log,partitions_created}' = :'preview'::jsonb#>'{audit_log,partitions_created}'
   AND :'applied'::jsonb#>'{audit_log,partitions_dropped}' = :'preview'::jsonb#>'{audit_log,partitions_dropped}'
-  AND (:'applied'::jsonb#>>'{audit_log,default_rows_moved}')::int = 3 AND (:'applied'::jsonb#>>'{audit_log,default_rows_deleted}')::int = 1
-  AND (:'applied'::jsonb#>>'{rows,audit_log}')::int = 4 + :pre_rows, 'apply reports what the preview promised: ' || :'applied');
+  AND (:'applied'::jsonb#>>'{audit_log,default_rows_moved}')::int = 3 + :pre_def_moved
+  AND (:'applied'::jsonb#>>'{audit_log,default_rows_deleted}')::int = 1 + :pre_def_deleted
+  AND (:'applied'::jsonb#>>'{rows,audit_log}')::int = 4 + :pre_part_rows + :pre_def_deleted, 'apply reports what the preview promised: ' || :'applied');
 SELECT pg_temp.ar_assert(pg_temp.ar_parts() = 'audit_log_2035_03,audit_log_2035_04,audit_log_2035_05,audit_log_2035_06,audit_log_default',
   'the partitions are now 2035_03 to 2035_06 and the default: ' || pg_temp.ar_parts());
 SELECT pg_temp.ar_assert((SELECT count(*) = 2 FROM public.audit_log_2035_03 WHERE id IN ('00000000-0000-4000-8000-0000000000d1', '00000000-0000-4000-8000-0000000000d2'))
@@ -105,6 +118,7 @@ SELECT pg_temp.ar_assert((SELECT array_agg(id::text) = ARRAY['00000000-0000-4000
 SELECT pg_temp.ar_assert((SELECT count(*) = 0 FROM public.audit_log WHERE id IN ('00000000-0000-4000-8000-0000000000e1', '00000000-0000-4000-8000-0000000000e2',
   '00000000-0000-4000-8000-0000000000e3', '00000000-0000-4000-8000-0000000000d4')), 'the rows of the dropped partitions and the old default row are gone');
 SELECT pg_temp.ar_assert((SELECT count(*) = 4 FROM public.audit_log WHERE table_name = 'ar_test'), 'four test rows remain (3 moved, 1 in the window)');
+SELECT pg_temp.ar_assert((SELECT count(*) = :pre_rows - :pre_part_rows - :pre_def_deleted FROM public.audit_log WHERE table_name <> 'ar_test'), 'only pre-existing rows inside the retention window remain');
 -- The new partitions look like the older ones: row security on, service_role may write, an app role has nothing.
 SELECT pg_temp.ar_assert((SELECT bool_and(c.relrowsecurity AND has_table_privilege('service_role', c.oid, 'SELECT,INSERT,UPDATE,DELETE')
     AND NOT has_table_privilege('authenticated', c.oid, 'SELECT,INSERT,UPDATE,DELETE') AND NOT has_table_privilege('anon', c.oid, 'SELECT'))
@@ -141,12 +155,19 @@ ROLLBACK;
 BEGIN;
 CREATE FUNCTION pg_temp.ar_assert(ok boolean, label text) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN IF NOT COALESCE(ok, false) THEN RAISE EXCEPTION 'audit_log retention: %', label; END IF; END $$;
+-- Pre-existing January 2027 rows in audit_log_default (written with created_at = now() during migrations/setup) are moved too.
+SELECT count(*) AS pre_jan_2027_def FROM public.audit_log_default
+ WHERE created_at >= '2027-01-01T00:00:00Z' AND created_at < '2027-02-01T00:00:00Z' \gset
 INSERT INTO public.audit_log(id, table_name, action, created_at) VALUES ('00000000-0000-4000-8000-0000000000f1', 'ar_test', 'INSERT', '2027-01-05T00:00:00Z');
 SELECT pg_temp.ar_assert((SELECT count(*) = 1 FROM public.audit_log_default WHERE id = '00000000-0000-4000-8000-0000000000f1'), 'fixture: the January 2027 row is in the default partition');
 SELECT warehouse_maintenance.run_database_retention('2026-10-21T10:00:00Z', true) AS jan \gset
-SELECT pg_temp.ar_assert(:'jan'::jsonb#>'{audit_log,partitions_created}' = '["audit_log_2027_01"]'::jsonb AND (:'jan'::jsonb#>>'{audit_log,default_rows_moved}')::int = 1
+SELECT pg_temp.ar_assert(:'jan'::jsonb#>'{audit_log,partitions_created}' = '["audit_log_2027_01"]'::jsonb
+  AND (:'jan'::jsonb#>>'{audit_log,default_rows_moved}')::int = 1 + :pre_jan_2027_def
   AND (SELECT count(*) = 1 FROM public.audit_log_2027_01 WHERE id = '00000000-0000-4000-8000-0000000000f1')
-  AND (SELECT count(*) = 0 FROM public.audit_log_default WHERE id = '00000000-0000-4000-8000-0000000000f1'), 'the January 2027 row moved into audit_log_2027_01: ' || :'jan');
+  AND (SELECT count(*) = 1 + :pre_jan_2027_def FROM public.audit_log_2027_01)
+  AND (SELECT count(*) = 0 FROM public.audit_log_default WHERE id = '00000000-0000-4000-8000-0000000000f1')
+  AND (SELECT count(*) = 0 FROM public.audit_log_default WHERE created_at >= '2027-01-01T00:00:00Z' AND created_at < '2027-02-01T00:00:00Z'),
+  'the January 2027 rows moved into audit_log_2027_01: ' || :'jan');
 ROLLBACK;
 
 -- 4. An operator who removes the audit_log policy row keeps everything: nothing is created, dropped or reported.
